@@ -102,7 +102,7 @@ export const FriendsModal: React.FC<FriendsModalProps> = ({
                 <div className="text-center py-12 text-neutral-500">
                   <p className="text-3xl mb-2">👋</p>
                   <p className="font-medium text-neutral-400">No friends added yet</p>
-                  <p className="text-xs text-neutral-500 mt-1">Search for players or click on leaderboard names to add friends.</p>
+                  <p className="text-xs text-neutral-500 mt-1">Search for players in Find Friends to add them.</p>
                 </div>
               ) : (
                 friends.map((friend) => {
