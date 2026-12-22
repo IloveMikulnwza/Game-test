@@ -1,0 +1,350 @@
+export type Vec3 = [number, number, number];
+
+export type SceneObjectType =
+  | 'block'
+  | 'sphere'
+  | 'cylinder'
+  | 'wedge'
+  | 'spawn'
+  | 'trigger'
+  | 'collectible'
+  | 'prop_tree'
+  | 'light';
+
+export type ScriptLanguage = 'js' | 'kscript' | 'hybrid';
+export type ClientPlatform = 'pc' | 'mobile';
+
+export interface BoneDef {
+  id: string;
+  name: string;
+  parentBoneId: string | null;
+  offset: Vec3;
+  size: Vec3;
+  color: string;
+}
+
+export interface HumanoidConfig {
+  enabled: boolean;
+  displayName: string;
+  maxHealth: number;
+  walkSpeed: number;
+  jumpPower: number;
+  autoIdleAnim: string;
+  behaviorScript: string;
+  bones: BoneDef[];
+}
+
+export interface AnimationKeyframe {
+  time: number; // seconds
+  boneId: string;
+  rotation: Vec3; // radians
+  positionOffset?: Vec3;
+}
+
+export interface AnimationClip {
+  id: string;
+  name: string;
+  duration: number; // seconds
+  loop: boolean;
+  keyframes: AnimationKeyframe[];
+}
+
+export interface SceneObjectMaterial {
+  color: string;
+  roughness: number;
+  metalness: number;
+  opacity: number;
+  emissive?: string;
+  emissiveIntensity?: number;
+}
+
+export interface SceneObject {
+  id: string;
+  name: string;
+  type: SceneObjectType;
+  position: Vec3;
+  rotation: Vec3; // radians
+  scale: Vec3;
+  material: SceneObjectMaterial;
+  anchored: boolean;
+  collidable: boolean;
+  visible: boolean;
+  locked: boolean;
+  castShadow?: boolean;
+  mass?: number;
+  friction?: number;
+  triggerTag?: string;
+  itemName?: string;
+  itemColor?: string;
+  instancedGroup?: string;
+  humanoid?: HumanoidConfig;
+}
+
+export type LightingPreset = 'daylight' | 'golden' | 'studio_night';
+export type QualityPreset = 'auto' | 'low' | 'medium' | 'high';
+
+export interface LightingSettings {
+  preset: LightingPreset;
+  shadowEnabled: boolean;
+  fogDensity: number;
+  exposure: number;
+  bakeStaticLights?: boolean;
+  bakedAt?: number;
+}
+
+export interface PhysicsSystemConfig {
+  enabled: boolean;
+  gravity: number;
+  walkSpeed: number;
+  runSpeed?: number;
+  jumpForce: number;
+  allowDoubleJump: boolean;
+  airControl?: number; // 0..1
+  coyoteTime?: number; // seconds
+  respawnY: number;
+}
+
+export interface CameraPlayerSystemConfig {
+  defaultDist: number;
+  minZoom: number;
+  maxZoom: number;
+  firstPersonOnly: boolean;
+  showNameplates: boolean;
+  avatarScale: number;
+  defaultShirtColor: string;
+}
+
+export interface HealthRulesSystemConfig {
+  enabled: boolean;
+  maxHealth: number;
+  fallDamage: boolean;
+  checkpoints: boolean;
+  roundTimerSec: number; // 0 = disabled
+}
+
+export interface InventorySystemConfig {
+  enabled: boolean;
+  maxSlots: number;
+  allowDrop: boolean;
+  stackLimit: number;
+  currencyName?: string;
+  startingCurrency?: number;
+}
+
+export interface ChatSystemConfig {
+  enabled: boolean;
+  maxLength: number;
+  cooldownMs: number;
+  filterProfanity: boolean;
+  systemMessages: boolean;
+  bubbleEnabled?: boolean;
+  bubbleMaxDist?: number;
+  allowCrossPlatform?: boolean;
+}
+
+export interface GameSystemsConfig {
+  physics: PhysicsSystemConfig;
+  inventory: InventorySystemConfig;
+  chat: ChatSystemConfig;
+  camera?: CameraPlayerSystemConfig;
+  health?: HealthRulesSystemConfig;
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  color: string;
+  count: number;
+}
+
+export type LogicNodeKind =
+  | 'event_start'
+  | 'event_touch'
+  | 'event_chat'
+  | 'event_item_used'
+  | 'event_custom'
+  | 'action_toast'
+  | 'action_chat'
+  | 'action_add_item'
+  | 'action_bounce'
+  | 'action_respawn'
+  | 'action_set_color'
+  | 'action_emit_event'
+  | 'logic_if_equals'
+  | 'logic_counter';
+
+export interface LogicNode {
+  id: string;
+  kind: LogicNodeKind;
+  title: string;
+  x: number;
+  y: number;
+  config: Record<string, string | number | boolean>;
+}
+
+export interface LogicEdge {
+  id: string;
+  fromNodeId: string;
+  toNodeId: string;
+  fromPort: string;
+  toPort: string;
+}
+
+export interface ScriptAsset {
+  id: string;
+  name: string;
+  enabled: boolean;
+  code: string;
+  updatedAt: number;
+}
+
+export interface ProjectPackage {
+  format: 'korabox-project';
+  formatVersion: 1;
+  id: string;
+  name: string;
+  description: string;
+  ownerId?: string;
+  ownerName?: string;
+  thumbnail?: string;
+  updatedAt: number;
+  checksum: string;
+  scriptLanguage?: ScriptLanguage;
+  animations?: AnimationClip[];
+  objects: SceneObject[];
+  nodes: LogicNode[];
+  edges: LogicEdge[];
+  scripts: ScriptAsset[];
+  systems: GameSystemsConfig;
+  lighting: LightingSettings;
+  quality: QualityPreset;
+  graphicsLevel: number; // Unified slider 1..10 (quality, view distance, lighting, resolution)
+}
+
+export interface GraphicsProfile {
+  level: number;
+  tierLabel: string;
+  activeQuality: 'low' | 'medium' | 'high';
+  pixelScale: number;
+  viewDistance: number;
+  fogMultiplier: number;
+  shadowsEnabled: boolean;
+  shadowMapSize: 512 | 1024 | 2048;
+  exposureBoost: number;
+  rimMultiplier: number;
+}
+
+export function deriveGraphicsProfile(level: number): GraphicsProfile {
+  const clamped = Math.max(1, Math.min(10, Math.round(level)));
+  const t = (clamped - 1) / 9; // 0..1
+  const pixelScale = Number((0.65 + t * 1.35).toFixed(2)); // 0.65x..2.00x
+  const viewDistance = Math.round(70 + t * 410); // 70m..480m
+  const fogMultiplier = Number((1.9 - t * 1.3).toFixed(2)); // heavier fog close at low, clear far at high
+  const shadowsEnabled = clamped >= 4;
+  const shadowMapSize: 512 | 1024 | 2048 = clamped >= 9 ? 2048 : clamped >= 6 ? 1024 : 512;
+  const activeQuality: 'low' | 'medium' | 'high' = clamped <= 3 ? 'low' : clamped <= 7 ? 'medium' : 'high';
+  const tierLabel = clamped <= 3 ? 'ประหยัด' : clamped <= 7 ? 'สมดุล' : 'ละเอียด';
+  const exposureBoost = Number((0.92 + t * 0.2).toFixed(2));
+  const rimMultiplier = Number((0.55 + t * 0.7).toFixed(2));
+
+  return {
+    level: clamped,
+    tierLabel,
+    activeQuality,
+    pixelScale,
+    viewDistance,
+    fogMultiplier,
+    shadowsEnabled,
+    shadowMapSize,
+    exposureBoost,
+    rimMultiplier,
+  };
+}
+
+export interface RenderStats {
+  fps: number;
+  drawCalls: number;
+  triangles: number;
+  objectCount: number;
+  instancedCount: number;
+  isSoftwareGl: boolean;
+  activeQuality: 'low' | 'medium' | 'high';
+  viewDistance: number;
+  pixelScale: number;
+  bakedLightsCount?: number;
+}
+
+export interface OutputLogEntry {
+  id: string;
+  level: 'info' | 'warn' | 'error' | 'event';
+  source: string;
+  message: string;
+  timestamp: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  kind: 'user' | 'system';
+  timestamp: number;
+  confirmed?: boolean;
+}
+
+export interface SpeechBubbleState {
+  id: string;
+  senderId: string;
+  text: string;
+  senderName: string;
+  createdAt: number;
+}
+
+export interface RemotePlayerState {
+  id: string;
+  name: string;
+  platform?: ClientPlatform;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  walkPhase: number;
+  shirtColor: string;
+  updatedAt: number;
+}
+
+export interface PlayerTransformPacket {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  walkPhase: number;
+}
+
+export interface AccountSettings {
+  graphicsLevel: number;
+  cameraSensitivity: number;
+  showSpeechBubbles: boolean;
+  showOtherPlayers: boolean;
+  defaultScriptLanguage: ScriptLanguage;
+}
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  createdAt: number;
+  settings: AccountSettings;
+}
+
+export type AppViewMode = 'lobby' | 'playing' | 'editor';
+export type WorkspaceMode = 'scene' | 'nodes' | 'code' | 'animation' | 'systems';
+export type StudioRibbonTab = 'home' | 'model' | 'logic' | 'animation' | 'systems';
+export type GizmoMode = 'translate' | 'rotate' | 'scale';
+
+export interface LockedSubsystemInfo {
+  id: string;
+  name: string;
+  scope: string;
+  reason: string;
+}

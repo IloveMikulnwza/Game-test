@@ -1,0 +1,420 @@
+import {
+  Box,
+  Circle,
+  Cylinder,
+  Flag,
+  Gem,
+  Lightbulb,
+  Search,
+  Sparkles,
+  Trees,
+  Triangle,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { createId } from '../engine/coreKernel.ts';
+import type { SceneObject } from '../engine/types.ts';
+
+interface StudioToolboxProps {
+  onInsertObjects: (items: SceneObject[]) => void;
+}
+
+interface ToolboxPreset {
+  id: string;
+  label: string;
+  category: 'parts' | 'gameplay' | 'environment';
+  description: string;
+  icon: typeof Box;
+  accent: string;
+  build: () => SceneObject[];
+}
+
+const TOOLBOX_PRESETS: ToolboxPreset[] = [
+  {
+    id: 'part_block',
+    label: 'บล็อกพื้นฐาน',
+    category: 'parts',
+    description: 'ชิ้นส่วนสี่เหลี่ยม 4x1x4',
+    icon: Box,
+    accent: 'text-slate-300',
+    build: () => [
+      {
+        id: createId('block'),
+        name: 'Part_Block',
+        type: 'block',
+        position: [0, 1, 0],
+        rotation: [0, 0, 0],
+        scale: [4, 1, 4],
+        material: { color: '#64748b', roughness: 0.55, metalness: 0.12, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'part_wall',
+    label: 'กำแพงกันตก',
+    category: 'parts',
+    description: 'กำแพงสูงสำหรับกั้นฉาก',
+    icon: Box,
+    accent: 'text-slate-400',
+    build: () => [
+      {
+        id: createId('wall'),
+        name: 'Wall_Guard',
+        type: 'block',
+        position: [0, 2, -6],
+        rotation: [0, 0, 0],
+        scale: [10, 4, 0.8],
+        material: { color: '#475569', roughness: 0.72, metalness: 0.08, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'part_sphere',
+    label: 'ทรงกลมตกแต่ง',
+    category: 'parts',
+    description: 'ลูกบอล PBR ผิวมัน',
+    icon: Circle,
+    accent: 'text-blue-400',
+    build: () => [
+      {
+        id: createId('sphere'),
+        name: 'Sphere_Prop',
+        type: 'sphere',
+        position: [0, 1.5, 0],
+        rotation: [0, 0, 0],
+        scale: [2, 2, 2],
+        material: { color: '#3b82f6', roughness: 0.28, metalness: 0.2, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'part_cylinder',
+    label: 'เสากลม',
+    category: 'parts',
+    description: 'เสาตกแต่งทรงกระบอก',
+    icon: Cylinder,
+    accent: 'text-emerald-400',
+    build: () => [
+      {
+        id: createId('cyl'),
+        name: 'Pillar',
+        type: 'cylinder',
+        position: [0, 2.5, 0],
+        rotation: [0, 0, 0],
+        scale: [1.6, 5, 1.6],
+        material: { color: '#94a3b8', roughness: 0.45, metalness: 0.25, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'part_ramp',
+    label: 'ทางลาดขึ้น',
+    category: 'parts',
+    description: 'ลิ่มเอียงเดินขึ้นได้',
+    icon: Triangle,
+    accent: 'text-sky-400',
+    build: () => [
+      {
+        id: createId('ramp'),
+        name: 'SlopeRamp',
+        type: 'wedge',
+        position: [0, 1, 0],
+        rotation: [0, Math.PI, 0],
+        scale: [4, 2, 5],
+        material: { color: '#64748b', roughness: 0.58, metalness: 0.1, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'prefab_stairs',
+    label: 'บันได 4 ขั้น',
+    category: 'parts',
+    description: 'ชุดแท่นไล่ระดับแบบ Instancing',
+    icon: Box,
+    accent: 'text-indigo-400',
+    build: () =>
+      [0, 1, 2, 3].map((idx) => ({
+        id: createId('stair'),
+        name: `Stair_${idx + 1}`,
+        type: 'block' as const,
+        position: [0, 0.5 + idx * 0.9, -idx * 2.2],
+        rotation: [0, 0, 0] as [number, number, number],
+        scale: [4.5, 0.7, 2] as [number, number, number],
+        material: { color: '#475569', roughness: 0.55, metalness: 0.14, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+        instancedGroup: 'stairs',
+      })),
+  },
+  {
+    id: 'gp_spawn',
+    label: 'จุดเกิดผู้เล่น',
+    category: 'gameplay',
+    description: 'SpawnLocation พร้อมทิศหันหน้า',
+    icon: Flag,
+    accent: 'text-blue-400',
+    build: () => [
+      {
+        id: createId('spawn'),
+        name: 'SpawnLocation',
+        type: 'spawn',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [4, 0.35, 4],
+        material: { color: '#2563eb', roughness: 0.35, metalness: 0.3, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+        triggerTag: 'spawn',
+      },
+    ],
+  },
+  {
+    id: 'gp_jump_pad',
+    label: 'แท่นดีดตัว (JumpPad)',
+    category: 'gameplay',
+    description: 'ผูกแท็ก boost_pad อัตโนมัติ',
+    icon: Sparkles,
+    accent: 'text-cyan-400',
+    build: () => [
+      {
+        id: createId('pad'),
+        name: 'JumpPad',
+        type: 'trigger',
+        position: [0, 0.15, 0],
+        rotation: [0, 0, 0],
+        scale: [3, 0.3, 3],
+        material: {
+          color: '#0ea5e9',
+          roughness: 0.25,
+          metalness: 0.4,
+          opacity: 1,
+          emissive: '#0284c7',
+          emissiveIntensity: 0.55,
+        },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+        triggerTag: 'boost_pad',
+      },
+    ],
+  },
+  {
+    id: 'gp_coin',
+    label: 'เหรียญทองเก็บได้',
+    category: 'gameplay',
+    description: 'เข้าช่องเก็บของอัตโนมัติ',
+    icon: Gem,
+    accent: 'text-amber-400',
+    build: () => [
+      {
+        id: createId('coin'),
+        name: 'GoldCoin',
+        type: 'collectible',
+        position: [0, 1.5, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: {
+          color: '#f59e0b',
+          roughness: 0.2,
+          metalness: 0.85,
+          opacity: 1,
+          emissive: '#b45309',
+          emissiveIntensity: 0.35,
+        },
+        anchored: true,
+        collidable: false,
+        visible: true,
+        locked: false,
+        triggerTag: 'coin',
+        itemName: 'เหรียญทอง',
+        itemColor: '#f59e0b',
+      },
+    ],
+  },
+  {
+    id: 'gp_crystal',
+    label: 'คริสตัลชัยชนะ',
+    category: 'gameplay',
+    description: 'แท็ก goal สำหรับฉากจบ',
+    icon: Gem,
+    accent: 'text-sky-300',
+    build: () => [
+      {
+        id: createId('goal'),
+        name: 'GoalCrystal',
+        type: 'collectible',
+        position: [0, 2.2, 0],
+        rotation: [0, 0, 0],
+        scale: [1.5, 1.5, 1.5],
+        material: {
+          color: '#38bdf8',
+          roughness: 0.12,
+          metalness: 0.45,
+          opacity: 1,
+          emissive: '#0284c7',
+          emissiveIntensity: 0.7,
+        },
+        anchored: true,
+        collidable: false,
+        visible: true,
+        locked: false,
+        triggerTag: 'goal',
+        itemName: 'คริสตัลชัยชนะ',
+        itemColor: '#38bdf8',
+      },
+    ],
+  },
+  {
+    id: 'env_tree',
+    label: 'ต้นสนตกแต่ง',
+    category: 'environment',
+    description: 'ต้นไม้ 3 ชั้นน้ำหนักเบา',
+    icon: Trees,
+    accent: 'text-emerald-400',
+    build: () => [
+      {
+        id: createId('tree'),
+        name: 'PineTree',
+        type: 'prop_tree',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: { color: '#2f6f4e', roughness: 0.85, metalness: 0, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'env_lamp',
+    label: 'โคมไฟสว่าง',
+    category: 'environment',
+    description: 'PointLight พร้อมโคม',
+    icon: Lightbulb,
+    accent: 'text-amber-300',
+    build: () => [
+      {
+        id: createId('light'),
+        name: 'PointLamp',
+        type: 'light',
+        position: [0, 5, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        material: { color: '#fde68a', roughness: 0.3, metalness: 0.2, opacity: 1 },
+        anchored: true,
+        collidable: false,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+];
+
+export function StudioToolbox({ onInsertObjects }: StudioToolboxProps) {
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<'all' | 'parts' | 'gameplay' | 'environment'>('all');
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return TOOLBOX_PRESETS.filter((preset) => {
+      if (category !== 'all' && preset.category !== category) return false;
+      if (!q) return true;
+      return preset.label.toLowerCase().includes(q) || preset.description.toLowerCase().includes(q);
+    });
+  }, [query, category]);
+
+  return (
+    <aside className="flex flex-col h-full bg-[#181b22] border-r border-[#282e3a] w-64 shrink-0 select-none">
+      <div className="px-3.5 py-2.5 border-b border-[#282e3a] flex items-center justify-between">
+        <h2 className="text-xs font-semibold text-slate-100">Toolbox</h2>
+        <span className="text-[11px] text-slate-500 font-mono-num">{filtered.length}</span>
+      </div>
+
+      <div className="p-2.5 space-y-2 border-b border-[#282e3a]">
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="ค้นหาโมเดล / พรีแฟบ..."
+            className="w-full bg-[#111317] border border-[#282e3a] focus:border-blue-500 rounded pl-8 pr-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 outline-none"
+          />
+        </div>
+        <div className="grid grid-cols-4 gap-1 text-[10px]">
+          {[
+            { id: 'all' as const, label: 'ทั้งหมด' },
+            { id: 'parts' as const, label: 'ชิ้นส่วน' },
+            { id: 'gameplay' as const, label: 'เกมเพลย์' },
+            { id: 'environment' as const, label: 'ฉาก' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setCategory(tab.id)}
+              className={`py-1 rounded cursor-pointer transition-colors ${
+                category === tab.id
+                  ? 'bg-blue-600/25 text-blue-300'
+                  : 'bg-[#14171d] text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+        {filtered.map((preset) => {
+          const Icon = preset.icon;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => onInsertObjects(preset.build())}
+              className="w-full flex items-center gap-2.5 p-2 rounded-md bg-[#14171d] border border-[#282e3a] hover:border-blue-500/60 hover:bg-[#1e2430] text-left transition-colors cursor-pointer"
+            >
+              <div className="w-8 h-8 rounded bg-[#111317] border border-[#282e3a] flex items-center justify-center shrink-0">
+                <Icon className={`w-4 h-4 ${preset.accent}`} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-slate-100 truncate">{preset.label}</div>
+                <div className="text-[10px] text-slate-400 truncate">{preset.description}</div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="px-3.5 py-2 border-t border-[#282e3a] text-[10px] text-slate-500">
+        คลิกเพื่อวางลงฉากทันที (ปรับต่อได้ใน Inspector)
+      </div>
+    </aside>
+  );
+}

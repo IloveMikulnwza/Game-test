@@ -1,0 +1,6 @@
+{
+  "name": "KoraBox Studio",
+  "description": "เอนจินต์สร้างเกม 3 มิติแบบเบาเครื่องสไตล์ Roblox พร้อมระบบโหนดและโค้ดใน Sandbox แชตเซิร์ฟเวอร์จริง และการบันทึกทั้งบนเครื่องและคลาวด์ส่วนตัว",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
