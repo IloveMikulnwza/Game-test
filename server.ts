@@ -216,7 +216,9 @@ const DEFAULT_USER_SETTINGS: UserOutOfGameSettings = {
   defaultScriptLanguage: 'js',
 };
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+// The bundled server runs from dist/, which is served publicly: keep data outside it.
+const APP_ROOT = path.basename(__dirname) === 'dist' ? path.dirname(__dirname) : __dirname;
+const DATA_DIR = path.resolve(APP_ROOT, 'data');
 const USERS_FILE = path.resolve(DATA_DIR, 'users.json');
 const OUTFITS_FILE = path.resolve(DATA_DIR, 'outfits.json');
 const PUBLISHED_GAMES_FILE = path.resolve(DATA_DIR, 'published-games.json');
@@ -1778,8 +1780,8 @@ server.listen(PORT, '127.0.0.1', () => {
     });
     app.use(vite.middlewares);
   } else {
-    const directIndex = path.resolve(__dirname, 'index.html');
-    const distPath = fs.existsSync(directIndex) ? __dirname : path.resolve(__dirname, 'dist');
+    // Only ever serve the build output; the app root holds source and user data.
+    const distPath = path.resolve(APP_ROOT, 'dist');
     const indexPath = path.join(distPath, 'index.html');
     if (fs.existsSync(indexPath)) {
       app.use(express.static(distPath));
