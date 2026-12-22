@@ -114,6 +114,8 @@ import {
   getLocalCreatorIdentity,
   isProjectOwnedBy,
   loadCameraSensitivity,
+  loadAuthToken,
+  saveAuthToken,
   saveCameraSensitivity,
 } from './storage/identity.ts';
 import {
@@ -244,7 +246,7 @@ export default function App() {
   const [dirtySaveState, setDirtySaveState] = useState<'saved' | 'saving'>('saved');
   const [cameraSensitivity, setCameraSensitivity] = useState<number>(() => loadCameraSensitivity());
 
-  // Account & Out-of-Game Settings (authToken kept strictly in React state / memory ONLY)
+  // Account & Out-of-Game Settings (the session token is also saved so sign-in survives reloads)
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -515,6 +517,35 @@ export default function App() {
     setCameraSensitivity(savedSens);
     setProject((p) => ({ ...p, graphicsLevel: next.graphicsLevel }));
   }, []);
+
+  const handleAuthChange = useCallback((user: AuthUser | null, token: string | null) => {
+    setAuthUser(user);
+    setAuthToken(token);
+    saveAuthToken(token);
+    if (user?.settings?.equippedOutfit) {
+      const clean = saveLocalEquippedOutfit(sanitizeOutfitClient(user.settings.equippedOutfit));
+      setEquippedOutfit(clean);
+    }
+  }, []);
+
+  // Sign back in with the saved session after a reload or an update.
+  useEffect(() => {
+    const saved = loadAuthToken();
+    if (!saved) return;
+    fetch('/api/auth/me', { headers: { Authorization: `Bearer ${saved}` } })
+      .then(async (res) => {
+        // Ignore the answer if someone signed in or out while we were waiting.
+        if (loadAuthToken() !== saved) return;
+        if (res.status === 401) saveAuthToken(null);
+        if (!res.ok) return;
+        const data = (await res.json()) as { token: string; user: AuthUser };
+        handleAuthChange(data.user, data.token);
+        if (data.user.settings) handleUpdateAccountSettings(data.user.settings);
+      })
+      .catch(() => {
+        // Offline: keep the saved session for next time.
+      });
+  }, [handleAuthChange, handleUpdateAccountSettings]);
 
   const openAccountModal = useCallback((tab: 'account' | 'settings' | 'install') => {
     setAccountModalTab(tab);
@@ -1245,6 +1276,40 @@ export default function App() {
     }
   };
 
+  // Friends and profile belong to the main menu only.
+  const socialModals = (
+    <>
+      <FriendsModal
+        isOpen={showFriendsModal}
+        onClose={() => setShowFriendsModal(false)}
+        friends={friends}
+        requests={friendRequests}
+        allPlayers={leaderboardEntries}
+        onAcceptRequest={handleAcceptRequest}
+        onDeclineRequest={handleDeclineRequest}
+        onRemoveFriend={handleRemoveFriend}
+        onSendFriendRequest={handleSendFriendRequest}
+        onViewProfile={(entry) => {
+          setSelectedProfilePlayer(entry);
+          setShowProfileModal(true);
+        }}
+      />
+
+      <PlayerProfileModal
+        isOpen={showProfileModal}
+        onClose={() => {
+          setShowProfileModal(false);
+          setSelectedProfilePlayer(null);
+        }}
+        player={selectedProfilePlayer}
+        currentUserId={localUserId}
+        isFriend={friends.some((f) => f.userId === selectedProfilePlayer?.userId)}
+        onAddFriend={(userId, username, outfit) => handleAddFriend(userId, username, outfit)}
+        onRemoveFriend={handleRemoveFriend}
+      />
+    </>
+  );
+
   // ---------- 1) LOBBY VIEW (Default Landing) ----------
   if (appView === 'lobby') {
     return (
@@ -1302,14 +1367,7 @@ export default function App() {
           authToken={authToken}
           settings={accountSettings}
           onClose={() => setAccountModalOpen(false)}
-          onAuthChange={(user, token) => {
-            setAuthUser(user);
-            setAuthToken(token);
-            if (user?.settings?.equippedOutfit) {
-              const clean = saveLocalEquippedOutfit(sanitizeOutfitClient(user.settings.equippedOutfit));
-              setEquippedOutfit(clean);
-            }
-          }}
+          onAuthChange={handleAuthChange}
           onUpdateSettings={handleUpdateAccountSettings}
           onDownloadGameBundle={
             isOwnedCurrent
@@ -1336,6 +1394,8 @@ export default function App() {
             onToast={showToast}
           />
         )}
+
+        {socialModals}
 
         {toast && (
           <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-md bg-[#181b22] border border-blue-500/50 text-xs text-slate-100 shadow-lg pointer-events-none whitespace-nowrap max-w-[90vw] truncate">
@@ -1386,7 +1446,7 @@ export default function App() {
           onStatsUpdate={setRenderStats}
         />
 
-        {/* Top-Right Social & Leaderboard Bar */}
+        {/* Top-Right Leaderboard Bar */}
         <div className="absolute top-3 right-3 z-30 flex items-center gap-2 pointer-events-auto">
           <button
             type="button"
@@ -1401,45 +1461,6 @@ export default function App() {
             <span className="text-amber-400">🏆</span>
             <span className="hidden sm:inline">Leaderboard</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setShowFriendsModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-xs font-semibold text-slate-200 cursor-pointer shadow-lg transition-colors"
-            title="Friends & Search"
-          >
-            <span className="text-indigo-400">👥</span>
-            <span className="hidden sm:inline">Friends</span>
-            {friendRequests.length > 0 && (
-              <span className="px-1.5 py-0.2 bg-red-600 text-white rounded-full text-[10px] font-bold">
-                {friendRequests.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              const me: LeaderboardEntry = {
-                userId: localUserId,
-                username: localUsername,
-                score: 1250,
-                kills: 14,
-                deaths: 3,
-                level: 12,
-                ping: 24,
-                outfit: equippedOutfit,
-                status: 'ingame',
-              };
-              setSelectedProfilePlayer(me);
-              setShowProfileModal(true);
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-xs font-semibold text-slate-200 cursor-pointer shadow-lg transition-colors"
-            title="My Profile ID"
-          >
-            <span className="text-emerald-400">👤</span>
-            <span className="hidden sm:inline">Profile</span>
-          </button>
         </div>
 
         {/* Roblox-style Leaderboard Widget */}
@@ -1448,10 +1469,7 @@ export default function App() {
           onClose={() => setShowLeaderboard(false)}
           entries={leaderboardEntries}
           currentUserId={localUserId}
-          onSelectPlayer={(entry) => {
-            setSelectedProfilePlayer(entry);
-            setShowProfileModal(true);
-          }}
+          onSelectPlayer={() => {}}
         />
 
         {/* Top-left Play Menu + ChatDrawer */}
@@ -2680,14 +2698,7 @@ export default function App() {
         authToken={authToken}
         settings={accountSettings}
         onClose={() => setAccountModalOpen(false)}
-          onAuthChange={(user, token) => {
-            setAuthUser(user);
-            setAuthToken(token);
-            if (user?.settings?.equippedOutfit) {
-              const clean = saveLocalEquippedOutfit(sanitizeOutfitClient(user.settings.equippedOutfit));
-              setEquippedOutfit(clean);
-            }
-          }}
+          onAuthChange={handleAuthChange}
         onUpdateSettings={handleUpdateAccountSettings}
         onDownloadGameBundle={
           isOwnedCurrent
@@ -2715,35 +2726,6 @@ export default function App() {
           onToast={showToast}
         />
       )}
-
-      <FriendsModal
-        isOpen={showFriendsModal}
-        onClose={() => setShowFriendsModal(false)}
-        friends={friends}
-        requests={friendRequests}
-        allPlayers={leaderboardEntries}
-        onAcceptRequest={handleAcceptRequest}
-        onDeclineRequest={handleDeclineRequest}
-        onRemoveFriend={handleRemoveFriend}
-        onSendFriendRequest={handleSendFriendRequest}
-        onViewProfile={(entry) => {
-          setSelectedProfilePlayer(entry);
-          setShowProfileModal(true);
-        }}
-      />
-
-      <PlayerProfileModal
-        isOpen={showProfileModal}
-        onClose={() => {
-          setShowProfileModal(false);
-          setSelectedProfilePlayer(null);
-        }}
-        player={selectedProfilePlayer}
-        currentUserId={localUserId}
-        isFriend={friends.some((f) => f.userId === selectedProfilePlayer?.userId)}
-        onAddFriend={(userId, username, outfit) => handleAddFriend(userId, username, outfit)}
-        onRemoveFriend={handleRemoveFriend}
-      />
 
       {showAnimationWindow && (
         <ResizableFloatingWindow
