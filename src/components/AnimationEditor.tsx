@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
@@ -284,7 +284,6 @@ export function AnimationEditor({
 
   previewClipRef.current = activeClip;
   animationsRef.current = animations;
-  timeRef.current = currentTime;
   playingRef.current = playing;
   speedRef.current = playbackSpeed;
   rigConfigRef.current = rigConfig;
@@ -292,6 +291,30 @@ export function AnimationEditor({
   gizmoModeRef.current = gizmoMode;
   onionSkinRef.current = onionSkin;
   readOnlyRef.current = readOnly;
+
+  // The 3D viewport only redraws when something changed
+  const needsRenderRef = useRef(true);
+  const dopesheetRef = useRef<HTMLDivElement | null>(null);
+
+  // Playback advances timeRef every frame, so only copy state into it when the state itself changes
+  useLayoutEffect(() => {
+    timeRef.current = currentTime;
+  }, [currentTime]);
+  useEffect(() => {
+    needsRenderRef.current = true;
+  });
+  // Playheads are positioned through a CSS variable so they move every frame without a React render
+  const setPlayhead = (time: number) => {
+    const duration = Math.max(0.2, previewClipRef.current?.duration || 1.6);
+    dopesheetRef.current?.style.setProperty('--playhead', `${Math.min(100, (time / duration) * 100)}%`);
+  };
+  useLayoutEffect(() => {
+    setPlayhead(playingRef.current ? timeRef.current : currentTime);
+  });
+  // Show the exact stop time when playback is paused
+  useEffect(() => {
+    if (!playing) setCurrentTime(Number(timeRef.current.toFixed(2)));
+  }, [playing]);
 
   const commitPoseRef = useRef<(boneId: string, rot: Vec3, posOffset: Vec3, scaleVal?: Vec3) => void>(
     () => {}
@@ -492,14 +515,26 @@ export function AnimationEditor({
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
+    const requestRender = () => {
+      needsRenderRef.current = true;
+    };
+    orbit.addEventListener('change', requestRender);
+    tc.addEventListener('change', requestRender);
+    renderer.domElement.addEventListener('webglcontextrestored', requestRender);
+    requestRender();
+
     let rafId = 0;
     let lastTs = performance.now();
+    let lastUiSync = 0;
 
     const animate = () => {
       rafId = window.requestAnimationFrame(animate);
       const now = performance.now();
       const dt = Math.min(0.05, (now - lastTs) / 1000);
       lastTs = now;
+
+      if (!needsRenderRef.current && !playingRef.current && !draggingGizmoRef.current) return;
+      needsRenderRef.current = false;
 
       const clip = previewClipRef.current;
       let t = timeRef.current;
@@ -517,7 +552,12 @@ export function AnimationEditor({
           t = nextT;
         }
         timeRef.current = t;
-        setCurrentTime(Number(t.toFixed(2)));
+        setPlayhead(t);
+        // Re-rendering the whole editor every frame is what starves playback; refresh the readouts at 10 Hz
+        if (now - lastUiSync >= 100) {
+          lastUiSync = now;
+          setCurrentTime(t);
+        }
       }
 
       if (clip && !draggingGizmoRef.current) {
@@ -601,6 +641,7 @@ export function AnimationEditor({
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      requestRender();
     });
     ro.observe(container);
 
@@ -1071,7 +1112,8 @@ export function AnimationEditor({
             <button
               type="button"
               onClick={() => {
-                if (activeClip && currentTime >= activeClip.duration - 0.02) {
+                if (!playing && activeClip && currentTime >= activeClip.duration - 0.02) {
+                  timeRef.current = 0;
                   setCurrentTime(0);
                 }
                 setPlaying((p) => !p);
@@ -1116,7 +1158,10 @@ export function AnimationEditor({
 
           {/* Dopesheet Rows (one row per bone) */}
           {activeClip && (
-            <div className="rounded border border-[#242a37] bg-[#0c0f15] overflow-hidden max-h-44 overflow-y-auto">
+            <div
+              ref={dopesheetRef}
+              className="rounded border border-[#242a37] bg-[#0c0f15] overflow-hidden max-h-44 overflow-y-auto"
+            >
               {rigConfig.bones.map((bone) => {
                 const boneKfs = activeClip.keyframes
                   .filter((k) => k.boneId === bone.id)
@@ -1151,7 +1196,7 @@ export function AnimationEditor({
                       {/* Playhead vertical marker */}
                       <div
                         className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-rose-500/80 z-10"
-                        style={{ left: `${Math.min(100, (currentTime / clipDuration) * 100)}%` }}
+                        style={{ left: 'var(--playhead)' }}
                       />
                       {boneKfs.map((kf, idx) => {
                         const pct = Math.max(0, Math.min(100, (kf.time / clipDuration) * 100));
