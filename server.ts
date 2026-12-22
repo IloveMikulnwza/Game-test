@@ -216,12 +216,17 @@ const DEFAULT_USER_SETTINGS: UserOutOfGameSettings = {
   defaultScriptLanguage: 'js',
 };
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+// The bundled server runs from dist/, which is served publicly: keep data outside it.
+const APP_ROOT = path.basename(__dirname) === 'dist' ? path.dirname(__dirname) : __dirname;
+// A mounted volume (Railway sets RAILWAY_VOLUME_MOUNT_PATH) keeps accounts across deploys.
+const DATA_DIR = path.resolve(
+  process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(APP_ROOT, 'data')
+);
 const USERS_FILE = path.resolve(DATA_DIR, 'users.json');
 const OUTFITS_FILE = path.resolve(DATA_DIR, 'outfits.json');
 const PUBLISHED_GAMES_FILE = path.resolve(DATA_DIR, 'published-games.json');
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_SECRET = process.env.SESSION_SECRET || loadOrCreateSessionSecret();
+const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 function assertSafeDataPath(target: string): string {
   const resolved = path.resolve(target);
@@ -229,6 +234,21 @@ function assertSafeDataPath(target: string): string {
     throw new Error('Unsafe storage path');
   }
   return resolved;
+}
+
+// Stored next to the accounts so a restart or update does not sign everyone out.
+function loadOrCreateSessionSecret(): string {
+  const file = path.join(DATA_DIR, 'session-secret');
+  try {
+    const saved = fs.readFileSync(file, 'utf8').trim();
+    if (saved) return saved;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  const secret = crypto.randomBytes(32).toString('hex');
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(file, secret, { encoding: 'utf8', mode: 0o600 });
+  return secret;
 }
 
 function loadUsers(): StoredUserRecord[] {
@@ -799,7 +819,8 @@ async function startServer() {
       res.status(401).json({ error: 'ไม่ได้เข้าสู่ระบบหรือเซสชันหมดอายุ' });
       return;
     }
-    res.json({ user: toPublicUser(record) });
+    // A fresh token on every visit keeps active players signed in.
+    res.json({ token: signAuthToken(record.id), user: toPublicUser(record) });
   });
 
   app.patch('/api/auth/settings', authRateLimiter, (req, res) => {
@@ -1778,8 +1799,8 @@ server.listen(PORT, '127.0.0.1', () => {
     });
     app.use(vite.middlewares);
   } else {
-    const directIndex = path.resolve(__dirname, 'index.html');
-    const distPath = fs.existsSync(directIndex) ? __dirname : path.resolve(__dirname, 'dist');
+    // Only ever serve the build output; the app root holds source and user data.
+    const distPath = path.resolve(APP_ROOT, 'dist');
     const indexPath = path.join(distPath, 'index.html');
     if (fs.existsSync(indexPath)) {
       app.use(express.static(distPath));
