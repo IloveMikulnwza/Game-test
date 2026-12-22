@@ -18,7 +18,7 @@ import {
   type ScriptLanguage,
 } from '../engine/types.ts';
 import { clearGameCache, getGameCacheStats, type GameCacheStats } from '../storage/gameCache.ts';
-import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { DownloadCenterButtons } from './DownloadCenterButtons.tsx';
 
 interface AccountSettingsModalProps {
   open: boolean;
@@ -430,12 +430,12 @@ export function AccountSettingsModal({
           {tab === 'install' && (
             <div className="space-y-4">
               <div className="rounded-lg border border-[#252b38] bg-[#10131a] p-4 space-y-3">
-                <div className="text-sm font-medium text-white">ติดตั้งแอพสำหรับ PC และมือถือ</div>
+                <div className="text-sm font-medium text-white">ดาวน์โหลดแยกสำหรับคอมและมือถือ</div>
                 <p className="text-xs leading-relaxed text-slate-400">
-                  ติดตั้งเป็นแอพเต็มจอได้ทั้งบน Windows / macOS / Android / iOS โดยไม่กินพื้นที่เครื่อง
-                  และเล่นร่วมกันในเซิร์ฟเวอร์เดียวกันแบบข้ามแพลตฟอร์มได้ทันที
+                  เลือกดาวน์โหลดไฟล์ <strong>.zip</strong> สำหรับแตกไฟล์ใช้งานบนคอม (Windows / macOS / Linux)
+                  หรือเลือกติดตั้งบนมือถือ / ดาวน์โหลดชุดสร้างไฟล์ <strong>.apk</strong> สำหรับ Android
                 </p>
-                <PWAInstallButton />
+                <DownloadCenterButtons layout="stacked" onToast={onToast} />
               </div>
 
               {onDownloadGameBundle && (

@@ -7,6 +7,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
@@ -14,30 +15,30 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
-          id: '/',
+          id: './',
           name: 'KoraBox Studio — เอนจินต์สร้างเกม 3 มิติ',
           short_name: 'KoraBox',
           description: 'สร้างและเล่นเกม 3 มิติข้ามแพลตฟอร์มทั้งคอมและมือถือ พร้อมอนิเมชั่น ระบบกระดูก Humanoid และแชตเซิร์ฟเวอร์จริง',
           theme_color: '#111317',
           background_color: '#111317',
-          display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          display: 'fullscreen',
+          start_url: './',
+          scope: './',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: 'pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: 'pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -45,6 +46,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          navigateFallback: 'index.html',
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {

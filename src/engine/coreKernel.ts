@@ -36,6 +36,7 @@ const VALID_TYPES = new Set<SceneObjectType>([
   'collectible',
   'prop_tree',
   'light',
+  'model',
 ]);
 
 const VALID_QUALITY = new Set<QualityPreset>(['auto', 'low', 'medium', 'high']);
@@ -43,9 +44,12 @@ const VALID_LANG = new Set<ScriptLanguage>(['js', 'kscript', 'hybrid']);
 
 export const DEFAULT_CAMERA_SYSTEM = {
   defaultDist: 11,
-  minZoom: 4,
-  maxZoom: 24,
+  minZoom: 0.5,
+  maxZoom: 32,
   firstPersonOnly: false,
+  allowFirstPersonZoom: true,
+  cameraCollision: true,
+  allowCustomOutfits: true,
   showNameplates: true,
   avatarScale: 1,
   defaultShirtColor: '#2563eb',
@@ -62,7 +66,7 @@ export const DEFAULT_HEALTH_SYSTEM = {
 export function createR6BonePreset(): BoneDef[] {
   return [
     { id: 'bone_torso', name: 'Torso', parentBoneId: null, offset: [0, 0, 0], size: [2, 2, 1], color: '#2563eb' },
-    { id: 'bone_head', name: 'Head', parentBoneId: 'bone_torso', offset: [0, 1.55, 0], size: [1.18, 1.15, 1.18], color: '#f5d08a' },
+    { id: 'bone_head', name: 'Head', parentBoneId: 'bone_torso', offset: [0, 1.5, 0], size: [1.12, 1.0, 1.12], color: '#f5d08a' },
     { id: 'bone_larm', name: 'LeftArm', parentBoneId: 'bone_torso', offset: [-1.5, 0, 0], size: [1, 2, 1], color: '#f5d08a' },
     { id: 'bone_rarm', name: 'RightArm', parentBoneId: 'bone_torso', offset: [1.5, 0, 0], size: [1, 2, 1], color: '#f5d08a' },
     { id: 'bone_lleg', name: 'LeftLeg', parentBoneId: 'bone_torso', offset: [-0.5, -2, 0], size: [1, 2, 1], color: '#1e3a8a' },
@@ -151,6 +155,7 @@ export function buildSignedPackage(
     lighting: base.lighting,
     quality: base.quality,
     graphicsLevel: Math.max(1, Math.min(10, Math.round(base.graphicsLevel || 6))),
+    experience: base.experience,
   };
   return {
     format: PROJECT_FORMAT,
@@ -249,6 +254,17 @@ function validateAnimations(raw: unknown): AnimationClip[] {
         positionOffset: Array.isArray(k.positionOffset)
           ? safeVec3(k.positionOffset, [0, 0, 0], -10, 10)
           : undefined,
+        scale: Array.isArray(k.scale)
+          ? safeVec3(k.scale, [1, 1, 1], 0.1, 4)
+          : undefined,
+        easing:
+          k.easing === 'linear' ||
+          k.easing === 'easeIn' ||
+          k.easing === 'easeOut' ||
+          k.easing === 'easeInOut' ||
+          k.easing === 'bounce'
+            ? k.easing
+            : undefined,
       }));
     clips.push({
       id,
@@ -295,6 +311,21 @@ export function compactProjectPackage(project: ProjectPackage): Record<string, u
     if (o.itemColor) out.ic = o.itemColor;
     if (o.instancedGroup) out.ig = o.instancedGroup;
     if (o.humanoid) out.hm = o.humanoid;
+    if (o.negate) out.ng = 1;
+    if (o.cutTargetIds && o.cutTargetIds.length > 0) out.ct = o.cutTargetIds;
+    if (o.surfacePreset) out.sp = o.surfacePreset;
+    if (o.textureId && o.textureId !== 'none') out.tx = o.textureId;
+    if (o.textureRepeat && (o.textureRepeat[0] !== 1 || o.textureRepeat[1] !== 1)) out.tr = o.textureRepeat;
+    if (o.customTextureAssetId) out.cta = o.customTextureAssetId;
+    if (o.customModelAssetId) out.cma = o.customModelAssetId;
+    if (o.customModelFormat) out.cmf = o.customModelFormat;
+    if (o.lightKind) out.lkd = o.lightKind;
+    if (o.lightIntensity !== undefined) out.lin = roundNum(o.lightIntensity, 2);
+    if (o.lightRange !== undefined) out.lrg = roundNum(o.lightRange, 2);
+    if (o.lightDecay !== undefined) out.ldc = roundNum(o.lightDecay, 2);
+    if (o.lightAngle !== undefined) out.lan = roundNum(o.lightAngle, 1);
+    if (o.lightPenumbra !== undefined) out.lpn = roundNum(o.lightPenumbra, 2);
+    if (o.lightCastShadow === false) out.lcs = 0;
     return out;
   });
 
@@ -316,6 +347,7 @@ export function compactProjectPackage(project: ProjectPackage): Record<string, u
     an: project.animations || [],
     sy: project.systems,
     lt: project.lighting,
+    ex: project.experience,
     q: project.quality,
     gl: project.graphicsLevel,
     ck: project.checksum,
@@ -354,6 +386,21 @@ export function expandCompactProject(raw: Record<string, unknown>): Record<strin
       itemColor: o.ic,
       instancedGroup: o.ig,
       humanoid: o.hm,
+      negate: o.ng === 1,
+      cutTargetIds: Array.isArray(o.ct) ? o.ct : undefined,
+      surfacePreset: typeof o.sp === 'string' ? o.sp : undefined,
+      textureId: typeof o.tx === 'string' ? o.tx : undefined,
+      textureRepeat: Array.isArray(o.tr) && o.tr.length === 2 ? [Number(o.tr[0]) || 1, Number(o.tr[1]) || 1] : undefined,
+      customTextureAssetId: typeof o.cta === 'string' ? o.cta : undefined,
+      customModelAssetId: typeof o.cma === 'string' ? o.cma : undefined,
+      customModelFormat: o.cmf === 'glb' || o.cmf === 'gltf' || o.cmf === 'obj' ? o.cmf : undefined,
+      lightKind: o.lkd === 'point' || o.lkd === 'spot' || o.lkd === 'directional' ? o.lkd : undefined,
+      lightIntensity: typeof o.lin === 'number' ? o.lin : undefined,
+      lightRange: typeof o.lrg === 'number' ? o.lrg : undefined,
+      lightDecay: typeof o.ldc === 'number' ? o.ldc : undefined,
+      lightAngle: typeof o.lan === 'number' ? o.lan : undefined,
+      lightPenumbra: typeof o.lpn === 'number' ? o.lpn : undefined,
+      lightCastShadow: o.lcs === 0 ? false : true,
     };
   });
 
@@ -377,6 +424,7 @@ export function expandCompactProject(raw: Record<string, unknown>): Record<strin
     lighting: raw.lt || {},
     quality: raw.q || 'auto',
     graphicsLevel: raw.gl ?? 6,
+    experience: raw.ex,
     checksum: raw.ck,
   };
 }
@@ -463,6 +511,39 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
       itemColor: o.itemColor ? safeHex(o.itemColor, '#f59e0b') : undefined,
       instancedGroup: o.instancedGroup ? safeStr(o.instancedGroup, '', 32) : undefined,
       humanoid: validateHumanoid(o.humanoid),
+      negate: Boolean(o.negate),
+      cutTargetIds: Array.isArray(o.cutTargetIds)
+        ? o.cutTargetIds.filter((x): x is string => typeof x === 'string').slice(0, 32)
+        : undefined,
+      surfacePreset: typeof o.surfacePreset === 'string' ? safeStr(o.surfacePreset, '', 24) : undefined,
+      textureId: typeof o.textureId === 'string' ? safeStr(o.textureId, '', 24) : undefined,
+      textureRepeat:
+        Array.isArray(o.textureRepeat) && o.textureRepeat.length === 2
+          ? [clampNum(o.textureRepeat[0], 1, 0.25, 32), clampNum(o.textureRepeat[1], 1, 0.25, 32)]
+          : undefined,
+      customTextureAssetId:
+        typeof o.customTextureAssetId === 'string' ? safeStr(o.customTextureAssetId, '', 80) : undefined,
+      customModelAssetId:
+        typeof o.customModelAssetId === 'string' ? safeStr(o.customModelAssetId, '', 80) : undefined,
+      customModelFormat:
+        o.customModelFormat === 'glb' || o.customModelFormat === 'gltf' || o.customModelFormat === 'obj'
+          ? o.customModelFormat
+          : undefined,
+      lightKind:
+        o.lightKind === 'point' || o.lightKind === 'spot' || o.lightKind === 'directional'
+          ? o.lightKind
+          : undefined,
+      lightIntensity:
+        typeof o.lightIntensity === 'number' ? clampNum(o.lightIntensity, 24, 0, 120) : undefined,
+      lightRange:
+        typeof o.lightRange === 'number' ? clampNum(o.lightRange, 28, 1, 150) : undefined,
+      lightDecay:
+        typeof o.lightDecay === 'number' ? clampNum(o.lightDecay, 1.5, 0, 3) : undefined,
+      lightAngle:
+        typeof o.lightAngle === 'number' ? clampNum(o.lightAngle, 38, 5, 85) : undefined,
+      lightPenumbra:
+        typeof o.lightPenumbra === 'number' ? clampNum(o.lightPenumbra, 0.35, 0, 1) : undefined,
+      lightCastShadow: typeof o.lightCastShadow === 'boolean' ? o.lightCastShadow : type === 'light' ? true : undefined,
     });
   }
 
@@ -559,15 +640,19 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
       bubbleEnabled: rawChat.bubbleEnabled !== false,
       bubbleMaxDist: Math.round(clampNum(rawChat.bubbleMaxDist, 44, 15, 90)),
       allowCrossPlatform: rawChat.allowCrossPlatform !== false,
+      maxPlayersPerServer: Math.round(clampNum(rawChat.maxPlayersPerServer, 12, 1, 100)),
     },
     camera: {
-      defaultDist: clampNum(rawCam.defaultDist, DEFAULT_CAMERA_SYSTEM.defaultDist, 4, 26),
-      minZoom: clampNum(rawCam.minZoom, DEFAULT_CAMERA_SYSTEM.minZoom, 2, 14),
-      maxZoom: clampNum(rawCam.maxZoom, DEFAULT_CAMERA_SYSTEM.maxZoom, 10, 40),
+      defaultDist: clampNum(rawCam.defaultDist, DEFAULT_CAMERA_SYSTEM.defaultDist, 2, 36),
+      minZoom: clampNum(rawCam.minZoom, DEFAULT_CAMERA_SYSTEM.minZoom, 0.5, 14),
+      maxZoom: clampNum(rawCam.maxZoom, DEFAULT_CAMERA_SYSTEM.maxZoom, 8, 60),
       firstPersonOnly: Boolean(rawCam.firstPersonOnly),
+      allowFirstPersonZoom: rawCam.allowFirstPersonZoom !== false,
+      cameraCollision: rawCam.cameraCollision !== false,
       showNameplates: rawCam.showNameplates !== false,
-      avatarScale: clampNum(rawCam.avatarScale, DEFAULT_CAMERA_SYSTEM.avatarScale, 0.6, 1.8),
+      avatarScale: clampNum(rawCam.avatarScale, DEFAULT_CAMERA_SYSTEM.avatarScale, 0.5, 2.0),
       defaultShirtColor: safeHex(rawCam.defaultShirtColor, DEFAULT_CAMERA_SYSTEM.defaultShirtColor),
+      allowCustomOutfits: rawCam.allowCustomOutfits !== false,
     },
     health: {
       enabled: rawHp.enabled !== false,
@@ -576,6 +661,19 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
       checkpoints: rawHp.checkpoints !== false,
       roundTimerSec: Math.round(clampNum(rawHp.roundTimerSec, 0, 0, 3600)),
     },
+    audio: (() => {
+      const rawAudio = (rawSystems.audio && typeof rawSystems.audio === 'object' ? rawSystems.audio : {}) as Record<string, unknown>;
+      return {
+        enabled: rawAudio.enabled !== false,
+        footstepsEnabled: rawAudio.footstepsEnabled !== false,
+        jumpSoundEnabled: rawAudio.jumpSoundEnabled !== false,
+        volume: clampNum(rawAudio.volume, 0.65, 0, 1),
+        customJumpAudioId:
+          typeof rawAudio.customJumpAudioId === 'string' ? safeStr(rawAudio.customJumpAudioId, '', 80) : undefined,
+        ambientAudioId:
+          typeof rawAudio.ambientAudioId === 'string' ? safeStr(rawAudio.ambientAudioId, '', 80) : undefined,
+      };
+    })(),
   };
 
   const rawLighting = (obj.lighting && typeof obj.lighting === 'object' ? obj.lighting : {}) as Record<string, unknown>;
@@ -587,10 +685,57 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
   const lighting: LightingSettings = {
     preset,
     shadowEnabled: rawLighting.shadowEnabled !== false,
-    fogDensity: clampNum(rawLighting.fogDensity, 0.008, 0, 0.04),
-    exposure: clampNum(rawLighting.exposure, 1.08, 0.6, 1.6),
-    bakeStaticLights: rawLighting.bakeStaticLights !== false,
+    fogDensity: clampNum(rawLighting.fogDensity, 0.005, 0, 0.05),
+    exposure: clampNum(rawLighting.exposure, 1.06, 0.4, 2.2),
+    bakeStaticLights: rawLighting.bakeStaticLights === true,
     bakedAt: typeof rawLighting.bakedAt === 'number' ? rawLighting.bakedAt : undefined,
+    skyPreset:
+      rawLighting.skyPreset === 'day' ||
+      rawLighting.skyPreset === 'sunset' ||
+      rawLighting.skyPreset === 'night' ||
+      rawLighting.skyPreset === 'aurora' ||
+      rawLighting.skyPreset === 'cyber' ||
+      rawLighting.skyPreset === 'space' ||
+      rawLighting.skyPreset === 'custom'
+        ? rawLighting.skyPreset
+        : undefined,
+    skyTopColor: typeof rawLighting.skyTopColor === 'string' ? safeHex(rawLighting.skyTopColor, '#2563eb') : undefined,
+    skyHorizonColor:
+      typeof rawLighting.skyHorizonColor === 'string' ? safeHex(rawLighting.skyHorizonColor, '#bae6fd') : undefined,
+    skyBottomColor:
+      typeof rawLighting.skyBottomColor === 'string' ? safeHex(rawLighting.skyBottomColor, '#64748b') : undefined,
+    skyTextureAssetId:
+      typeof rawLighting.skyTextureAssetId === 'string' ? safeStr(rawLighting.skyTextureAssetId, '', 80) : undefined,
+    cloudDensity:
+      typeof rawLighting.cloudDensity === 'number' ? clampNum(rawLighting.cloudDensity, 0.48, 0, 1) : undefined,
+    starIntensity:
+      typeof rawLighting.starIntensity === 'number' ? clampNum(rawLighting.starIntensity, 0, 0, 1) : undefined,
+    sunDiscSize:
+      typeof rawLighting.sunDiscSize === 'number' ? clampNum(rawLighting.sunDiscSize, 1, 0, 2) : undefined,
+    clockTime:
+      typeof rawLighting.clockTime === 'number' ? clampNum(rawLighting.clockTime, 13.5, 0, 24) : undefined,
+    sunAzimuth:
+      typeof rawLighting.sunAzimuth === 'number' ? clampNum(rawLighting.sunAzimuth, 42, 0, 360) : undefined,
+    brightness:
+      typeof rawLighting.brightness === 'number' ? clampNum(rawLighting.brightness, 2.2, 0, 6) : undefined,
+    sunColor: typeof rawLighting.sunColor === 'string' ? safeHex(rawLighting.sunColor, '#fff8ec') : undefined,
+    ambientColor:
+      typeof rawLighting.ambientColor === 'string' ? safeHex(rawLighting.ambientColor, '#bfdbfe') : undefined,
+    ambientIntensity:
+      typeof rawLighting.ambientIntensity === 'number' ? clampNum(rawLighting.ambientIntensity, 0.9, 0, 3) : undefined,
+    groundBounceColor:
+      typeof rawLighting.groundBounceColor === 'string'
+        ? safeHex(rawLighting.groundBounceColor, '#475569')
+        : undefined,
+    rimColor: typeof rawLighting.rimColor === 'string' ? safeHex(rawLighting.rimColor, '#93c5fd') : undefined,
+    rimIntensity:
+      typeof rawLighting.rimIntensity === 'number' ? clampNum(rawLighting.rimIntensity, 0.6, 0, 3) : undefined,
+    envIntensity:
+      typeof rawLighting.envIntensity === 'number' ? clampNum(rawLighting.envIntensity, 0.85, 0, 2.5) : undefined,
+    fogEnabled: typeof rawLighting.fogEnabled === 'boolean' ? rawLighting.fogEnabled : undefined,
+    fogColor: typeof rawLighting.fogColor === 'string' ? safeHex(rawLighting.fogColor, '#a8d1f0') : undefined,
+    shadowSoftness:
+      typeof rawLighting.shadowSoftness === 'number' ? clampNum(rawLighting.shadowSoftness, 2, 0.5, 6) : undefined,
   };
 
   const quality: QualityPreset = VALID_QUALITY.has(obj.quality as QualityPreset)
@@ -603,9 +748,12 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
 
   const inferredLevel = quality === 'low' ? 3 : quality === 'high' ? 9 : 6;
   const graphicsLevel = Math.round(clampNum(obj.graphicsLevel, inferredLevel, 1, 10));
-  const rawThumb = typeof obj.thumbnail === 'string' && obj.thumbnail.startsWith('/src/assets/')
-    ? obj.thumbnail.slice(0, 160)
-    : undefined;
+  const rawThumb =
+    typeof obj.thumbnail === 'string' &&
+    (obj.thumbnail.startsWith('/src/assets/') ||
+      (obj.thumbnail.startsWith('data:image/') && obj.thumbnail.length <= 350_000))
+      ? obj.thumbnail
+      : undefined;
 
   const ownerId = typeof obj.ownerId === 'string' && obj.ownerId.trim()
     ? safeStr(obj.ownerId, '', 64)
@@ -613,6 +761,16 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
   const ownerName = typeof obj.ownerName === 'string' && obj.ownerName.trim()
     ? safeStr(obj.ownerName, '', 32)
     : undefined;
+
+  const rawExp = (obj.experience && typeof obj.experience === 'object' ? obj.experience : {}) as Record<string, unknown>;
+  const validGenres = new Set(['all', 'obby', 'adventure', 'city', 'tycoon', 'combat', 'hangout', 'horror']);
+  const experience = {
+    genre: (validGenres.has(String(rawExp.genre)) ? rawExp.genre : 'adventure') as NonNullable<ProjectPackage['experience']>['genre'],
+    access: (rawExp.access === 'friends' || rawExp.access === 'private' ? rawExp.access : 'public') as NonNullable<ProjectPackage['experience']>['access'],
+    allowWebJoin: rawExp.allowWebJoin !== false,
+    allowCopying: Boolean(rawExp.allowCopying),
+    publishedAt: typeof rawExp.publishedAt === 'number' ? rawExp.publishedAt : undefined,
+  };
 
   const project = buildSignedPackage({
     id: safeStr(obj.id, `proj_${Date.now()}`, 64),
@@ -631,6 +789,7 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
     lighting,
     quality,
     graphicsLevel,
+    experience,
   });
 
   let warning: string | undefined;

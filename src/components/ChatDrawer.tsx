@@ -1,6 +1,7 @@
 import { Check, MessageSquare, Monitor, Send, Smartphone, Users, X } from 'lucide-react';
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type {
+  AvatarOutfitConfig,
   ChatMessage,
   ChatSystemConfig,
   ClientPlatform,
@@ -15,6 +16,36 @@ function detectPlatform(): ClientPlatform {
     : 'pc';
 }
 
+const DEFAULT_SHARED_ORIGIN = 'https://ais-pre-v4kp5zkfnf4y4sjc3z5ky2-1051591487352.asia-east1.run.app';
+
+function resolveMultiplayerWsUrl(): string {
+  const configured = (import.meta.env?.VITE_MULTIPLAYER_SERVER_URL as string | undefined)?.trim();
+  if (configured) {
+    try {
+      const u = new URL(configured);
+      const proto = u.protocol === 'https:' || u.protocol === 'wss:' ? 'wss:' : 'ws:';
+      return `${proto}//${u.host}/ws/chat`;
+    } catch {
+      // fall through
+    }
+  }
+  const { protocol, host, hostname, port } = window.location;
+  // Local static PC ZIP launcher (127.0.0.1:4173), GitHub Pages (.github.io), or Capacitor/file wrapper routes to central server
+  const isOfflineWrapper =
+    protocol === 'file:' ||
+    protocol === 'capacitor:' ||
+    hostname.endsWith('.github.io') ||
+    ((hostname === '127.0.0.1' || hostname === 'localhost') && port !== '3000');
+
+  if (isOfflineWrapper) {
+    const u = new URL(DEFAULT_SHARED_ORIGIN);
+    return `wss://${u.host}/ws/chat`;
+  }
+
+  const wsProto = protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${wsProto}//${host}/ws/chat`;
+}
+
 interface PresenceUser {
   id: string;
   name: string;
@@ -27,6 +58,7 @@ interface ChatDrawerProps {
   isOpen: boolean;
   initialPlayerName?: string;
   shirtColor?: string;
+  outfit?: AvatarOutfitConfig;
   onToggleOpen: () => void;
   onChatMessageEvent: (msg: ChatMessage) => void;
   onConfirmedMessage?: (msg: ChatMessage, isOwn: boolean) => void;
@@ -45,6 +77,7 @@ export function ChatDrawer({
   isOpen,
   initialPlayerName,
   shirtColor,
+  outfit,
   onToggleOpen,
   onChatMessageEvent,
   onConfirmedMessage,
@@ -62,6 +95,8 @@ export function ChatDrawer({
   );
   const [draft, setDraft] = useState('');
   const [presenceCount, setPresenceCount] = useState(1);
+  const [maxPlayers, setMaxPlayers] = useState<number>(config.maxPlayersPerServer ?? 12);
+  const [roomFullMsg, setRoomFullMsg] = useState<string | null>(null);
   const [presenceUsers, setPresenceUsers] = useState<PresenceUser[]>([]);
   const [showPresence, setShowPresence] = useState(false);
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
@@ -71,6 +106,8 @@ export function ChatDrawer({
   const platformRef = useRef<ClientPlatform>(detectPlatform());
   const shirtColorRef = useRef(shirtColor);
   shirtColorRef.current = shirtColor;
+  const outfitRef = useRef(outfit);
+  outfitRef.current = outfit;
 
   useEffect(() => {
     if (initialPlayerName && initialPlayerName.trim().length > 0) {
@@ -124,8 +161,7 @@ export function ChatDrawer({
     const connect = () => {
       if (closedByUnmount) return;
       setConnectionState('connecting');
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/chat`;
+      const wsUrl = resolveMultiplayerWsUrl();
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
@@ -146,7 +182,8 @@ export function ChatDrawer({
             roomId,
             senderName: playerNameRef.current,
             platform: platformRef.current,
-            shirtColor: shirtColorRef.current,
+            shirtColor: outfitRef.current?.shirtColor || shirtColorRef.current,
+            outfit: outfitRef.current,
             policy: configRef.current,
           })
         );
@@ -156,10 +193,13 @@ export function ChatDrawer({
         try {
           const data = JSON.parse(String(event.data));
           if (data.type === 'room:init' && Array.isArray(data.history)) {
+            setRoomFullMsg(null);
             const cid = typeof data.clientId === 'string' ? data.clientId : null;
             myClientIdRef.current = cid;
             setMyClientId(cid);
             if (cid) onClientIdRef.current?.(cid);
+            if (typeof data.count === 'number') setPresenceCount(data.count);
+            if (typeof data.maxPlayers === 'number') setMaxPlayers(data.maxPlayers);
             if (Array.isArray(data.players)) {
               onPlayersInitRef.current?.(data.players as RemotePlayerState[]);
               setPresenceUsers(
@@ -211,18 +251,35 @@ export function ChatDrawer({
             }
           } else if (data.type === 'room:presence') {
             setPresenceCount(Number(data.count) || 1);
-            if (Array.isArray(data.players)) {
+            if (typeof data.maxPlayers === 'number') setMaxPlayers(data.maxPlayers);
+            const rawList = Array.isArray(data.users)
+              ? data.users
+              : Array.isArray(data.players)
+              ? data.players
+              : null;
+            if (rawList) {
               setPresenceUsers(
-                (data.players as Array<{ id: string; name: string; platform?: string }>).map((p) => ({
+                (rawList as Array<{ id: string; name: string; platform?: string }>).map((p) => ({
                   id: p.id,
                   name: p.name,
                   platform: p.platform === 'mobile' ? 'mobile' : 'pc',
                 }))
               );
             }
+          } else if (data.type === 'room:policy' && data.policy && typeof data.policy.maxPlayers === 'number') {
+            setMaxPlayers(data.policy.maxPlayers);
           } else if (data.type === 'chat:error') {
-            setErrorMsg(String(data.message || 'ส่งข้อความไม่สำเร็จ'));
-            window.setTimeout(() => setErrorMsg(null), 2600);
+            if (data.code === 'ROOM_FULL') {
+              const fullText = String(data.message || 'เซิร์ฟเวอร์นี้เต็มแล้ว');
+              if (typeof data.count === 'number') setPresenceCount(data.count);
+              if (typeof data.maxPlayers === 'number') setMaxPlayers(data.maxPlayers);
+              setRoomFullMsg(fullText);
+              setErrorMsg(fullText);
+              fireReadyOnce();
+            } else {
+              setErrorMsg(String(data.message || 'ส่งข้อความไม่สำเร็จ'));
+              window.setTimeout(() => setErrorMsg(null), 2600);
+            }
           }
         } catch {
           // Ignore malformed packet
@@ -269,6 +326,13 @@ export function ChatDrawer({
       ws.send(JSON.stringify({ type: 'updatePolicy', policy: config }));
     }
   }, [config]);
+
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN && outfit) {
+      ws.send(JSON.stringify({ type: 'updateOutfit', outfit }));
+    }
+  }, [outfit]);
 
   useEffect(() => {
     if (!pendingAnnounce || !pendingAnnounce.text.trim()) return;
@@ -326,7 +390,9 @@ export function ChatDrawer({
       >
         <MessageSquare className="w-3.5 h-3.5 text-blue-400" />
         <span>แชตเซิร์ฟเวอร์</span>
-        <span className="text-[11px] text-slate-400 font-mono-num">{presenceCount}</span>
+        <span className="text-[11px] text-slate-400 font-mono-num">
+          {presenceCount}/{maxPlayers}
+        </span>
       </button>
     );
   }
@@ -336,20 +402,30 @@ export function ChatDrawer({
       <div className="flex items-center justify-between px-3 py-2 border-b border-[#282e3a] bg-[#181b22]">
         <div className="flex items-center gap-2 min-w-0">
           <MessageSquare className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-          <span className="text-xs font-medium text-slate-100 truncate">แชตห้องทดสอบ</span>
+          <span className="text-xs font-medium text-slate-100 truncate">แชตห้อง</span>
           <button
             type="button"
             onClick={() => setShowPresence((p) => !p)}
-            className="text-[11px] text-slate-300 hover:text-white flex items-center gap-1 font-mono-num shrink-0 px-1.5 py-0.5 rounded bg-[#20242d] cursor-pointer"
+            className={`text-[11px] flex items-center gap-1 font-mono-num shrink-0 px-1.5 py-0.5 rounded cursor-pointer ${
+              presenceCount >= maxPlayers
+                ? 'bg-rose-500/20 text-rose-200 border border-rose-500/30'
+                : 'bg-[#20242d] text-slate-300 hover:text-white'
+            }`}
             title="ดูรายชื่อผู้เล่นข้ามแพลตฟอร์มในห้อง"
           >
             <Users className="w-3 h-3" />
-            {presenceCount}
+            {presenceCount}/{maxPlayers}
           </button>
         </div>
         <div className="flex items-center gap-1.5">
           <span className="text-[10px] text-slate-400">
-            {connectionState === 'connected' ? 'เชื่อมต่อแล้ว' : connectionState === 'connecting' ? 'กำลังเชื่อม' : 'หลุด'}
+            {roomFullMsg
+              ? 'ห้องเต็ม'
+              : connectionState === 'connected'
+              ? 'ออนไลน์'
+              : connectionState === 'connecting'
+              ? 'กำลังเชื่อม'
+              : 'ออฟไลน์'}
           </span>
           <button
             type="button"
@@ -407,7 +483,14 @@ export function ChatDrawer({
       )}
 
       <div ref={listRef} className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2 text-xs">
-        {!config.enabled ? (
+        {roomFullMsg ? (
+          <div className="h-full flex flex-col items-center justify-center gap-2 text-center px-3">
+            <div className="text-rose-300 font-semibold">{roomFullMsg}</div>
+            <div className="text-[11px] text-slate-400">
+              ผู้สร้างจำกัดผู้เล่นสูงสุด {maxPlayers} คนต่อเซิร์ฟเวอร์
+            </div>
+          </div>
+        ) : !config.enabled ? (
           <div className="h-full flex items-center justify-center text-slate-500 text-center">
             ผู้สร้างเกมปิดการใช้งานแชตในหน้าตั้งค่าระบบเกม
           </div>

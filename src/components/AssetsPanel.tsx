@@ -1,0 +1,482 @@
+import { Box, Image as ImageIcon, Music, Play, Square, Trash2, Upload } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { createId } from '../engine/coreKernel.ts';
+import { getTexturePreviewDataUrl, TEXTURE_LIBRARY, type BuiltinTextureId } from '../engine/textureLibrary.ts';
+import type { SceneObject } from '../engine/types.ts';
+import {
+  deleteImportedAsset,
+  formatAssetBytes,
+  getAssetObjectUrl,
+  listImportedAssets,
+  saveImportedAsset,
+  type ImportedAssetKind,
+  type ImportedAssetSummary,
+} from '../storage/assetStore.ts';
+
+interface AssetsPanelProps {
+  selectedObject: SceneObject | null;
+  customJumpAudioId?: string;
+  ambientAudioId?: string;
+  onApplyTextureToSelected: (patch: Partial<SceneObject>) => void;
+  onInsertObjects: (items: SceneObject[]) => void;
+  onAssignJumpAudio: (assetId?: string) => void;
+  onAssignAmbientAudio: (assetId?: string) => void;
+  onToast: (text: string) => void;
+}
+
+type AssetFilter = 'all' | 'image' | 'audio' | 'model';
+
+export function AssetsPanel({
+  selectedObject,
+  customJumpAudioId,
+  ambientAudioId,
+  onApplyTextureToSelected,
+  onInsertObjects,
+  onAssignJumpAudio,
+  onAssignAmbientAudio,
+  onToast,
+}: AssetsPanelProps) {
+  const [assets, setAssets] = useState<ImportedAssetSummary[]>([]);
+  const [previews, setPreviews] = useState<Map<string, string>>(() => new Map());
+  const [filter, setFilter] = useState<AssetFilter>('all');
+  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const modelInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refresh = async () => {
+    const list = await listImportedAssets();
+    setAssets(list);
+    const nextPrev = new Map<string, string>();
+    for (const a of list) {
+      if (a.kind === 'image') {
+        const url = await getAssetObjectUrl(a.id);
+        if (url) nextPrev.set(a.id, url);
+      }
+    }
+    setPreviews(nextPrev);
+  };
+
+  useEffect(() => {
+    refresh();
+    return () => {
+      audioRef.current?.pause();
+      audioRef.current = null;
+    };
+  }, []);
+
+  const handleImportFiles = async (files: FileList | null, expectedKind: ImportedAssetKind) => {
+    if (!files || files.length === 0) return;
+    let added = 0;
+    for (const file of Array.from(files)) {
+      const res = await saveImportedAsset(file, expectedKind);
+      if (res.ok) {
+        added += 1;
+      } else {
+        onToast(res.error || 'นำเข้าไฟล์ไม่สำเร็จ');
+      }
+    }
+    if (added > 0) {
+      await refresh();
+      onToast(`นำเข้าแอสเซต ${added} ไฟล์เรียบร้อย`);
+    }
+  };
+
+  const handleDelete = async (asset: ImportedAssetSummary) => {
+    if (playingAudioId === asset.id) {
+      audioRef.current?.pause();
+      setPlayingAudioId(null);
+    }
+    await deleteImportedAsset(asset.id);
+    if (customJumpAudioId === asset.id) onAssignJumpAudio(undefined);
+    if (ambientAudioId === asset.id) onAssignAmbientAudio(undefined);
+    await refresh();
+    onToast(`ลบ "${asset.name}" แล้ว`);
+  };
+
+  const togglePlayAudio = async (asset: ImportedAssetSummary) => {
+    if (playingAudioId === asset.id) {
+      audioRef.current?.pause();
+      setPlayingAudioId(null);
+      return;
+    }
+    const url = await getAssetObjectUrl(asset.id);
+    if (!url) return;
+    audioRef.current?.pause();
+    const audio = new Audio(url);
+    audio.volume = 0.7;
+    audio.addEventListener('ended', () => setPlayingAudioId(null));
+    audioRef.current = audio;
+    setPlayingAudioId(asset.id);
+    audio.play().catch(() => {
+      setPlayingAudioId(null);
+      onToast('ไม่สามารถเล่นไฟล์เสียงนี้ได้');
+    });
+  };
+
+  const insertTexturedBlock = (asset: ImportedAssetSummary) => {
+    const obj: SceneObject = {
+      id: createId('block'),
+      name: asset.name.slice(0, 32) || 'ImageBlock',
+      type: 'block',
+      position: [0, 2, 0],
+      rotation: [0, 0, 0],
+      scale: [3, 3, 0.5],
+      material: { color: '#ffffff', roughness: 0.6, metalness: 0.05, opacity: 1 },
+      anchored: true,
+      collidable: true,
+      visible: true,
+      locked: false,
+      customTextureAssetId: asset.id,
+      textureRepeat: [1, 1],
+    };
+    onInsertObjects([obj]);
+  };
+
+  const insertModelObject = (asset: ImportedAssetSummary) => {
+    const lower = asset.fileName.toLowerCase();
+    const fmt: 'glb' | 'gltf' | 'obj' = lower.endsWith('.obj')
+      ? 'obj'
+      : lower.endsWith('.gltf')
+      ? 'gltf'
+      : 'glb';
+    const obj: SceneObject = {
+      id: createId('model'),
+      name: asset.name.slice(0, 32) || 'Model3D',
+      type: 'model',
+      position: [0, 1.5, 0],
+      rotation: [0, 0, 0],
+      scale: [2.5, 2.5, 2.5],
+      material: { color: '#e2e8f0', roughness: 0.55, metalness: 0.1, opacity: 1 },
+      anchored: true,
+      collidable: true,
+      visible: true,
+      locked: false,
+      customModelAssetId: asset.id,
+      customModelFormat: fmt,
+    };
+    onInsertObjects([obj]);
+  };
+
+  const applyBuiltinTexture = (texId: BuiltinTextureId) => {
+    const def = TEXTURE_LIBRARY.find((t) => t.id === texId);
+    if (!def) return;
+    if (selectedObject) {
+      onApplyTextureToSelected({
+        textureId: texId,
+        customTextureAssetId: undefined,
+        material: {
+          ...selectedObject.material,
+          roughness: def.defaultRoughness,
+          metalness: def.defaultMetalness,
+          opacity: def.defaultOpacity ?? selectedObject.material.opacity,
+        },
+      });
+      onToast(`ใช้เทกเจอร์ "${def.label}" กับ ${selectedObject.name}`);
+    } else {
+      const obj: SceneObject = {
+        id: createId('block'),
+        name: `Block_${def.label}`,
+        type: 'block',
+        position: [0, 1, 0],
+        rotation: [0, 0, 0],
+        scale: [4, 1, 4],
+        material: {
+          color: '#ffffff',
+          roughness: def.defaultRoughness,
+          metalness: def.defaultMetalness,
+          opacity: def.defaultOpacity ?? 1,
+        },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+        textureId: texId,
+      };
+      onInsertObjects([obj]);
+    }
+  };
+
+  const filtered = filter === 'all' ? assets : assets.filter((a) => a.kind === filter);
+
+  return (
+    <aside className="flex flex-col h-full bg-[#181b22] border-r border-[#282e3a] w-64 shrink-0 select-none">
+      <div className="px-3.5 py-2.5 border-b border-[#282e3a] flex items-center justify-between">
+        <h2 className="text-xs font-semibold text-slate-100">คลังแอสเซต & เทกเจอร์</h2>
+        <span className="text-[11px] font-mono-num text-slate-500">{assets.length}</span>
+      </div>
+
+      {/* Hidden File Inputs */}
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          handleImportFiles(e.target.files, 'image');
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={audioInputRef}
+        type="file"
+        accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          handleImportFiles(e.target.files, 'audio');
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={modelInputRef}
+        type="file"
+        accept=".glb,.gltf,.obj"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          handleImportFiles(e.target.files, 'model');
+          e.target.value = '';
+        }}
+      />
+
+      {/* Import Buttons */}
+      <div className="p-2.5 border-b border-[#282e3a] grid grid-cols-3 gap-1.5">
+        <button
+          type="button"
+          onClick={() => imageInputRef.current?.click()}
+          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded bg-[#20242d] hover:bg-blue-600/20 hover:text-blue-200 text-slate-200 text-[10px] cursor-pointer"
+          title="นำเข้ารูปภาพ PNG/JPG/WebP"
+        >
+          <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
+          <span>นำเข้าภาพ</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => audioInputRef.current?.click()}
+          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded bg-[#20242d] hover:bg-emerald-600/20 hover:text-emerald-200 text-slate-200 text-[10px] cursor-pointer"
+          title="นำเข้าเสียง MP3/WAV/OGG"
+        >
+          <Music className="w-3.5 h-3.5 text-emerald-400" />
+          <span>นำเข้าเสียง</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => modelInputRef.current?.click()}
+          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded bg-[#20242d] hover:bg-amber-600/20 hover:text-amber-200 text-slate-200 text-[10px] cursor-pointer"
+          title="นำเข้าโมเดล 3D (.glb/.gltf/.obj)"
+        >
+          <Box className="w-3.5 h-3.5 text-amber-400" />
+          <span>โมเดล 3D</span>
+        </button>
+      </div>
+
+      {/* Filter Tabs */}
+      <div className="flex items-center gap-1 px-2.5 py-1.5 border-b border-[#282e3a] text-[10px]">
+        {(
+          [
+            { id: 'all', label: 'ทั้งหมด' },
+            { id: 'image', label: 'ภาพ' },
+            { id: 'audio', label: 'เสียง' },
+            { id: 'model', label: 'โมเดล' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setFilter(tab.id)}
+            className={`px-2 py-1 rounded cursor-pointer ${
+              filter === tab.id ? 'bg-blue-600/25 text-blue-200' : 'text-slate-400 hover:bg-[#20242d]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
+        {/* Imported User Assets */}
+        <section className="space-y-2">
+          <div className="text-[10px] font-semibold text-slate-400 flex items-center justify-between">
+            <span>ไฟล์ที่นำเข้า (บันทึกในเครื่อง)</span>
+            <Upload className="w-3 h-3 text-slate-500" />
+          </div>
+          {filtered.length === 0 ? (
+            <div className="rounded border border-dashed border-[#282e3a] p-3 text-center text-[10px] text-slate-500 leading-relaxed">
+              ยังไม่มีไฟล์ในหมวดนี้ กดปุ่มนำเข้าด้านบนเพื่อเพิ่มภาพ เสียง หรือโมเดล GLB/GLTF/OBJ
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              {filtered.map((asset) => (
+                <div
+                  key={asset.id}
+                  className="p-2 rounded bg-[#12151c] border border-[#282e3a] space-y-1.5"
+                >
+                  <div className="flex items-center gap-2">
+                    {asset.kind === 'image' && previews.get(asset.id) ? (
+                      <img
+                        src={previews.get(asset.id)}
+                        alt={asset.name}
+                        className="w-8 h-8 rounded object-cover border border-[#282e3a] shrink-0"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded bg-[#1e232e] flex items-center justify-center shrink-0">
+                        {asset.kind === 'audio' ? (
+                          <Music className="w-4 h-4 text-emerald-400" />
+                        ) : (
+                          <Box className="w-4 h-4 text-amber-400" />
+                        )}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-medium text-slate-200 truncate">{asset.name}</div>
+                      <div className="text-[9px] text-slate-500 font-mono-num">
+                        {formatAssetBytes(asset.sizeBytes)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(asset)}
+                      className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                      title="ลบไฟล์"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  {asset.kind === 'image' && (
+                    <div className="grid grid-cols-2 gap-1 text-[10px]">
+                      <button
+                        type="button"
+                        disabled={!selectedObject}
+                        onClick={() =>
+                          selectedObject &&
+                          onApplyTextureToSelected({
+                            customTextureAssetId: asset.id,
+                            textureId: undefined,
+                            textureRepeat: [1, 1],
+                          })
+                        }
+                        className="py-1 rounded bg-[#20242d] hover:bg-blue-600/25 disabled:opacity-40 text-slate-200 cursor-pointer"
+                      >
+                        ใส่พาร์ทที่เลือก
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => insertTexturedBlock(asset)}
+                        className="py-1 rounded bg-[#20242d] hover:bg-blue-600/25 text-slate-200 cursor-pointer"
+                      >
+                        วางเป็นบล็อก
+                      </button>
+                    </div>
+                  )}
+
+                  {asset.kind === 'audio' && (
+                    <div className="flex flex-wrap gap-1 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => togglePlayAudio(asset)}
+                        className="flex items-center gap-1 px-2 py-1 rounded bg-[#20242d] hover:bg-[#2a303c] text-slate-200 cursor-pointer"
+                      >
+                        {playingAudioId === asset.id ? (
+                          <Square className="w-2.5 h-2.5 fill-current text-rose-400" />
+                        ) : (
+                          <Play className="w-2.5 h-2.5 fill-current text-emerald-400" />
+                        )}
+                        <span>{playingAudioId === asset.id ? 'หยุด' : 'ฟัง'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAssignJumpAudio(customJumpAudioId === asset.id ? undefined : asset.id);
+                          onToast(
+                            customJumpAudioId === asset.id
+                              ? 'กลับไปใช้เสียงกระโดดมาตรฐาน'
+                              : `ตั้ง "${asset.name}" เป็นเสียงกระโดดแล้ว`
+                          );
+                        }}
+                        className={`px-1.5 py-1 rounded cursor-pointer ${
+                          customJumpAudioId === asset.id
+                            ? 'bg-emerald-600/30 text-emerald-200 border border-emerald-500/40'
+                            : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-300'
+                        }`}
+                      >
+                        กระโดด
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onAssignAmbientAudio(ambientAudioId === asset.id ? undefined : asset.id);
+                          onToast(
+                            ambientAudioId === asset.id
+                              ? 'ปิดเพลงพื้นหลังแล้ว'
+                              : `ตั้ง "${asset.name}" เป็นเสียงพื้นหลังแล้ว`
+                          );
+                        }}
+                        className={`px-1.5 py-1 rounded cursor-pointer ${
+                          ambientAudioId === asset.id
+                            ? 'bg-sky-600/30 text-sky-200 border border-sky-500/40'
+                            : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-300'
+                        }`}
+                      >
+                        พื้นหลัง
+                      </button>
+                    </div>
+                  )}
+
+                  {asset.kind === 'model' && (
+                    <button
+                      type="button"
+                      onClick={() => insertModelObject(asset)}
+                      className="w-full py-1 rounded bg-amber-600/25 hover:bg-amber-600/35 border border-amber-500/35 text-[10px] text-amber-200 font-medium cursor-pointer"
+                    >
+                      วางโมเดลลงฉาก
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Built-in Procedural Textures Grid */}
+        <section className="space-y-2 pt-3 border-t border-[#282e3a]">
+          <div className="text-[10px] font-semibold text-slate-400">
+            เทกเจอร์พื้นฐานในสตูดิโอ ({selectedObject ? `ใส่ ${selectedObject.name}` : 'กดเพื่อวางพื้น'})
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {TEXTURE_LIBRARY.filter((t) => t.id !== 'none').map((tex) => {
+              const thumb = getTexturePreviewDataUrl(tex.id);
+              const active = selectedObject?.textureId === tex.id && !selectedObject?.customTextureAssetId;
+              return (
+                <button
+                  key={tex.id}
+                  type="button"
+                  onClick={() => applyBuiltinTexture(tex.id)}
+                  className={`flex flex-col items-center gap-1 p-1 rounded border cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-blue-600/25 border-blue-500/60 text-blue-200'
+                      : 'bg-[#12151c] border-[#282e3a] hover:border-slate-500 text-slate-300'
+                  }`}
+                >
+                  {thumb ? (
+                    <img src={thumb} alt={tex.label} className="w-full h-9 rounded-sm object-cover" />
+                  ) : (
+                    <div
+                      className="w-full h-9 rounded-sm"
+                      style={{ backgroundColor: tex.swatchColor }}
+                    />
+                  )}
+                  <span className="text-[9px] truncate max-w-full">{tex.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    </aside>
+  );
+}

@@ -1,8 +1,22 @@
+import { ChevronDown, ChevronUp, Gamepad2, ZoomIn, ZoomOut } from 'lucide-react';
 import { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
 import * as THREE from 'three';
+import { VirtualThumbstick } from './VirtualThumbstick.tsx';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { getCuttersForTarget } from '../engine/csgUtils.ts';
+import { DEFAULT_OUTFIT, evaluateAnimationEasing } from '../engine/outfitCatalog.ts';
+import {
+  computeSunDirection,
+  createProceduralSkyDome,
+  resolveLightingFromSettings,
+} from '../engine/skySystem.ts';
+import { soundEngine } from '../engine/soundEngine.ts';
+import { resolveSurfaceSoundType } from '../engine/textureLibrary.ts';
+import { getAssetObjectUrl } from '../storage/assetStore.ts';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import {
   buildSceneObjectGroup,
   createBakedLightTexture,
@@ -23,6 +37,8 @@ import {
 import {
   deriveGraphicsProfile,
   type AnimationClip,
+  type AudioSystemConfig,
+  type AvatarOutfitConfig,
   type CameraPlayerSystemConfig,
   type GizmoMode,
   type LightingSettings,
@@ -54,11 +70,15 @@ interface EngineViewportProps {
   isPlaying: boolean;
   gizmoMode: GizmoMode;
   snapEnabled: boolean;
+  snapStep?: number;
+  rotateSnapDeg?: number;
   lighting: LightingSettings;
   graphicsLevel: number;
   cameraSensitivity?: number;
   physicsConfig: PhysicsSystemConfig;
   cameraConfig?: CameraPlayerSystemConfig;
+  playerOutfit?: AvatarOutfitConfig;
+  audioConfig?: AudioSystemConfig;
   chatBubbleEnabled?: boolean;
   chatBubbleMaxDist?: number;
   showOtherPlayers?: boolean;
@@ -96,46 +116,6 @@ function detectSoftwareGl(): boolean {
   }
 }
 
-function getLightingPalette(preset: LightingSettings['preset']) {
-  if (preset === 'golden') {
-    return {
-      bg: '#2c2231',
-      fog: '#49333d',
-      hemiSky: '#fde68a',
-      hemiGround: '#3f2e3e',
-      hemiIntensity: 0.72,
-      keyColor: '#ffb76b',
-      keyIntensity: 2.1,
-      rimColor: '#93c5fd',
-      rimIntensity: 0.65,
-    };
-  }
-  if (preset === 'studio_night') {
-    return {
-      bg: '#0d111a',
-      fog: '#111827',
-      hemiSky: '#60a5fa',
-      hemiGround: '#0f172a',
-      hemiIntensity: 0.55,
-      keyColor: '#cbd5e1',
-      keyIntensity: 1.5,
-      rimColor: '#38bdf8',
-      rimIntensity: 0.9,
-    };
-  }
-  return {
-    bg: '#1c2430',
-    fog: '#232e3d',
-    hemiSky: '#bfdbfe',
-    hemiGround: '#334155',
-    hemiIntensity: 0.85,
-    keyColor: '#fff7ed',
-    keyIntensity: 2.0,
-    rimColor: '#93c5fd',
-    rimIntensity: 0.65,
-  };
-}
-
 function getSpawnPoint(objects: SceneObject[]): THREE.Vector3 {
   const spawn = objects.find((o) => o.type === 'spawn' && o.visible);
   if (spawn) {
@@ -152,11 +132,15 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     isPlaying,
     gizmoMode,
     snapEnabled,
+    snapStep = 0.5,
+    rotateSnapDeg = 15,
     lighting,
     graphicsLevel,
     cameraSensitivity = 1.0,
     physicsConfig,
     cameraConfig,
+    playerOutfit,
+    audioConfig,
     chatBubbleEnabled = true,
     chatBubbleMaxDist = 44,
     showOtherPlayers = true,
@@ -173,6 +157,14 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 ) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 || window.innerWidth < 768;
+  });
+  const [showStudioJoystick, setShowStudioJoystick] = useState<boolean>(true);
+  const studioMoveInputRef = useRef<{ x: number; z: number; y: number }>({ x: 0, z: 0, y: 0 });
+  const studioMoveRafRef = useRef<number | null>(null);
+  const studioMoveLastRef = useRef<number>(0);
 
   // Refs for latest props inside stable Three.js lifecycle
   const objectsRef = useRef(objects);
@@ -184,6 +176,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   const cameraSensRef = useRef(cameraSensitivity);
   const physicsRef = useRef(physicsConfig);
   const cameraCfgRef = useRef(cameraConfig);
+  const playerOutfitRef = useRef(playerOutfit);
+  const audioCfgRef = useRef(audioConfig);
   const bubbleEnabledRef = useRef(chatBubbleEnabled);
   const bubbleMaxDistRef = useRef(chatBubbleMaxDist);
   const showOthersRef = useRef(showOtherPlayers);
@@ -206,6 +200,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   cameraSensRef.current = cameraSensitivity;
   physicsRef.current = physicsConfig;
   cameraCfgRef.current = cameraConfig;
+  playerOutfitRef.current = playerOutfit;
+  audioCfgRef.current = audioConfig;
   bubbleEnabledRef.current = chatBubbleEnabled;
   bubbleMaxDistRef.current = chatBubbleMaxDist;
   showOthersRef.current = showOtherPlayers;
@@ -227,6 +223,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     jumpsUsed: number;
     coyoteTimer: number;
     walkPhase: number;
+    lastStepIndex: number;
+    groundObject: SceneObject | null;
     collectedIds: Set<string>;
     triggerCooldown: Map<string, number>;
     keys: Set<string>;
@@ -234,9 +232,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     cameraYaw: number;
     cameraPitch: number;
     cameraDist: number;
+    targetCameraDist: number;
     requestRender: () => void;
     focusObject: (id: string) => void;
     applyRuntimeColor: (idOrName: string, hex: string) => void;
+    moveStudioCamera: (x: number, z: number, y: number, dt: number) => void;
   }>({
     playerPos: new THREE.Vector3(0, 2, 8),
     playerVel: new THREE.Vector3(),
@@ -245,6 +245,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     jumpsUsed: 0,
     coyoteTimer: 0,
     walkPhase: 0,
+    lastStepIndex: 0,
+    groundObject: null,
     collectedIds: new Set(),
     triggerCooldown: new Map(),
     keys: new Set(),
@@ -252,9 +254,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     cameraYaw: 0,
     cameraPitch: 0.34,
     cameraDist: 10.5,
+    targetCameraDist: 10.5,
     requestRender: () => {},
     focusObject: () => {},
     applyRuntimeColor: () => {},
+    moveStudioCamera: () => {},
   });
 
   // Scene rebuild trigger ref
@@ -262,6 +266,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   const syncSelectionRef = useRef<() => void>(() => {});
   const syncEnvironmentRef = useRef<() => void>(() => {});
   const syncModeRef = useRef<() => void>(() => {});
+  const syncLocalOutfitRef = useRef<() => void>(() => {});
 
   // Multiplayer + billboard bubble + animation/bake imperative bridges
   const showBubbleRef = useRef<(senderId: string, text: string, isOwn: boolean) => void>(() => {});
@@ -339,6 +344,13 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     renderer.domElement.addEventListener('webglcontextrestored', onRestored);
 
     const scene = new THREE.Scene();
+
+    // Procedural GLSL Sky Dome (supports custom imported skybox textures too)
+    const skyDome = createProceduralSkyDome();
+    scene.add(skyDome.mesh);
+    const skyTexLoader = new THREE.TextureLoader();
+    let activeSkyAssetId: string | undefined;
+    let skyLoadToken = 0;
 
     // Mandatory procedural RoomEnvironment for PBR reflections on every device
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
@@ -419,17 +431,51 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     scene.add(selectionHelper);
 
     // Playable Avatar Rig + contact shadow
-    const avatar: AvatarRig = createPlayerAvatar(cameraCfgRef.current?.defaultShirtColor || '#2563eb');
+    const resolveEffectiveLocalOutfit = (): AvatarOutfitConfig => {
+      const cfg = cameraCfgRef.current;
+      if (cfg?.allowCustomOutfits === false || !playerOutfitRef.current) {
+        return {
+          ...DEFAULT_OUTFIT,
+          shirtColor: cfg?.defaultShirtColor || DEFAULT_OUTFIT.shirtColor,
+        };
+      }
+      return playerOutfitRef.current;
+    };
+
+    let avatar: AvatarRig = createPlayerAvatar(resolveEffectiveLocalOutfit());
     avatar.root.visible = false;
     scene.add(avatar.root);
 
     let localBubble: BubbleSpriteBundle | null = null;
+
+    syncLocalOutfitRef.current = () => {
+      const wasVisible = avatar.root.visible;
+      const pos = avatar.root.position.clone();
+      const yaw = avatar.root.rotation.y;
+      const scaleVal = avatar.root.scale.x;
+      if (localBubble) {
+        avatar.root.remove(localBubble.group);
+      }
+      scene.remove(avatar.root);
+      disposeObjectGroup(avatar.root);
+
+      avatar = createPlayerAvatar(resolveEffectiveLocalOutfit());
+      avatar.root.position.copy(pos);
+      avatar.root.rotation.y = yaw;
+      avatar.root.scale.setScalar(scaleVal);
+      avatar.root.visible = wasVisible;
+      if (localBubble) {
+        avatar.root.add(localBubble.group);
+      }
+      scene.add(avatar.root);
+    };
 
     // Remote multiplayer players container
     interface RemoteEntry {
       id: string;
       name: string;
       platform: 'pc' | 'mobile';
+      outfitKey: string;
       rig: AvatarRig;
       nameplate: { sprite: THREE.Sprite; tex: THREE.CanvasTexture };
       bubble: BubbleSpriteBundle | null;
@@ -465,12 +511,30 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
     const upsertRemote = (p: RemotePlayerState) => {
       const plat: 'pc' | 'mobile' = p.platform === 'mobile' ? 'mobile' : 'pc';
+      const allowOutfits = cameraCfgRef.current?.allowCustomOutfits !== false;
+      const outfitOrColor = allowOutfits && p.outfit ? p.outfit : p.shirtColor || '#0ea5e9';
+      const nextOutfitKey = JSON.stringify(outfitOrColor);
+
       const existing = remotes.get(p.id);
       if (existing) {
         existing.targetPos.set(p.x, p.y, p.z);
         existing.targetYaw = p.yaw;
         existing.targetWalkPhase = p.walkPhase;
         existing.lastMoveAt = performance.now();
+        if (existing.outfitKey !== nextOutfitKey) {
+          existing.outfitKey = nextOutfitKey;
+          existing.rig.root.remove(existing.nameplate.sprite);
+          if (existing.bubble) existing.rig.root.remove(existing.bubble.group);
+          remoteGroup.remove(existing.rig.root);
+          disposeObjectGroup(existing.rig.root);
+
+          existing.rig = createPlayerAvatar(outfitOrColor);
+          existing.rig.root.position.copy(existing.currentPos);
+          existing.rig.root.rotation.y = existing.currentYaw;
+          existing.rig.root.add(existing.nameplate.sprite);
+          if (existing.bubble) existing.rig.root.add(existing.bubble.group);
+          remoteGroup.add(existing.rig.root);
+        }
         if ((p.name && p.name !== existing.name) || plat !== existing.platform) {
           existing.name = p.name || existing.name;
           existing.platform = plat;
@@ -482,7 +546,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
         return;
       }
-      const rig = createPlayerAvatar(p.shirtColor || '#0ea5e9');
+      const rig = createPlayerAvatar(outfitOrColor);
       const nameplate = createNameplateSprite(p.name || 'Player', plat);
       rig.root.add(nameplate.sprite);
       rig.root.position.set(p.x, p.y, p.z);
@@ -493,6 +557,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         id: p.id,
         name: p.name || 'Player',
         platform: plat,
+        outfitKey: nextOutfitKey,
         rig,
         nameplate,
         bubble: null,
@@ -563,8 +628,19 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     orbit.target.set(0, 1.5, 0);
 
     const transformControls = new TransformControls(camera, renderer.domElement);
-    transformControls.setSize(0.85);
+    transformControls.setSize(1.35);
     const tcHelper = transformControls.getHelper();
+    tcHelper.traverse((node) => {
+      node.renderOrder = 999;
+      const mesh = node as THREE.Mesh;
+      if (mesh.material) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((m) => {
+          m.depthTest = false;
+          m.transparent = true;
+        });
+      }
+    });
     scene.add(tcHelper);
 
     let frameId = 0;
@@ -644,6 +720,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         if (disposed) return;
         renderDirty = false;
         orbit.update();
+        skyDome.mesh.position.copy(camera.position);
         if (selectionHelper.visible) selectionHelper.update();
         renderer.render(scene, camera);
         emitStats(fpsFrames > 0 ? (fpsFrames * 1000) / Math.max(1, fpsAccum) : 60);
@@ -659,25 +736,68 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
     const applyEnvironment = () => {
       const l = lightingRef.current;
-      const palette = getLightingPalette(l.preset);
+      const resolved = resolveLightingFromSettings(l);
       const profile = getEffectiveProfile();
+      const sunDir = computeSunDirection(resolved.clockTime, resolved.sunAzimuth);
 
-      camera.far = profile.viewDistance;
+      // Keep far plane beyond the sky dome radius so the sky never clips at low graphics presets
+      camera.far = Math.max(420, profile.viewDistance);
       camera.updateProjectionMatrix();
 
-      scene.background = new THREE.Color(palette.bg);
-      const effectiveFog = l.fogDensity > 0 ? l.fogDensity * profile.fogMultiplier : 0;
-      scene.fog = effectiveFog > 0 ? new THREE.FogExp2(palette.fog, effectiveFog) : null;
-      hemiLight.color.set(palette.hemiSky);
-      hemiLight.groundColor.set(palette.hemiGround);
-      hemiLight.intensity = palette.hemiIntensity;
-      keyLight.color.set(palette.keyColor);
-      keyLight.intensity = palette.keyIntensity;
-      rimLight.color.set(palette.rimColor);
-      rimLight.intensity = palette.rimIntensity * profile.rimMultiplier;
-      renderer.toneMappingExposure = l.exposure * profile.exposureBoost;
+      skyDome.update(resolved, sunDir);
+      const targetSkyAssetId = l.skyTextureAssetId || undefined;
+      if (targetSkyAssetId !== activeSkyAssetId) {
+        activeSkyAssetId = targetSkyAssetId;
+        skyLoadToken += 1;
+        const myToken = skyLoadToken;
+        if (!targetSkyAssetId) {
+          skyDome.setCustomTexture(null);
+        } else {
+          getAssetObjectUrl(targetSkyAssetId).then((url) => {
+            if (!url || disposed || myToken !== skyLoadToken) return;
+            skyTexLoader.load(
+              url,
+              (tex) => {
+                if (disposed || myToken !== skyLoadToken) {
+                  tex.dispose();
+                  return;
+                }
+                tex.anisotropy = maxAniso;
+                skyDome.setCustomTexture(tex);
+                requestRender();
+              },
+              undefined,
+              () => {
+                if (!disposed && myToken === skyLoadToken) {
+                  skyDome.setCustomTexture(null);
+                  requestRender();
+                }
+              }
+            );
+          });
+        }
+      }
 
-      const shadowOn = !isSoftwareGl && l.shadowEnabled && profile.shadowsEnabled;
+      scene.background = new THREE.Color(resolved.skyHorizonColor);
+      scene.environmentIntensity = resolved.envIntensity;
+      const effectiveFog = resolved.fogEnabled && resolved.fogDensity > 0 ? resolved.fogDensity * profile.fogMultiplier : 0;
+      scene.fog = effectiveFog > 0 ? new THREE.FogExp2(resolved.fogColor, effectiveFog) : null;
+
+      hemiLight.color.set(resolved.ambientColor);
+      hemiLight.groundColor.set(resolved.groundBounceColor);
+      hemiLight.intensity = resolved.ambientIntensity;
+
+      keyLight.position.copy(sunDir).multiplyScalar(42);
+      keyLight.color.set(resolved.sunColor);
+      keyLight.intensity = resolved.brightness;
+      keyLight.shadow.radius = resolved.shadowSoftness;
+
+      rimLight.color.set(resolved.rimColor);
+      rimLight.intensity = resolved.rimIntensity * profile.rimMultiplier;
+
+      renderer.toneMappingExposure = resolved.exposure * profile.exposureBoost;
+
+      const shadowOn = !isSoftwareGl && resolved.shadowEnabled && profile.shadowsEnabled;
       renderer.shadowMap.enabled = shadowOn;
       keyLight.castShadow = shadowOn;
       if (keyLight.shadow.mapSize.width !== profile.shadowMapSize) {
@@ -709,7 +829,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
     const runBakeStaticLights = (): number => {
       clearBakedLights();
-      if (lightingRef.current.bakeStaticLights === false) return 0;
+      if (lightingRef.current.bakeStaticLights !== true) return 0;
       const list = objectsRef.current;
       let count = 0;
       for (const obj of list) {
@@ -787,12 +907,27 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
       const batchBuckets = new Map<string, SceneObject[]>();
       const individual: SceneObject[] = [];
+      const cuttersMap = new Map<string, SceneObject[]>();
+
+      for (const obj of list) {
+        if (!obj.negate && obj.visible) {
+          const cutters = getCuttersForTarget(obj, list);
+          if (cutters.length > 0) {
+            cuttersMap.set(obj.id, cutters);
+          }
+        }
+      }
 
       for (const obj of list) {
         if (rt.collectedIds.has(obj.id) && isPlayingRef.current) continue;
+        const hasCutters = cuttersMap.has(obj.id);
         const eligibleForInstancing =
           obj.visible &&
           obj.anchored &&
+          !obj.negate &&
+          !hasCutters &&
+          !obj.textureId &&
+          !obj.customTextureAssetId &&
           !obj.humanoid?.enabled &&
           obj.instancedGroup &&
           obj.type === 'block' &&
@@ -846,13 +981,105 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
       }
 
-      const bakeEnabled = lightingRef.current.bakeStaticLights !== false;
+      const bakeEnabled = lightingRef.current.bakeStaticLights === true;
+      const buildToken = (scene.userData.buildToken || 0) + 1;
+      scene.userData.buildToken = buildToken;
+      const texLoader = new THREE.TextureLoader();
+      const gltfLoader = new GLTFLoader();
+      const objLoader = new OBJLoader();
+
       for (const obj of individual) {
-        const group = buildSceneObjectGroup(obj, sharedGeos, studTexture, { bakeStaticLights: bakeEnabled });
+        const group = buildSceneObjectGroup(obj, sharedGeos, studTexture, {
+          bakeStaticLights: bakeEnabled,
+          cutters: cuttersMap.get(obj.id),
+          isPlaying: isPlayingRef.current,
+        });
         worldGroup.add(group);
         objectMap.set(obj.id, group);
         if (obj.humanoid?.enabled && obj.humanoid.autoIdleAnim && !activeHumanoidAnims.has(obj.id)) {
           activeHumanoidAnims.set(obj.id, { clipName: obj.humanoid.autoIdleAnim, elapsed: 0 });
+        }
+
+        // Asynchronously hydrate custom imported image texture
+        const pendingTex = group.userData.pendingCustomTexture as
+          | { assetId: string; repeatX: number; repeatY: number }
+          | undefined;
+        if (pendingTex) {
+          getAssetObjectUrl(pendingTex.assetId).then((url) => {
+            if (!url || disposed || scene.userData.buildToken !== buildToken) return;
+            texLoader.load(url, (tex) => {
+              if (disposed || scene.userData.buildToken !== buildToken) {
+                tex.dispose();
+                return;
+              }
+              tex.wrapS = THREE.RepeatWrapping;
+              tex.wrapT = THREE.RepeatWrapping;
+              tex.colorSpace = THREE.SRGBColorSpace;
+              tex.anisotropy = maxAniso;
+              tex.repeat.set(pendingTex.repeatX, pendingTex.repeatY);
+              group.traverse((child) => {
+                if ((child as THREE.Mesh).isMesh) {
+                  const std = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
+                  if (std) {
+                    if (std.map && !std.map.userData.shared) std.map.dispose();
+                    std.map = tex;
+                    std.needsUpdate = true;
+                  }
+                }
+              });
+              requestRender();
+            });
+          });
+        }
+
+        // Asynchronously hydrate custom imported 3D model (.glb / .gltf / .obj)
+        const pendingModel = group.userData.pendingCustomModel as
+          | { assetId: string; format: 'glb' | 'gltf' | 'obj'; castShadow: boolean }
+          | undefined;
+        if (pendingModel) {
+          getAssetObjectUrl(pendingModel.assetId).then((url) => {
+            if (!url || disposed || scene.userData.buildToken !== buildToken) return;
+            const mountLoaded = (loadedRoot: THREE.Object3D) => {
+              if (disposed || scene.userData.buildToken !== buildToken) {
+                disposeObjectGroup(loadedRoot);
+                return;
+              }
+              // Normalize to unit cube centered at origin so group.scale controls real world meters
+              const box = new THREE.Box3().setFromObject(loadedRoot);
+              const size = new THREE.Vector3();
+              const center = new THREE.Vector3();
+              box.getSize(size);
+              box.getCenter(center);
+              const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+              const norm = 1 / maxDim;
+              loadedRoot.scale.setScalar(norm);
+              loadedRoot.position.set(-center.x * norm, -center.y * norm, -center.z * norm);
+              loadedRoot.traverse((child) => {
+                if ((child as THREE.Mesh).isMesh) {
+                  const m = child as THREE.Mesh;
+                  m.castShadow = pendingModel.castShadow;
+                  m.receiveShadow = true;
+                  m.layers.enable(1);
+                  m.userData = { ...m.userData, objectId: obj.id };
+                }
+              });
+              // Remove placeholder wireframe
+              const placeholders = group.children.filter((c) => c.userData?.isModelPlaceholder);
+              placeholders.forEach((p) => {
+                group.remove(p);
+                disposeObjectGroup(p);
+              });
+              group.add(loadedRoot);
+              syncSelection();
+              requestRender();
+            };
+
+            if (pendingModel.format === 'obj') {
+              objLoader.load(url, (objRoot) => mountLoaded(objRoot), undefined, () => {});
+            } else {
+              gltfLoader.load(url, (gltf) => mountLoaded(gltf.scene), undefined, () => {});
+            }
+          });
         }
       }
 
@@ -873,6 +1100,13 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       const group = selId ? objectMap.get(selId) : undefined;
       if (group && objDef && objDef.visible && !objDef.locked) {
         transformControls.attach(group);
+        const box = new THREE.Box3().setFromObject(group);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const modelRadius = Math.max(0.8, size.length() * 0.55);
+        const camDist = Math.max(2, camera.position.distanceTo(center));
+        const desiredSize = Math.max(1.35, Math.min(3.4, (modelRadius * 1.4) / (camDist * 0.14)));
+        transformControls.setSize(desiredSize);
         selectionHelper.setFromObject(group);
         selectionHelper.visible = true;
       } else if (group && objDef && objDef.visible) {
@@ -947,37 +1181,89 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       if (!isPlayingRef.current) requestRender();
     });
 
-    // Raycasting for object click picking (Build Mode) & right-drag camera look (Play Mode)
+    // Raycasting for object click picking (Build Mode) & right-drag camera look + Pinch Zoom (Play Mode)
     const raycaster = new THREE.Raycaster();
     raycaster.layers.set(1);
+    const camCollisionRaycaster = new THREE.Raycaster();
     let pointerDownPos = { x: 0, y: 0 };
     let isLookingPlayCam = false;
     let lastLookPos = { x: 0, y: 0 };
+    let lookPointerId: number | null = null;
+    const activeTouchPointers = new Map<number, { x: number; y: number }>();
+    let prevPinchDist: number | null = null;
+
+    const adjustTargetZoom = (deltaDist: number) => {
+      const camCfg = cameraCfgRef.current;
+      const allowFP = camCfg?.allowFirstPersonZoom !== false;
+      const minZ = allowFP ? Math.min(0.5, camCfg?.minZoom ?? 0.5) : Math.max(1.2, camCfg?.minZoom ?? 2);
+      const maxZ = camCfg?.maxZoom ?? 32;
+      runtimeStateRef.current.targetCameraDist = Math.max(
+        minZ,
+        Math.min(maxZ, runtimeStateRef.current.targetCameraDist + deltaDist)
+      );
+    };
 
     const onPointerDown = (ev: PointerEvent) => {
+      soundEngine.unlock();
       pointerDownPos = { x: ev.clientX, y: ev.clientY };
       if (isPlayingRef.current) {
-        isLookingPlayCam = true;
-        lastLookPos = { x: ev.clientX, y: ev.clientY };
+        if (ev.pointerType === 'touch') {
+          activeTouchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+          if (activeTouchPointers.size === 2) {
+            const pts = Array.from(activeTouchPointers.values());
+            prevPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+            isLookingPlayCam = false;
+            return;
+          }
+        }
+        if (lookPointerId === null) {
+          isLookingPlayCam = true;
+          lookPointerId = ev.pointerId;
+          lastLookPos = { x: ev.clientX, y: ev.clientY };
+        }
       }
     };
 
     const onPointerMove = (ev: PointerEvent) => {
-      if (isPlayingRef.current && isLookingPlayCam) {
+      if (isPlayingRef.current && ev.pointerType === 'touch' && activeTouchPointers.has(ev.pointerId)) {
+        activeTouchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+        if (activeTouchPointers.size === 2) {
+          const pts = Array.from(activeTouchPointers.values());
+          const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+          if (prevPinchDist !== null && Math.abs(d - prevPinchDist) > 0.5) {
+            adjustTargetZoom((prevPinchDist - d) * 0.045);
+          }
+          prevPinchDist = d;
+          return;
+        }
+      }
+
+      if (isPlayingRef.current && isLookingPlayCam && ev.pointerId === lookPointerId) {
         const dx = ev.clientX - lastLookPos.x;
         const dy = ev.clientY - lastLookPos.y;
         lastLookPos = { x: ev.clientX, y: ev.clientY };
         const sens = Math.max(0.2, Math.min(2.5, cameraSensRef.current));
-        runtimeStateRef.current.cameraYaw -= dx * 0.007 * sens;
-        runtimeStateRef.current.cameraPitch = Math.max(
-          0.08,
-          Math.min(1.15, runtimeStateRef.current.cameraPitch + dy * 0.006 * sens)
-        );
+        const rt = runtimeStateRef.current;
+        const camCfg = cameraCfgRef.current;
+        const zoomedIn =
+          Boolean(camCfg?.firstPersonOnly) ||
+          (camCfg?.allowFirstPersonZoom !== false && rt.targetCameraDist <= 0.85);
+        const minPitch = zoomedIn ? -1.48 : -0.45;
+        const maxPitch = zoomedIn ? 1.48 : 1.35;
+        rt.cameraYaw -= dx * 0.007 * sens;
+        rt.cameraPitch = Math.max(minPitch, Math.min(maxPitch, rt.cameraPitch + dy * 0.006 * sens));
       }
     };
 
     const onPointerUp = (ev: PointerEvent) => {
-      isLookingPlayCam = false;
+      activeTouchPointers.delete(ev.pointerId);
+      if (activeTouchPointers.size < 2) {
+        prevPinchDist = null;
+      }
+      if (ev.pointerId === lookPointerId) {
+        isLookingPlayCam = false;
+        lookPointerId = null;
+      }
       if (isPlayingRef.current) return;
       const dist = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
       if (dist > 5) return; // Was orbiting or gizmo dragging
@@ -1007,34 +1293,39 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
     const onWheel = (ev: WheelEvent) => {
       if (isPlayingRef.current) {
-        const camCfg = cameraCfgRef.current;
-        const minZ = camCfg?.minZoom ?? 4;
-        const maxZ = camCfg?.maxZoom ?? 24;
-        runtimeStateRef.current.cameraDist = Math.max(
-          minZ,
-          Math.min(maxZ, runtimeStateRef.current.cameraDist + ev.deltaY * 0.01)
-        );
+        adjustTargetZoom(ev.deltaY * 0.012);
       }
     };
 
     const onGizmoEvent = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ mode: GizmoMode; snap: boolean }>).detail;
+      const detail = (
+        ev as CustomEvent<{
+          mode: GizmoMode;
+          snap: boolean;
+          snapStep?: number;
+          rotateSnapDeg?: number;
+        }>
+      ).detail;
       if (!detail) return;
+      const tStep = Math.max(0.01, detail.snapStep ?? 0.5);
+      const rRad = ((detail.rotateSnapDeg ?? 15) * Math.PI) / 180;
       transformControls.setMode(detail.mode);
-      transformControls.setTranslationSnap(detail.snap ? 0.5 : null);
-      transformControls.setRotationSnap(detail.snap ? Math.PI / 12 : null);
-      transformControls.setScaleSnap(detail.snap ? 0.25 : null);
+      transformControls.setTranslationSnap(detail.snap ? tStep : null);
+      transformControls.setRotationSnap(detail.snap ? rRad : null);
+      transformControls.setScaleSnap(detail.snap ? Math.min(0.25, tStep) : null);
       requestRender();
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     window.addEventListener('korabox:gizmo', onGizmoEvent);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: true });
 
     // Keyboard input for Play Mode movement
     const onKeyDown = (ev: KeyboardEvent) => {
+      soundEngine.unlock();
       const target = ev.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
@@ -1103,12 +1394,34 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
             }
           }
           const span = next.time - prev.time;
-          const alpha = span > 0.0001 ? Math.max(0, Math.min(1, (t - prev.time) / span)) : 0;
+          const rawAlpha = span > 0.0001 ? Math.max(0, Math.min(1, (t - prev.time) / span)) : 0;
+          const alpha = evaluateAnimationEasing(rawAlpha, next.easing || prev.easing || 'linear');
           boneObj.rotation.set(
             THREE.MathUtils.lerp(prev.rotation[0], next.rotation[0], alpha),
             THREE.MathUtils.lerp(prev.rotation[1], next.rotation[1], alpha),
             THREE.MathUtils.lerp(prev.rotation[2], next.rotation[2], alpha)
           );
+          const basePos = boneObj.userData?.basePos as THREE.Vector3 | undefined;
+          if (basePos && (prev.positionOffset || next.positionOffset)) {
+            const p0 = prev.positionOffset || [0, 0, 0];
+            const p1 = next.positionOffset || [0, 0, 0];
+            boneObj.position.set(
+              basePos.x + THREE.MathUtils.lerp(p0[0], p1[0], alpha),
+              basePos.y + THREE.MathUtils.lerp(p0[1], p1[1], alpha),
+              basePos.z + THREE.MathUtils.lerp(p0[2], p1[2], alpha)
+            );
+          }
+          if (prev.scale || next.scale) {
+            const s0 = prev.scale || [1, 1, 1];
+            const s1 = next.scale || [1, 1, 1];
+            boneObj.scale.set(
+              THREE.MathUtils.lerp(s0[0], s1[0], alpha),
+              THREE.MathUtils.lerp(s0[1], s1[1], alpha),
+              THREE.MathUtils.lerp(s0[2], s1[2], alpha)
+            );
+          } else {
+            boneObj.scale.set(1, 1, 1);
+          }
         }
       }
 
@@ -1124,6 +1437,10 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const targetSpeed = isSprinting ? (phys.runSpeed ?? phys.walkSpeed * 1.55) : phys.walkSpeed;
         const accel = rt.grounded ? 12 : 12 * (phys.airControl ?? 0.72);
 
+        const isFirstPersonInput =
+          Boolean(camCfg?.firstPersonOnly) ||
+          (camCfg?.allowFirstPersonZoom !== false && rt.cameraDist <= 0.85);
+
         const mag = Math.hypot(moveX, moveZ);
         if (mag > 0.01) {
           moveX /= Math.max(1, mag);
@@ -1134,15 +1451,22 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           const worldDz = -moveX * sinY + moveZ * cosY;
           rt.playerVel.x = THREE.MathUtils.damp(rt.playerVel.x, worldDx * targetSpeed, accel, dt);
           rt.playerVel.z = THREE.MathUtils.damp(rt.playerVel.z, worldDz * targetSpeed, accel, dt);
-          const targetYaw = Math.atan2(-worldDx, -worldDz);
-          let diff = targetYaw - rt.playerYaw;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          rt.playerYaw += diff * Math.min(1, dt * 12);
+          if (isFirstPersonInput) {
+            rt.playerYaw = rt.cameraYaw;
+          } else {
+            const targetYaw = Math.atan2(-worldDx, -worldDz);
+            let diff = targetYaw - rt.playerYaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            rt.playerYaw += diff * Math.min(1, dt * 12);
+          }
           rt.walkPhase += dt * (isSprinting ? 14 : 10) * Math.min(1.2, mag);
         } else {
           rt.playerVel.x = THREE.MathUtils.damp(rt.playerVel.x, 0, 14, dt);
           rt.playerVel.z = THREE.MathUtils.damp(rt.playerVel.z, 0, 14, dt);
+          if (isFirstPersonInput) {
+            rt.playerYaw = rt.cameraYaw;
+          }
         }
 
         if (rt.grounded) {
@@ -1153,6 +1477,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
 
         const wantJump = rt.keys.has('Space') || rt.touchMove.jump;
+        const aCfg = audioCfgRef.current;
+        const jumpSfxOn = aCfg?.enabled !== false && aCfg?.jumpSoundEnabled !== false;
         if (wantJump) {
           const canFirstJump = rt.coyoteTimer > 0;
           const canDouble = phys.allowDoubleJump && rt.jumpsUsed === 1 && !rt.grounded;
@@ -1163,15 +1489,18 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
             rt.jumpsUsed = 1;
             rt.keys.delete('Space');
             rt.touchMove.jump = false;
+            if (jumpSfxOn) soundEngine.playJump(false, aCfg?.customJumpAudioId);
           } else if (canDouble) {
             rt.playerVel.y = phys.jumpForce * 0.92;
             rt.jumpsUsed = 2;
             rt.keys.delete('Space');
             rt.touchMove.jump = false;
+            if (jumpSfxOn) soundEngine.playJump(true, aCfg?.customJumpAudioId);
           }
         }
 
         const prevVy = rt.playerVel.y;
+        const wasGrounded = rt.grounded;
         rt.playerVel.y += phys.gravity * dt;
 
         const scale = camCfg?.avatarScale ?? 1;
@@ -1183,10 +1512,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         nextPos.y += rt.playerVel.y * dt;
 
         let isGrounded = false;
+        let groundObj: SceneObject | null = null;
         let shadowGroundY = -999;
 
         for (const obj of list) {
-          if (!obj.visible || rt.collectedIds.has(obj.id)) continue;
+          if (!obj.visible || obj.negate || obj.type === 'light' || rt.collectedIds.has(obj.id)) continue;
 
           const hx = obj.type === 'prop_tree' ? obj.scale[0] * 0.7 : obj.scale[0] * 0.5;
           const hz = obj.type === 'prop_tree' ? obj.scale[2] * 0.7 : obj.scale[2] * 0.5;
@@ -1246,6 +1576,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
               nextPos.y = maxY;
               rt.playerVel.y = 0;
               isGrounded = true;
+              groundObj = obj;
             } else if (rt.playerVel.y > 0 && rt.playerPos.y + playerH <= minY + 0.45) {
               nextPos.y = minY - playerH;
               rt.playerVel.y = 0;
@@ -1268,10 +1599,30 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           nextPos.copy(sp);
           rt.playerVel.set(0, 0, 0);
           isGrounded = false;
+          groundObj = null;
         }
 
         rt.playerPos.copy(nextPos);
         rt.grounded = isGrounded;
+        if (groundObj) {
+          rt.groundObject = groundObj;
+        }
+
+        // Surface-aware landing thud & stride-synced footsteps
+        const stepSfxOn = aCfg?.enabled !== false && aCfg?.footstepsEnabled !== false;
+        if (isGrounded && !wasGrounded && prevVy < -3.5 && stepSfxOn) {
+          soundEngine.playLand(prevVy, resolveSurfaceSoundType(groundObj ?? rt.groundObject));
+        }
+        const currHorizSpeed = Math.hypot(rt.playerVel.x, rt.playerVel.z);
+        if (isGrounded && currHorizSpeed > 0.85 && stepSfxOn) {
+          const stepIndex = Math.floor(rt.walkPhase / Math.PI);
+          if (stepIndex !== rt.lastStepIndex) {
+            rt.lastStepIndex = stepIndex;
+            soundEngine.playFootstep(resolveSurfaceSoundType(groundObj ?? rt.groundObject));
+          }
+        } else if (!isGrounded || currHorizSpeed <= 0.4) {
+          rt.lastStepIndex = Math.floor(rt.walkPhase / Math.PI);
+        }
 
         if (shadowGroundY > -900) {
           avatarShadow.visible = true;
@@ -1296,25 +1647,67 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       avatar.leftArm.rotation.x = -swing * 0.85;
       avatar.rightArm.rotation.x = swing * 0.85;
 
-      // First-person or smooth damped third-person camera tracking
-      if (camCfg?.firstPersonOnly) {
+      // Roblox-style zoom (wheel / I & O keys / pinch / +/-) + dynamic First-Person + zero-delay follow
+      if (rt.keys.has('KeyI')) adjustTargetZoom(-14 * dt);
+      if (rt.keys.has('KeyO')) adjustTargetZoom(14 * dt);
+      rt.cameraDist = THREE.MathUtils.damp(rt.cameraDist, rt.targetCameraDist, 28, dt);
+
+      const isFirstPerson =
+        Boolean(camCfg?.firstPersonOnly) ||
+        (camCfg?.allowFirstPersonZoom !== false && rt.cameraDist <= 0.85);
+
+      if (isFirstPerson) {
+        // Hide own character completely when zoomed all the way in & lock character facing to camera front immediately
+        rt.playerYaw = rt.cameraYaw;
+        avatar.root.rotation.y = rt.playerYaw;
         avatar.root.visible = false;
+        avatarShadow.visible = false;
         camera.position.set(rt.playerPos.x, rt.playerPos.y + 2.35 * avatarScale, rt.playerPos.z);
+        const cosPitch = Math.cos(rt.cameraPitch);
         _vec3b.set(
-          camera.position.x - Math.sin(rt.cameraYaw) * 8,
-          camera.position.y - Math.sin(rt.cameraPitch - 0.34) * 5,
-          camera.position.z - Math.cos(rt.cameraYaw) * 8
+          camera.position.x - Math.sin(rt.cameraYaw) * cosPitch * 8,
+          camera.position.y - Math.sin(rt.cameraPitch) * 8,
+          camera.position.z - Math.cos(rt.cameraYaw) * cosPitch * 8
         );
         camera.lookAt(_vec3b);
       } else {
         avatar.root.visible = true;
-        const targetCamX = rt.playerPos.x + Math.sin(rt.cameraYaw) * Math.cos(rt.cameraPitch) * rt.cameraDist;
-        const targetCamY = rt.playerPos.y + 2.3 * avatarScale + Math.sin(rt.cameraPitch) * rt.cameraDist;
-        const targetCamZ = rt.playerPos.z + Math.cos(rt.cameraYaw) * Math.cos(rt.cameraPitch) * rt.cameraDist;
-        camera.position.x = THREE.MathUtils.damp(camera.position.x, targetCamX, 10, dt);
-        camera.position.y = THREE.MathUtils.damp(camera.position.y, targetCamY, 10, dt);
-        camera.position.z = THREE.MathUtils.damp(camera.position.z, targetCamZ, 10, dt);
-        _vec3b.set(rt.playerPos.x, rt.playerPos.y + 2.0 * avatarScale, rt.playerPos.z);
+        avatar.headGroup.visible = true;
+        const headX = rt.playerPos.x;
+        const headY = rt.playerPos.y + 2.15 * avatarScale;
+        const headZ = rt.playerPos.z;
+        const offsetX = Math.sin(rt.cameraYaw) * Math.cos(rt.cameraPitch) * rt.cameraDist;
+        const offsetY = Math.sin(rt.cameraPitch) * rt.cameraDist;
+        const offsetZ = Math.cos(rt.cameraYaw) * Math.cos(rt.cameraPitch) * rt.cameraDist;
+
+        let effectiveCamX = headX + offsetX;
+        let effectiveCamY = headY + offsetY;
+        let effectiveCamZ = headZ + offsetZ;
+
+        if (camCfg?.cameraCollision !== false) {
+          _vec3.set(headX, headY, headZ);
+          _vec3b.set(offsetX, offsetY, offsetZ);
+          const desiredDist = _vec3b.length();
+          if (desiredDist > 0.5) {
+            _vec3b.normalize();
+            camCollisionRaycaster.set(_vec3, _vec3b);
+            camCollisionRaycaster.near = 0.25;
+            camCollisionRaycaster.far = desiredDist;
+            const hits = camCollisionRaycaster.intersectObjects(
+              [...worldGroup.children, ...instancedGroup.children],
+              true
+            );
+            if (hits.length > 0 && hits[0].distance < desiredDist) {
+              const clampedDist = Math.max(0.45, hits[0].distance - 0.35);
+              effectiveCamX = headX + _vec3b.x * clampedDist;
+              effectiveCamY = headY + _vec3b.y * clampedDist;
+              effectiveCamZ = headZ + _vec3b.z * clampedDist;
+            }
+          }
+        }
+
+        camera.position.set(effectiveCamX, Math.max(0.35, effectiveCamY), effectiveCamZ);
+        _vec3b.set(headX, headY - 0.15 * avatarScale, headZ);
         camera.lookAt(_vec3b);
       }
 
@@ -1391,6 +1784,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       fpsFrames += 1;
 
       stepPlay(dt, now / 1000);
+      skyDome.mesh.position.copy(camera.position);
       renderer.render(scene, camera);
 
       if (now - lastStatsEmit > 450) {
@@ -1429,8 +1823,25 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         rt.jumpsUsed = 0;
         rt.cameraYaw = 0;
         rt.cameraPitch = 0.34;
-        rt.cameraDist = cameraCfgRef.current?.defaultDist ?? 11;
+        const initDist = cameraCfgRef.current?.defaultDist ?? 11;
+        const initScale = cameraCfgRef.current?.avatarScale ?? 1;
+        rt.cameraDist = initDist;
+        rt.targetCameraDist = initDist;
         avatar.root.visible = !cameraCfgRef.current?.firstPersonOnly;
+        camera.position.set(
+          sp.x + Math.sin(rt.cameraYaw) * Math.cos(rt.cameraPitch) * initDist,
+          Math.max(0.35, sp.y + 2.15 * initScale + Math.sin(rt.cameraPitch) * initDist),
+          sp.z + Math.cos(rt.cameraYaw) * Math.cos(rt.cameraPitch) * initDist
+        );
+        camera.lookAt(sp.x, sp.y + 2.0 * initScale, sp.z);
+        const aCfg = audioCfgRef.current;
+        soundEngine.setVolume(aCfg?.volume ?? 0.65);
+        soundEngine.setMuted(aCfg?.enabled === false);
+        if (aCfg?.enabled !== false && aCfg?.ambientAudioId) {
+          soundEngine.startAmbientAsset(aCfg.ambientAudioId);
+        } else {
+          soundEngine.stopAmbient();
+        }
         rebuildScene();
 
         lastTickTime = performance.now();
@@ -1439,6 +1850,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         if (isSoftwareGl) afterDraw(tickPlay);
         else frameId = window.requestAnimationFrame(tickPlay);
       } else {
+        soundEngine.stopAllCustomAudio();
         avatar.root.visible = false;
         avatarShadow.visible = false;
         orbit.enabled = true;
@@ -1450,6 +1862,26 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       }
     };
     syncModeRef.current = syncMode;
+
+    // Bind mobile Studio camera movement helper (moves both camera and orbit target along ground plane + Y)
+    runtimeStateRef.current.moveStudioCamera = (x: number, z: number, y: number, dt: number) => {
+      if (isPlayingRef.current) return;
+      const speed = 18;
+      const forward = new THREE.Vector3();
+      camera.getWorldDirection(forward);
+      forward.y = 0;
+      if (forward.lengthSq() < 0.0001) forward.set(0, 0, -1);
+      else forward.normalize();
+      const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+      const delta = new THREE.Vector3()
+        .addScaledVector(right, x * speed * dt)
+        .addScaledVector(forward, -z * speed * dt);
+      delta.y += y * speed * 0.75 * dt;
+      camera.position.add(delta);
+      orbit.target.add(delta);
+      orbit.update();
+      requestRender();
+    };
 
     // Initial setup
     applyEnvironment();
@@ -1467,6 +1899,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
     return () => {
       disposed = true;
+      soundEngine.stopAllCustomAudio();
       window.cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       ro.disconnect();
@@ -1475,6 +1908,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('korabox:gizmo', onGizmoEvent);
       renderer.domElement.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKeyDown);
@@ -1487,6 +1921,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       }
       clearAllRemotes();
       clearWorld();
+      skyDome.dispose();
       Object.values(sharedGeos).forEach((g) => g.dispose());
       studTexture.dispose();
       shadowTex.dispose();
@@ -1516,12 +1951,79 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     syncModeRef.current();
   }, [isPlaying]);
 
-  // Apply gizmo mode & snap
   useEffect(() => {
-    // TransformControls is bound inside effect scope; trigger via keyboard-free rebuild or window ref
-    const evt = new CustomEvent('korabox:gizmo', { detail: { mode: gizmoMode, snap: snapEnabled } });
+    syncLocalOutfitRef.current();
+  }, [playerOutfit, cameraConfig?.allowCustomOutfits, cameraConfig?.defaultShirtColor]);
+
+  useEffect(() => {
+    const aCfg = audioConfig;
+    soundEngine.setVolume(aCfg?.volume ?? 0.65);
+    soundEngine.setMuted(aCfg?.enabled === false);
+    if (isPlaying && aCfg?.enabled !== false && aCfg?.ambientAudioId) {
+      soundEngine.startAmbientAsset(aCfg.ambientAudioId);
+    } else if (!isPlaying || aCfg?.enabled === false || !aCfg?.ambientAudioId) {
+      soundEngine.stopAmbient();
+    }
+  }, [audioConfig, isPlaying]);
+
+  // Apply gizmo mode & fine snap
+  useEffect(() => {
+    const evt = new CustomEvent('korabox:gizmo', {
+      detail: { mode: gizmoMode, snap: snapEnabled, snapStep, rotateSnapDeg },
+    });
     window.dispatchEvent(evt);
-  }, [gizmoMode, snapEnabled]);
+  }, [gizmoMode, snapEnabled, snapStep, rotateSnapDeg]);
+
+  useEffect(() => {
+    const updateTouch = () => {
+      setIsTouchDevice(
+        window.matchMedia('(pointer: coarse)').matches ||
+          navigator.maxTouchPoints > 0 ||
+          window.innerWidth < 768
+      );
+    };
+    window.addEventListener('resize', updateTouch);
+    return () => {
+      window.removeEventListener('resize', updateTouch);
+      if (studioMoveRafRef.current !== null) {
+        window.cancelAnimationFrame(studioMoveRafRef.current);
+        studioMoveRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const ensureStudioMoveLoop = () => {
+    if (studioMoveRafRef.current !== null) return;
+    studioMoveLastRef.current = performance.now();
+    const tick = () => {
+      const inp = studioMoveInputRef.current;
+      if (Math.abs(inp.x) < 0.01 && Math.abs(inp.z) < 0.01 && Math.abs(inp.y) < 0.01) {
+        studioMoveRafRef.current = null;
+        return;
+      }
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.008, (now - studioMoveLastRef.current) / 1000));
+      studioMoveLastRef.current = now;
+      runtimeStateRef.current.moveStudioCamera(inp.x, inp.z, inp.y, dt);
+      studioMoveRafRef.current = window.requestAnimationFrame(tick);
+    };
+    studioMoveRafRef.current = window.requestAnimationFrame(tick);
+  };
+
+  const setStudioMoveDir = (x: number, z: number) => {
+    studioMoveInputRef.current.x = x;
+    studioMoveInputRef.current.z = z;
+    if (Math.abs(x) >= 0.01 || Math.abs(z) >= 0.01) {
+      ensureStudioMoveLoop();
+    }
+  };
+
+  const setStudioElev = (y: number) => {
+    studioMoveInputRef.current.y = y;
+    if (Math.abs(y) >= 0.01) {
+      ensureStudioMoveLoop();
+    }
+  };
 
   const setTouchDir = (x: number, z: number) => {
     runtimeStateRef.current.touchMove.x = x;
@@ -1529,7 +2031,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   };
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#111317]">
+    <div className="relative w-full h-full overflow-hidden bg-[#111317] touch-none">
       {/* Isolated WebGL canvas mount container */}
       <div ref={mountRef} className="w-full h-full" />
 
@@ -1544,62 +2046,132 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         </div>
       )}
 
-      {/* Touch Controls (shown in Play Mode on compact/touch screens) */}
+      {/* Play Mode: Roblox-style quick zoom buttons (works great on both touch & trackpad) */}
       {isPlaying && (
-        <div className="md:hidden absolute inset-x-4 bottom-24 z-10 flex items-end justify-between pointer-events-none">
-          <div className="grid grid-cols-3 gap-1 pointer-events-auto">
-            <div />
-            <button
-              type="button"
-              onPointerDown={() => setTouchDir(0, -1)}
-              onPointerUp={() => setTouchDir(0, 0)}
-              onPointerLeave={() => setTouchDir(0, 0)}
-              className="w-11 h-11 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-slate-200 text-sm"
-            >
-              ↑
-            </button>
-            <div />
-            <button
-              type="button"
-              onPointerDown={() => setTouchDir(-1, 0)}
-              onPointerUp={() => setTouchDir(0, 0)}
-              onPointerLeave={() => setTouchDir(0, 0)}
-              className="w-11 h-11 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-slate-200 text-sm"
-            >
-              ←
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => setTouchDir(0, 1)}
-              onPointerUp={() => setTouchDir(0, 0)}
-              onPointerLeave={() => setTouchDir(0, 0)}
-              className="w-11 h-11 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-slate-200 text-sm"
-            >
-              ↓
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => setTouchDir(1, 0)}
-              onPointerUp={() => setTouchDir(0, 0)}
-              onPointerLeave={() => setTouchDir(0, 0)}
-              className="w-11 h-11 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-slate-200 text-sm"
-            >
-              →
-            </button>
-          </div>
+        <div className="absolute right-3 top-14 z-10 flex flex-col gap-1.5">
           <button
             type="button"
-            onPointerDown={() => {
+            onClick={() => {
+              const camCfg = cameraCfgRef.current;
+              const minZ = camCfg?.allowFirstPersonZoom !== false ? Math.min(0.5, camCfg?.minZoom ?? 0.5) : Math.max(1.2, camCfg?.minZoom ?? 2);
+              runtimeStateRef.current.targetCameraDist = Math.max(minZ, runtimeStateRef.current.targetCameraDist - 2.4);
+            }}
+            className="w-9 h-9 rounded-md bg-[#181b22]/80 hover:bg-[#222733] border border-[#2c3342] text-slate-200 flex items-center justify-center cursor-pointer shadow"
+            title="ซูมเข้า (กด I หรือหมุนเมาส์)"
+          >
+            <ZoomIn className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const maxZ = cameraCfgRef.current?.maxZoom ?? 32;
+              runtimeStateRef.current.targetCameraDist = Math.min(maxZ, runtimeStateRef.current.targetCameraDist + 2.4);
+            }}
+            className="w-9 h-9 rounded-md bg-[#181b22]/80 hover:bg-[#222733] border border-[#2c3342] text-slate-200 flex items-center justify-center cursor-pointer shadow"
+            title="ซูมออก (กด O หรือหมุนเมาส์)"
+          >
+            <ZoomOut className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Play Mode: Roblox-style analog drag thumbstick + circular Jump button */}
+      {isPlaying && isTouchDevice && (
+        <div className="absolute inset-x-5 bottom-8 z-10 flex items-end justify-between pointer-events-none">
+          <VirtualThumbstick size={116} onChange={setTouchDir} />
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
               runtimeStateRef.current.touchMove.jump = true;
             }}
-            onPointerUp={() => {
+            onPointerUp={(e) => {
+              e.stopPropagation();
               runtimeStateRef.current.touchMove.jump = false;
             }}
-            className="pointer-events-auto px-5 h-12 rounded-md bg-blue-600/90 text-white text-xs font-semibold"
+            onPointerCancel={() => {
+              runtimeStateRef.current.touchMove.jump = false;
+            }}
+            className="pointer-events-auto touch-none select-none w-16 h-16 rounded-full bg-[#181b22]/60 active:bg-blue-600/80 border border-white/35 text-white text-xs font-semibold shadow-lg active:scale-95 transition-transform"
           >
             กระโดด
           </button>
         </div>
+      )}
+
+      {/* Studio Editor Mode (Mobile / Touch): Analog drag thumbstick + Elevation controls */}
+      {!isPlaying && isTouchDevice && (
+        <>
+          <button
+            type="button"
+            onClick={() => setShowStudioJoystick((p) => !p)}
+            className={`absolute top-3 right-3 z-30 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-lg cursor-pointer ${
+              showStudioJoystick
+                ? 'bg-blue-600/35 border-blue-400/60 text-blue-100 shadow-blue-500/20'
+                : 'bg-[#181b22]/95 border-[#282e3a] text-slate-300'
+            }`}
+            title="แสดง/ซ่อนปุ่มเดินใน Studio"
+          >
+            <Gamepad2 className="w-4 h-4 text-sky-400" />
+            <span>จอยเดิน & ลอย</span>
+          </button>
+
+          {showStudioJoystick && (
+            <div className="absolute inset-x-4 bottom-20 sm:bottom-12 z-30 flex items-end justify-between pointer-events-none pb-[env(safe-area-inset-bottom,20px)]">
+              <div className="flex flex-col items-center gap-1.5 pointer-events-auto">
+                <VirtualThumbstick size={112} label="เดินกล้อง" onChange={setStudioMoveDir} />
+                <span className="text-[10px] font-bold bg-[#14171d]/95 text-sky-200 px-2.5 py-0.5 rounded-full border border-sky-500/50 shadow-xl backdrop-blur-md">
+                  จอยเดิน
+                </span>
+              </div>
+              <div className="flex flex-col items-center gap-1.5 pointer-events-auto">
+                <div className="flex flex-col gap-2.5 bg-[#14171d]/95 p-2 rounded-2xl border border-sky-500/50 shadow-2xl backdrop-blur-md">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setStudioElev(1);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      setStudioElev(0);
+                    }}
+                    onPointerCancel={() => setStudioElev(0)}
+                    onPointerLeave={() => setStudioElev(0)}
+                    className="w-14 h-14 rounded-full bg-blue-600/30 hover:bg-blue-600/50 active:bg-blue-500 border border-blue-400/60 text-white flex flex-col items-center justify-center touch-none select-none shadow-lg active:scale-95 transition-transform"
+                    aria-label="ลอยขึ้น"
+                    title="ลอยขึ้น"
+                  >
+                    <ChevronUp className="w-5 h-5 text-sky-200" />
+                    <span className="text-[9px] font-bold text-sky-100 leading-none">ลอยขึ้น</span>
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setStudioElev(-1);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      setStudioElev(0);
+                    }}
+                    onPointerCancel={() => setStudioElev(0)}
+                    onPointerLeave={() => setStudioElev(0)}
+                    className="w-14 h-14 rounded-full bg-blue-600/30 hover:bg-blue-600/50 active:bg-blue-500 border border-blue-400/60 text-white flex flex-col items-center justify-center touch-none select-none shadow-lg active:scale-95 transition-transform"
+                    aria-label="ลงต่ำ"
+                    title="ลงต่ำ"
+                  >
+                    <ChevronDown className="w-5 h-5 text-sky-200" />
+                    <span className="text-[9px] font-bold text-sky-100 leading-none">ลงต่ำ</span>
+                  </button>
+                </div>
+                <span className="text-[10px] font-bold bg-[#14171d]/95 text-sky-200 px-2.5 py-0.5 rounded-full border border-sky-500/50 shadow-xl backdrop-blur-md">
+                  ปุ่มลอยตัว
+                </span>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

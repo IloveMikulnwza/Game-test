@@ -1,16 +1,22 @@
-import { Bone, Copy, Crosshair, Lightbulb, Plus, Trash2, User } from 'lucide-react';
+import { ArrowDownToLine, Bone, Copy, Crosshair, Layers, Lightbulb, Plus, RotateCcw, Scissors, Trash2, User } from 'lucide-react';
+import { useState } from 'react';
 import {
   createDefaultHumanoid,
   createId,
   createR6BonePreset,
+  deepClone,
   MAX_BONES_PER_HUMANOID,
 } from '../engine/coreKernel.ts';
-import type { BoneDef, HumanoidConfig, SceneObject, Vec3 } from '../engine/types.ts';
+import { isCsgSupportedObject, objectsMayOverlap } from '../engine/csgUtils.ts';
+import { getTexturePreviewDataUrl, TEXTURE_LIBRARY } from '../engine/textureLibrary.ts';
+import type { BoneDef, HumanoidConfig, LightKind, SceneObject, Vec3 } from '../engine/types.ts';
 
 interface InspectorPanelProps {
   selectedObject: SceneObject | null;
+  allObjects?: SceneObject[];
   onUpdate: (id: string, patch: Partial<SceneObject>) => void;
   onDuplicate: (id: string) => void;
+  onDuplicateBatch?: (items: SceneObject[]) => void;
   onDelete: (id: string) => void;
   onFocus: (id: string) => void;
 }
@@ -28,11 +34,23 @@ const COLOR_SWATCHES = [
   '#8b5cf6',
 ];
 
-const MATERIAL_PRESETS = [
-  { label: 'ด้าน', roughness: 0.88, metalness: 0.05 },
-  { label: 'พลาสติก', roughness: 0.42, metalness: 0.08 },
-  { label: 'โลหะ', roughness: 0.22, metalness: 0.88 },
-  { label: 'มันวาว', roughness: 0.14, metalness: 0.35 },
+const MATERIAL_PRESETS: {
+  id: string;
+  label: string;
+  roughness: number;
+  metalness: number;
+  opacity?: number;
+  emissiveIntensity?: number;
+}[] = [
+  { id: 'matte', label: 'ด้าน', roughness: 0.88, metalness: 0.05, opacity: 1, emissiveIntensity: 0 },
+  { id: 'plastic', label: 'พลาสติก', roughness: 0.42, metalness: 0.08, opacity: 1, emissiveIntensity: 0 },
+  { id: 'metal', label: 'โลหะ', roughness: 0.22, metalness: 0.88, opacity: 1, emissiveIntensity: 0 },
+  { id: 'glossy', label: 'มันวาว', roughness: 0.14, metalness: 0.35, opacity: 1, emissiveIntensity: 0 },
+  { id: 'glass', label: 'กระจก', roughness: 0.08, metalness: 0.15, opacity: 0.38, emissiveIntensity: 0 },
+  { id: 'neon', label: 'เรืองแสง', roughness: 0.25, metalness: 0.05, opacity: 1, emissiveIntensity: 1.35 },
+  { id: 'wood', label: 'ไม้', roughness: 0.82, metalness: 0.02, opacity: 1, emissiveIntensity: 0 },
+  { id: 'concrete', label: 'คอนกรีต', roughness: 0.94, metalness: 0.02, opacity: 1, emissiveIntensity: 0 },
+  { id: 'fabric', label: 'ผ้า', roughness: 0.96, metalness: 0.0, opacity: 1, emissiveIntensity: 0 },
 ];
 
 function Vec3Editor({
@@ -83,11 +101,17 @@ function Vec3Editor({
 
 export function InspectorPanel({
   selectedObject,
+  allObjects = [],
   onUpdate,
   onDuplicate,
+  onDuplicateBatch,
   onDelete,
   onFocus,
 }: InspectorPanelProps) {
+  const [arrayAxis, setArrayAxis] = useState<'x' | 'y' | 'z'>('x');
+  const [arrayCount, setArrayCount] = useState<number>(3);
+  const [arrayGap, setArrayGap] = useState<number>(0.5);
+
   if (!selectedObject) {
     return (
       <aside className="flex flex-col h-full bg-[#181b22] border-l border-[#282e3a] w-72 shrink-0 select-none">
@@ -108,6 +132,45 @@ export function InspectorPanel({
     onUpdate(selectedObject.id, {
       material: { ...selectedObject.material, ...patch },
     });
+  };
+
+  const canNegate = isCsgSupportedObject(selectedObject);
+  const solidTargets = canNegate
+    ? allObjects.filter(
+        (o) => o.id !== selectedObject.id && !o.negate && isCsgSupportedObject(o)
+      )
+    : [];
+  const selectedCutIds = selectedObject.cutTargetIds || [];
+  const overlappingCount = solidTargets.filter((t) => {
+    if (selectedCutIds.length > 0 && !selectedCutIds.includes(t.id)) return false;
+    if (selectedCutIds.length === 0 && t.id === 'baseplate_main') return false;
+    return objectsMayOverlap(selectedObject, t);
+  }).length;
+
+  const toggleCutTarget = (targetId: string) => {
+    const next = selectedCutIds.includes(targetId)
+      ? selectedCutIds.filter((id) => id !== targetId)
+      : [...selectedCutIds, targetId];
+    onUpdate(selectedObject.id, { cutTargetIds: next });
+  };
+
+  const handleArrayDuplicate = () => {
+    if (!onDuplicateBatch) return;
+    const count = Math.max(2, Math.min(10, Math.round(arrayCount)));
+    const gap = Math.max(0, Math.min(10, arrayGap));
+    const axisIdx = arrayAxis === 'x' ? 0 : arrayAxis === 'y' ? 1 : 2;
+    const step = Math.max(0.1, selectedObject.scale[axisIdx]) + gap;
+    const copies: SceneObject[] = [];
+    for (let i = 1; i < count; i += 1) {
+      const clone: SceneObject = {
+        ...deepClone(selectedObject),
+        id: createId(selectedObject.type),
+        name: `${selectedObject.name}_${i + 1}`,
+      };
+      clone.position[axisIdx] = Number((selectedObject.position[axisIdx] + step * i).toFixed(2));
+      copies.push(clone);
+    }
+    onDuplicateBatch(copies);
   };
 
   const humanoid = selectedObject.humanoid;
@@ -204,51 +267,364 @@ export function InspectorPanel({
           </div>
 
           {selectedObject.type === 'light' && (
-            <div className="flex items-start gap-2 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
-              <Lightbulb className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
-              <div>
-                <div className="font-medium">
-                  {selectedObject.anchored ? 'แสงนิ่ง (Pre-Baked Light)' : 'แสงเคลื่อนไหว (Real-time)'}
-                </div>
-                <div className="text-[10px] text-amber-100/80 mt-0.5">
-                  {selectedObject.anchored
-                    ? 'ตั้ง Anchored แล้ว — ระบบจะอบแสงล่วงหน้าไม่กินสเปกการ์ดจอ'
-                    : 'ปลด Anchored แล้ว — คำนวณแสงแบบเรียลไทม์'}
+            <div className="space-y-3 rounded border border-amber-500/30 bg-amber-500/10 p-3">
+              <div className="flex items-start gap-2 text-[11px] text-amber-200">
+                <Lightbulb className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
+                <div>
+                  <div className="font-semibold">แสงจริง · ไม่มีโมเดล (Real Light)</div>
+                  <div className="text-[10px] text-amber-100/80 mt-0.5 leading-relaxed">
+                    แสงจริงไม่มีโมเดลในโหมดเล่น — มีเฉพาะเส้นขอบช่วยลากในสตูดิโอ และส่องกระทบพื้นผิว 3 มิติจริง
+                  </div>
                 </div>
               </div>
+
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'point', label: 'Point' },
+                    { id: 'spot', label: 'Spot' },
+                    { id: 'directional', label: 'Sun/Dir' },
+                  ] as { id: LightKind; label: string }[]
+                ).map((k) => {
+                  const active = (selectedObject.lightKind || 'point') === k.id;
+                  return (
+                    <button
+                      key={k.id}
+                      type="button"
+                      onClick={() => onUpdate(selectedObject.id, { lightKind: k.id })}
+                      className={`py-1 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-amber-500 text-slate-950 font-semibold'
+                          : 'bg-[#181b22] text-slate-300 hover:bg-[#242a35]'
+                      }`}
+                    >
+                      {k.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-300 shrink-0">สีแสง</span>
+                <input
+                  type="color"
+                  value={selectedObject.material.color}
+                  onChange={(e) => updateMat({ color: e.target.value })}
+                  className="w-7 h-7 rounded border border-[#282e3a] bg-transparent cursor-pointer shrink-0"
+                />
+                <input
+                  type="text"
+                  value={selectedObject.material.color}
+                  onChange={(e) => {
+                    if (/^#[0-9a-fA-F]{0,6}$/.test(e.target.value)) {
+                      updateMat({ color: e.target.value });
+                    }
+                  }}
+                  className="flex-1 bg-[#111317] border border-[#282e3a] rounded px-2 py-1 text-xs font-mono-num text-slate-100 outline-none min-w-0"
+                />
+              </div>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[11px] text-slate-300">
+                  <span>ความสว่าง (Intensity)</span>
+                  <span className="font-mono-num text-amber-200">{(selectedObject.lightIntensity ?? 28).toFixed(1)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={80}
+                  step={0.5}
+                  value={selectedObject.lightIntensity ?? 28}
+                  onChange={(e) =>
+                    onUpdate(selectedObject.id, { lightIntensity: parseFloat(e.target.value) })
+                  }
+                  className="w-full accent-amber-400 cursor-pointer"
+                />
+              </label>
+
+              {(selectedObject.lightKind || 'point') !== 'directional' && (
+                <>
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px] text-slate-300">
+                      <span>ระยะส่อง (Range)</span>
+                      <span className="font-mono-num text-amber-200">{selectedObject.lightRange ?? 32} ม.</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={2}
+                      max={120}
+                      step={1}
+                      value={selectedObject.lightRange ?? 32}
+                      onChange={(e) =>
+                        onUpdate(selectedObject.id, { lightRange: Number(e.target.value) })
+                      }
+                      className="w-full accent-amber-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px] text-slate-300">
+                      <span>การลดทอนแสง (Decay)</span>
+                      <span className="font-mono-num text-amber-200">{(selectedObject.lightDecay ?? 1.5).toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={3}
+                      step={0.1}
+                      value={selectedObject.lightDecay ?? 1.5}
+                      onChange={(e) =>
+                        onUpdate(selectedObject.id, { lightDecay: parseFloat(e.target.value) })
+                      }
+                      className="w-full accent-amber-400 cursor-pointer"
+                    />
+                  </label>
+                </>
+              )}
+
+              {(selectedObject.lightKind || 'point') === 'spot' && (
+                <>
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px] text-slate-300">
+                      <span>มุมกรวยแสง (Angle)</span>
+                      <span className="font-mono-num text-amber-200">{selectedObject.lightAngle ?? 38}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={5}
+                      max={85}
+                      step={1}
+                      value={selectedObject.lightAngle ?? 38}
+                      onChange={(e) =>
+                        onUpdate(selectedObject.id, { lightAngle: Number(e.target.value) })
+                      }
+                      className="w-full accent-amber-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px] text-slate-300">
+                      <span>ความฟุ้งขอบแสง (Penumbra)</span>
+                      <span className="font-mono-num text-amber-200">{(selectedObject.lightPenumbra ?? 0.35).toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={selectedObject.lightPenumbra ?? 0.35}
+                      onChange={(e) =>
+                        onUpdate(selectedObject.id, { lightPenumbra: parseFloat(e.target.value) })
+                      }
+                      className="w-full accent-amber-400 cursor-pointer"
+                    />
+                  </label>
+                </>
+              )}
+
+              <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer pt-1">
+                <span>ทอดเงาจริง (CastShadow)</span>
+                <input
+                  type="checkbox"
+                  checked={selectedObject.lightCastShadow !== false}
+                  onChange={(e) =>
+                    onUpdate(selectedObject.id, { lightCastShadow: e.target.checked })
+                  }
+                  className="accent-amber-400 w-4 h-4"
+                />
+              </label>
             </div>
           )}
         </section>
 
-        {/* Transform */}
+        {/* Transform + Precision Helpers */}
         <section className="space-y-3 pt-4 border-t border-[#282e3a]">
-          <h3 className="text-xs font-semibold text-slate-200">Transform</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-slate-200">Transform</h3>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdate(selectedObject.id, {
+                    position: [
+                      selectedObject.position[0],
+                      Number((Math.max(0.1, selectedObject.scale[1]) * 0.5).toFixed(2)),
+                      selectedObject.position[2],
+                    ],
+                  })
+                }
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-[10px] text-slate-300 cursor-pointer"
+                title="วางฐานวัตถุติดพื้น Y=0"
+              >
+                <ArrowDownToLine className="w-3 h-3 text-emerald-400" />
+                <span>ติดพื้น</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdate(selectedObject.id, { rotation: [0, 0, 0] })}
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-[10px] text-slate-300 cursor-pointer"
+                title="รีเซ็ตมุมหมุนเป็น 0"
+              >
+                <RotateCcw className="w-3 h-3 text-sky-400" />
+                <span>รีเซ็ตมุม</span>
+              </button>
+            </div>
+          </div>
           <Vec3Editor
             label="Position"
             value={selectedObject.position}
-            step={0.5}
+            step={0.1}
             onChange={(position) => onUpdate(selectedObject.id, { position })}
           />
           <Vec3Editor
             label="Orientation (องศา)"
             value={selectedObject.rotation}
-            step={15}
+            step={5}
             toDeg
             onChange={(rotation) => onUpdate(selectedObject.id, { rotation })}
           />
           <Vec3Editor
             label="Size / Scale"
             value={selectedObject.scale}
-            step={0.25}
+            step={0.1}
             onChange={(scale) =>
               onUpdate(selectedObject.id, {
                 scale: [Math.max(0.1, scale[0]), Math.max(0.1, scale[1]), Math.max(0.1, scale[2])],
               })
             }
           />
+
+          {/* Array / Repeat Duplicate Tool */}
+          {onDuplicateBatch && (
+            <div className="p-2.5 rounded bg-[#12151c] border border-[#282e3a] space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                <Layers className="w-3 h-3 text-sky-400" />
+                <span>สร้างเรียงซ้ำ (Array Duplicate)</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                <label className="space-y-0.5">
+                  <span className="text-slate-500">แกน</span>
+                  <select
+                    value={arrayAxis}
+                    onChange={(e) => setArrayAxis(e.target.value as 'x' | 'y' | 'z')}
+                    className="w-full bg-[#0f1217] border border-[#282e3a] rounded px-1.5 py-1 text-slate-200 outline-none"
+                  >
+                    <option value="x">X</option>
+                    <option value="y">Y</option>
+                    <option value="z">Z</option>
+                  </select>
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-slate-500">จำนวน</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={10}
+                    value={arrayCount}
+                    onChange={(e) => setArrayCount(Math.max(2, Math.min(10, Number(e.target.value) || 2)))}
+                    className="w-full bg-[#0f1217] border border-[#282e3a] rounded px-1.5 py-1 text-slate-200 font-mono-num outline-none"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-slate-500">ช่องว่าง</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10}
+                    step={0.25}
+                    value={arrayGap}
+                    onChange={(e) => setArrayGap(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
+                    className="w-full bg-[#0f1217] border border-[#282e3a] rounded px-1.5 py-1 text-slate-200 font-mono-num outline-none"
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={handleArrayDuplicate}
+                className="w-full py-1.5 rounded bg-[#20242d] hover:bg-blue-600/25 border border-[#2f3645] hover:border-blue-500/40 text-[11px] text-slate-200 cursor-pointer"
+              >
+                วางเรียง {arrayCount - 1} ชิ้นตามแกน {arrayAxis.toUpperCase()}
+              </button>
+            </div>
+          )}
         </section>
 
-        {/* Material */}
+        {/* CSG Negate (Boolean Subtraction) */}
+        {canNegate && (
+          <section className="space-y-2.5 pt-4 border-t border-[#282e3a]">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Scissors className="w-3.5 h-3.5 text-rose-400" />
+                <h3 className="text-xs font-semibold text-slate-200">กัดตัดรูปทรง (Negate CSG)</h3>
+              </div>
+              {selectedObject.negate && (
+                <span className="text-[10px] font-mono-num text-rose-300">
+                  ซ้อน {overlappingCount} ชิ้น
+                </span>
+              )}
+            </div>
+            <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
+              <span>ตั้งเป็น Negate (เจาะ/ตัดพาร์ท)</span>
+              <input
+                type="checkbox"
+                checked={Boolean(selectedObject.negate)}
+                onChange={(e) => onUpdate(selectedObject.id, { negate: e.target.checked })}
+                className="accent-rose-500 w-4 h-4"
+              />
+            </label>
+            {selectedObject.negate && (
+              <div className="space-y-2 rounded bg-[#1a1316] border border-rose-500/30 p-2.5">
+                <div className="text-[10px] text-rose-200/90 leading-relaxed">
+                  {selectedCutIds.length === 0
+                    ? 'โหมดอัตโนมัติ: จะกัดตัดพาร์ทที่ซ้อนอยู่ทุกชิ้น (ยกเว้นฐานหลัก Baseplate)'
+                    : `เลือกกัดตัดเฉพาะ ${selectedCutIds.length} พาร์ทที่ติ๊กไว้`}
+                </div>
+                <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5">
+                  {solidTargets.length === 0 ? (
+                    <div className="text-[10px] text-slate-500">ไม่มีพาร์ทอื่นให้เลือก</div>
+                  ) : (
+                    solidTargets.map((target) => {
+                      const checked = selectedCutIds.includes(target.id);
+                      const overlaps = objectsMayOverlap(selectedObject, target);
+                      return (
+                        <label
+                          key={target.id}
+                          className="flex items-center justify-between gap-2 text-[11px] text-slate-300 hover:bg-white/5 rounded px-1.5 py-0.5 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleCutTarget(target.id)}
+                              className="accent-rose-500 w-3.5 h-3.5 shrink-0"
+                            />
+                            <span className="truncate">{target.name}</span>
+                          </span>
+                          {overlaps && (
+                            <span className="text-[9px] text-amber-300 shrink-0">ซ้อน</span>
+                          )}
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+                {selectedCutIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdate(selectedObject.id, { cutTargetIds: [] })}
+                    className="w-full py-1 rounded bg-[#20242d] hover:bg-[#2a303c] text-[10px] text-slate-300 cursor-pointer"
+                  >
+                    รีเซ็ตเป็นกัดตัดอัตโนมัติ
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Material (hidden for model-less lights) */}
+        {selectedObject.type !== 'light' && (
+        <>
         <section className="space-y-3 pt-4 border-t border-[#282e3a]">
           <h3 className="text-xs font-semibold text-slate-200">Appearance (สีและวัสดุ PBR)</h3>
           <div className="flex items-center gap-2">
@@ -286,17 +662,167 @@ export function InspectorPanel({
             ))}
           </div>
 
-          <div className="grid grid-cols-4 gap-1">
-            {MATERIAL_PRESETS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => updateMat({ roughness: preset.roughness, metalness: preset.metalness })}
-                className="py-1 text-[11px] rounded bg-[#20242d] hover:bg-[#2a303c] text-slate-300 cursor-pointer"
-              >
-                {preset.label}
-              </button>
-            ))}
+          <div className="grid grid-cols-3 gap-1">
+            {MATERIAL_PRESETS.map((preset) => {
+              const active = selectedObject.surfacePreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() =>
+                    onUpdate(selectedObject.id, {
+                      surfacePreset: preset.id,
+                      material: {
+                        ...selectedObject.material,
+                        roughness: preset.roughness,
+                        metalness: preset.metalness,
+                        opacity: preset.opacity ?? selectedObject.material.opacity,
+                        emissive:
+                          preset.id === 'neon'
+                            ? selectedObject.material.color
+                            : selectedObject.material.emissive,
+                        emissiveIntensity: preset.emissiveIntensity ?? 0,
+                      },
+                    })
+                  }
+                  className={`py-1 text-[11px] rounded cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-blue-600/30 border border-blue-500/60 text-blue-200'
+                      : 'bg-[#20242d] hover:bg-[#2a303c] border border-transparent text-slate-300'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="pt-1 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-400">สีเรืองแสง (Emissive)</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="color"
+                  value={selectedObject.material.emissive || '#000000'}
+                  onChange={(e) => updateMat({ emissive: e.target.value })}
+                  className="w-6 h-6 rounded border border-[#282e3a] bg-transparent cursor-pointer"
+                />
+                <span className="text-[10px] font-mono-num text-slate-400">
+                  {(selectedObject.material.emissiveIntensity ?? 0).toFixed(2)}
+                </span>
+              </div>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={2.5}
+              step={0.05}
+              value={selectedObject.material.emissiveIntensity ?? 0}
+              onChange={(e) =>
+                updateMat({
+                  emissive: selectedObject.material.emissive || selectedObject.material.color,
+                  emissiveIntensity: parseFloat(e.target.value),
+                })
+              }
+              className="w-full accent-amber-400 cursor-pointer"
+            />
+          </div>
+
+          <div className="pt-2 space-y-2 border-t border-[#282e3a]/60">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-slate-300">เทกเจอร์พื้นผิว (Texture)</span>
+              {selectedObject.customTextureAssetId && (
+                <button
+                  type="button"
+                  onClick={() => onUpdate(selectedObject.id, { customTextureAssetId: undefined })}
+                  className="text-[10px] text-rose-300 hover:underline cursor-pointer"
+                >
+                  ล้างรูปนำเข้า
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {TEXTURE_LIBRARY.map((tex) => {
+                const thumb = getTexturePreviewDataUrl(tex.id);
+                const isSelected =
+                  !selectedObject.customTextureAssetId &&
+                  (selectedObject.textureId === tex.id ||
+                    (!selectedObject.textureId && tex.id === 'none'));
+                return (
+                  <button
+                    key={tex.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdate(selectedObject.id, {
+                        textureId: tex.id,
+                        customTextureAssetId: undefined,
+                        material: {
+                          ...selectedObject.material,
+                          roughness: tex.defaultRoughness,
+                          metalness: tex.defaultMetalness,
+                          opacity: tex.defaultOpacity ?? selectedObject.material.opacity,
+                        },
+                      })
+                    }
+                    className={`flex flex-col items-center gap-0.5 p-1 rounded border cursor-pointer ${
+                      isSelected
+                        ? 'bg-blue-600/25 border-blue-500/60 text-blue-200'
+                        : 'bg-[#12151c] border-[#282e3a] hover:border-slate-500 text-slate-400'
+                    }`}
+                    title={tex.label}
+                  >
+                    {thumb ? (
+                      <img src={thumb} alt={tex.label} className="w-full h-6 rounded-sm object-cover" />
+                    ) : (
+                      <div
+                        className="w-full h-6 rounded-sm border border-dashed border-slate-600"
+                        style={{ backgroundColor: selectedObject.material.color }}
+                      />
+                    )}
+                    <span className="text-[9px] truncate max-w-full">{tex.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {(selectedObject.textureId && selectedObject.textureId !== 'none') ||
+            selectedObject.customTextureAssetId ? (
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-2 py-1">
+                  <span className="text-slate-400">Repeat X</span>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={24}
+                    step={0.5}
+                    value={selectedObject.textureRepeat?.[0] ?? 1}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Math.min(24, Number(e.target.value) || 1));
+                      onUpdate(selectedObject.id, {
+                        textureRepeat: [val, selectedObject.textureRepeat?.[1] ?? 1],
+                      });
+                    }}
+                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                  />
+                </label>
+                <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-2 py-1">
+                  <span className="text-slate-400">Repeat Y</span>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={24}
+                    step={0.5}
+                    value={selectedObject.textureRepeat?.[1] ?? 1}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Math.min(24, Number(e.target.value) || 1));
+                      onUpdate(selectedObject.id, {
+                        textureRepeat: [selectedObject.textureRepeat?.[0] ?? 1, val],
+                      });
+                    }}
+                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                  />
+                </label>
+              </div>
+            ) : null}
           </div>
 
           <label className="block space-y-1">
@@ -638,6 +1164,8 @@ export function InspectorPanel({
             </div>
           )}
         </section>
+        </>
+        )}
       </div>
     </aside>
   );

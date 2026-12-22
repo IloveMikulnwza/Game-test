@@ -8,6 +8,7 @@ import {
   Gem,
   Lightbulb,
   Lock,
+  Package,
   Plus,
   Search,
   Sparkles,
@@ -61,6 +62,8 @@ function iconForType(type: SceneObjectType) {
       return Trees;
     case 'light':
       return Lightbulb;
+    case 'model':
+      return Package;
     default:
       return Box;
   }
@@ -160,10 +163,27 @@ export function ExplorerPanel({
                     : 'text-slate-300 hover:bg-[#20242d]'
                 }`}
               >
-                <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-blue-400' : 'text-slate-500'}`} />
-                <span className={`flex-1 truncate ${!obj.visible ? 'opacity-45 line-through' : ''}`}>
+                <Icon
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    obj.negate
+                      ? 'text-rose-400'
+                      : active
+                      ? 'text-blue-400'
+                      : 'text-slate-500'
+                  }`}
+                />
+                <span
+                  className={`flex-1 truncate ${
+                    !obj.visible ? 'opacity-45 line-through' : ''
+                  } ${obj.negate ? 'text-rose-300' : ''}`}
+                >
                   {obj.name}
                 </span>
+                {obj.negate && (
+                  <span className="text-[9px] font-mono-num font-semibold text-rose-300 bg-rose-500/20 border border-rose-500/35 px-1 rounded shrink-0">
+                    NEG
+                  </span>
+                )}
                 <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                   <button
                     type="button"

@@ -9,7 +9,8 @@ export type SceneObjectType =
   | 'trigger'
   | 'collectible'
   | 'prop_tree'
-  | 'light';
+  | 'light'
+  | 'model';
 
 export type ScriptLanguage = 'js' | 'kscript' | 'hybrid';
 export type ClientPlatform = 'pc' | 'mobile';
@@ -34,11 +35,15 @@ export interface HumanoidConfig {
   bones: BoneDef[];
 }
 
+export type AnimationEasing = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'bounce';
+
 export interface AnimationKeyframe {
   time: number; // seconds
   boneId: string;
   rotation: Vec3; // radians
   positionOffset?: Vec3;
+  scale?: Vec3;
+  easing?: AnimationEasing;
 }
 
 export interface AnimationClip {
@@ -78,8 +83,26 @@ export interface SceneObject {
   itemColor?: string;
   instancedGroup?: string;
   humanoid?: HumanoidConfig;
+  negate?: boolean;
+  cutTargetIds?: string[];
+  surfacePreset?: string;
+  textureId?: string;
+  textureRepeat?: [number, number];
+  customTextureAssetId?: string;
+  customModelAssetId?: string;
+  customModelFormat?: 'glb' | 'gltf' | 'obj';
+  // Real Light properties (model-less light objects)
+  lightKind?: LightKind;
+  lightIntensity?: number;
+  lightRange?: number;
+  lightDecay?: number;
+  lightAngle?: number; // degrees for SpotLight
+  lightPenumbra?: number; // 0..1 for SpotLight
+  lightCastShadow?: boolean;
 }
 
+export type LightKind = 'point' | 'spot' | 'directional';
+export type SkyPreset = 'day' | 'sunset' | 'night' | 'aurora' | 'cyber' | 'space' | 'custom';
 export type LightingPreset = 'daylight' | 'golden' | 'studio_night';
 export type QualityPreset = 'auto' | 'low' | 'medium' | 'high';
 
@@ -90,6 +113,28 @@ export interface LightingSettings {
   exposure: number;
   bakeStaticLights?: boolean;
   bakedAt?: number;
+  // Detailed Roblox-style World, Sky & Lighting controls
+  skyPreset?: SkyPreset;
+  skyTopColor?: string;
+  skyHorizonColor?: string;
+  skyBottomColor?: string;
+  skyTextureAssetId?: string;
+  cloudDensity?: number;
+  starIntensity?: number;
+  sunDiscSize?: number;
+  clockTime?: number; // 0..24
+  sunAzimuth?: number; // 0..360 deg
+  brightness?: number; // key directional intensity
+  sunColor?: string;
+  ambientColor?: string;
+  ambientIntensity?: number;
+  groundBounceColor?: string;
+  rimColor?: string;
+  rimIntensity?: number;
+  envIntensity?: number;
+  fogEnabled?: boolean;
+  fogColor?: string;
+  shadowSoftness?: number;
 }
 
 export interface PhysicsSystemConfig {
@@ -109,9 +154,12 @@ export interface CameraPlayerSystemConfig {
   minZoom: number;
   maxZoom: number;
   firstPersonOnly: boolean;
+  allowFirstPersonZoom?: boolean;
+  cameraCollision?: boolean;
   showNameplates: boolean;
   avatarScale: number;
   defaultShirtColor: string;
+  allowCustomOutfits?: boolean;
 }
 
 export interface HealthRulesSystemConfig {
@@ -140,6 +188,16 @@ export interface ChatSystemConfig {
   bubbleEnabled?: boolean;
   bubbleMaxDist?: number;
   allowCrossPlatform?: boolean;
+  maxPlayersPerServer?: number;
+}
+
+export interface AudioSystemConfig {
+  enabled: boolean;
+  footstepsEnabled: boolean;
+  jumpSoundEnabled: boolean;
+  volume: number; // 0..1
+  customJumpAudioId?: string;
+  ambientAudioId?: string;
 }
 
 export interface GameSystemsConfig {
@@ -148,6 +206,7 @@ export interface GameSystemsConfig {
   chat: ChatSystemConfig;
   camera?: CameraPlayerSystemConfig;
   health?: HealthRulesSystemConfig;
+  audio?: AudioSystemConfig;
 }
 
 export interface InventoryItem {
@@ -198,6 +257,17 @@ export interface ScriptAsset {
   updatedAt: number;
 }
 
+export type ExperienceGenre = 'all' | 'obby' | 'adventure' | 'city' | 'tycoon' | 'combat' | 'hangout' | 'horror';
+export type ExperienceAccess = 'public' | 'friends' | 'private';
+
+export interface ExperienceMetaConfig {
+  genre: ExperienceGenre;
+  access: ExperienceAccess;
+  allowWebJoin: boolean;
+  allowCopying: boolean;
+  publishedAt?: number;
+}
+
 export interface ProjectPackage {
   format: 'korabox-project';
   formatVersion: 1;
@@ -219,6 +289,7 @@ export interface ProjectPackage {
   lighting: LightingSettings;
   quality: QualityPreset;
   graphicsLevel: number; // Unified slider 1..10 (quality, view distance, lighting, resolution)
+  experience?: ExperienceMetaConfig;
 }
 
 export interface GraphicsProfile {
@@ -301,6 +372,187 @@ export interface SpeechBubbleState {
   createdAt: number;
 }
 
+export type HatType =
+  | 'none'
+  | 'cap'
+  | 'crown'
+  | 'horns'
+  | 'headphones'
+  | 'halo'
+  | 'visor'
+  | 'tophat'
+  | 'helmet'
+  | 'bunny';
+
+export type HairType =
+  | 'none'
+  | 'spiky'
+  | 'afro'
+  | 'pony'
+  | 'long'
+  | 'mohawk'
+  | 'bun'
+  | 'dreads';
+export type ShirtPattern =
+  | 'none'
+  | 'solid'
+  | 'stripe'
+  | 'hoodie'
+  | 'armor'
+  | 'jacket'
+  | 'neon'
+  | 'jersey'
+  | 'tuxedo';
+export type PantsPattern =
+  | 'none'
+  | 'solid'
+  | 'jeans'
+  | 'cargo'
+  | 'shorts'
+  | 'stripes'
+  | 'armor'
+  | 'neon';
+export type Shirt3DType = 'none' | 'jacket' | 'hoodie' | 'vest' | 'chestplate' | 'trenchcoat';
+export type Pants3DType = 'none' | 'cargo' | 'baggy' | 'skirt' | 'armored' | 'boots';
+export type FaceStyle = 'classic' | 'cool' | 'happy' | 'cyber';
+export type BackAccessory = 'none' | 'cape' | 'backpack' | 'wings' | 'jetpack' | 'katana';
+export type TorsoAccessory = 'none' | 'scarf' | 'bowtie' | 'medal' | 'belt' | 'bandolier' | 'core';
+export type ShoulderAccessory = 'none' | 'pauldron' | 'orb' | 'parrot' | 'spikes' | 'shield';
+export type ArmAccessory = 'none' | 'bracer' | 'watch' | 'gauntlet' | 'blade' | 'shield' | 'armband';
+export type LegAccessory = 'none' | 'kneepad' | 'holster' | 'greave' | 'anklet' | 'rocket';
+
+export type OutfitAttachBone =
+  | 'head'
+  | 'torso'
+  | 'back'
+  | 'leftShoulder'
+  | 'rightShoulder'
+  | 'leftArm'
+  | 'rightArm'
+  | 'leftLeg'
+  | 'rightLeg';
+
+export interface StudioOutfitPartSpec {
+  shape: 'block' | 'sphere' | 'cylinder' | 'wedge';
+  color: string;
+  position: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  roughness?: number;
+  metalness?: number;
+  emissive?: string;
+  emissiveIntensity?: number;
+}
+
+export interface Custom3DPieceConfig {
+  id: string;
+  name: string;
+  source: 'asset' | 'studio';
+  assetId?: string;
+  format?: 'glb' | 'gltf' | 'obj';
+  studioParts?: StudioOutfitPartSpec[];
+  attachTo: OutfitAttachBone;
+  position: Vec3;
+  rotation: Vec3; // degrees
+  scale: Vec3;
+  tintColor?: string;
+}
+
+export interface StudioSavedOutfitModel {
+  id: string;
+  name: string;
+  createdAt: number;
+  parts: StudioOutfitPartSpec[];
+}
+
+export type ClothingFaceKey = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+export type ShirtPartKey = 'torso' | 'leftArm' | 'rightArm';
+export type PantsPartKey = 'waist' | 'leftLeg' | 'rightLeg';
+export type FaceTextureMap = Partial<Record<ClothingFaceKey, string>>;
+
+export interface DetailedShirt2D {
+  torso?: FaceTextureMap;
+  leftArm?: FaceTextureMap;
+  rightArm?: FaceTextureMap;
+  sleeveLength?: 'none' | 'short' | 'medium' | 'full';
+  shellOffset?: number;
+}
+
+export interface DetailedPants2D {
+  waist?: FaceTextureMap;
+  leftLeg?: FaceTextureMap;
+  rightLeg?: FaceTextureMap;
+  pantLength?: 'short' | 'knee' | 'full';
+  shellOffset?: number;
+}
+
+export interface ClothingFitConfig {
+  sleeveLength?: 'none' | 'short' | 'medium' | 'full';
+  pantLength?: 'short' | 'knee' | 'full';
+  sleeveOffset?: number; // extra radial clearance so sleeves never sink
+  shirt3dBulk?: number;
+  pants3dBulk?: number;
+}
+
+export interface AvatarOutfitConfig {
+  id?: string;
+  name: string;
+  skinColor: string;
+  // 2D Clothing
+  shirtPattern: ShirtPattern;
+  shirtColor: string;
+  customShirt2d?: string;
+  detailedShirt2d?: DetailedShirt2D;
+  pantsPattern?: PantsPattern;
+  pantsColor: string;
+  customPants2d?: string;
+  detailedPants2d?: DetailedPants2D;
+  clothingFit?: ClothingFitConfig;
+  // 3D Layered Clothing
+  shirt3d?: Shirt3DType;
+  shirt3dColor?: string;
+  pants3d?: Pants3DType;
+  pants3dColor?: string;
+  // Custom 3D Models (external GLB/GLTF/OBJ or Studio-created 3D parts)
+  custom3dPieces?: Custom3DPieceConfig[];
+  // Hair
+  hairType?: HairType;
+  hairColor?: string;
+  // Face
+  faceStyle: FaceStyle;
+  // 9 Accessory Slots
+  hatType: HatType;
+  hatColor: string;
+  torsoAccessory?: TorsoAccessory;
+  torsoAccessoryColor?: string;
+  backAccessory: BackAccessory;
+  backColor: string;
+  leftShoulderAccessory?: ShoulderAccessory;
+  leftShoulderColor?: string;
+  rightShoulderAccessory?: ShoulderAccessory;
+  rightShoulderColor?: string;
+  leftArmAccessory?: ArmAccessory;
+  leftArmColor?: string;
+  rightArmAccessory?: ArmAccessory;
+  rightArmColor?: string;
+  leftLegAccessory?: LegAccessory;
+  leftLegColor?: string;
+  rightLegAccessory?: LegAccessory;
+  rightLegColor?: string;
+}
+
+export interface CommunityOutfitRecord {
+  id: string;
+  name: string;
+  description?: string;
+  creatorId: string;
+  creatorName: string;
+  category?: 'starter' | 'community';
+  outfit: AvatarOutfitConfig;
+  likes: number;
+  createdAt: number;
+}
+
 export interface RemotePlayerState {
   id: string;
   name: string;
@@ -311,6 +563,7 @@ export interface RemotePlayerState {
   yaw: number;
   walkPhase: number;
   shirtColor: string;
+  outfit?: AvatarOutfitConfig;
   updatedAt: number;
 }
 
@@ -328,6 +581,7 @@ export interface AccountSettings {
   showSpeechBubbles: boolean;
   showOtherPlayers: boolean;
   defaultScriptLanguage: ScriptLanguage;
+  equippedOutfit?: AvatarOutfitConfig;
 }
 
 export interface AuthUser {
@@ -338,8 +592,8 @@ export interface AuthUser {
 }
 
 export type AppViewMode = 'lobby' | 'playing' | 'editor';
-export type WorkspaceMode = 'scene' | 'nodes' | 'code' | 'animation' | 'systems';
-export type StudioRibbonTab = 'home' | 'model' | 'logic' | 'animation' | 'systems';
+export type WorkspaceMode = 'scene' | 'nodes' | 'code' | 'animation' | 'ai' | 'systems';
+export type StudioRibbonTab = 'home' | 'model' | 'logic' | 'animation' | 'ai' | 'systems';
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
 
 export interface LockedSubsystemInfo {
@@ -348,3 +602,32 @@ export interface LockedSubsystemInfo {
   scope: string;
   reason: string;
 }
+
+export interface LeaderboardEntry {
+  userId: string;
+  username: string;
+  score: number;
+  kills?: number;
+  deaths?: number;
+  level: number;
+  ping: number;
+  outfit?: AvatarOutfitConfig;
+  status: 'online' | 'ingame' | 'offline';
+}
+
+export interface FriendRecord {
+  userId: string;
+  username: string;
+  status: 'online' | 'offline' | 'ingame';
+  outfit?: AvatarOutfitConfig;
+  lastSeen?: number;
+}
+
+export interface FriendRequest {
+  id: string;
+  fromUserId: string;
+  fromUserName: string;
+  outfit?: AvatarOutfitConfig;
+  timestamp: number;
+}
+

@@ -161,12 +161,12 @@ export function SaveCloudModal({
     });
   };
 
-  const handleExportHtmlBundle = () => {
+  const handleExportHtmlBundle = async () => {
     if (!isOwnedCurrent) {
       setStatusMsg({ kind: 'error', text: 'ล็อกการส่งออก — ส่งออกได้เฉพาะเกมที่คุณเป็นเจ้าของเท่านั้น' });
       return;
     }
-    const res = exportStandaloneHtmlBundle(project);
+    const res = await exportStandaloneHtmlBundle(project);
     setStatusMsg({
       kind: 'ok',
       text: `สร้างแพ็กเกจทดสอบ "${res.fileName}" (${(res.bytes / 1024).toFixed(1)} KB) สำหรับแชร์ให้เพื่อนเปิดบน PC/มือถือ`,

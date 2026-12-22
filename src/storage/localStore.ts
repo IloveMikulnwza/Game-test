@@ -38,6 +38,7 @@ export interface LocalProjectSummary {
   objectCount: number;
   scriptCount: number;
   nodeCount: number;
+  maxPlayersPerServer?: number;
 }
 
 function toSignedPackage(project: ProjectPackage): ProjectPackage {
@@ -123,6 +124,7 @@ export async function listLocalProjects(): Promise<LocalProjectSummary[]> {
         objectCount: Array.isArray(p.objects) ? p.objects.length : 0,
         scriptCount: Array.isArray(p.scripts) ? p.scripts.length : 0,
         nodeCount: Array.isArray(p.nodes) ? p.nodes.length : 0,
+        maxPlayersPerServer: p.systems?.chat?.maxPlayersPerServer ?? 12,
       }));
   } catch {
     return [];
@@ -242,42 +244,132 @@ export async function exportProjectOptimized(
   };
 }
 
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function base64UrlToBytes(b64: string): Uint8Array {
+  const padded = b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 /**
- * Generates a lightweight standalone HTML test launcher embedding the compacted project
- * so friends can open or inspect the game package on both PC and mobile browsers.
+ * Encodes a compacted ProjectPackage into a compact URL hash token (`#kbg=z:...` or `#kbg=j:...`)
+ * so a game can be played directly on static web hosts like GitHub Pages without a backend server.
  */
-export function exportStandaloneHtmlBundle(project: ProjectPackage): { fileName: string; bytes: number } {
+export async function encodeProjectForShareHash(project: ProjectPackage): Promise<string> {
   const signed = toSignedPackage(project);
   const compact = compactProjectPackage(signed);
+  const json = JSON.stringify(compact);
+  const utf8 = new TextEncoder().encode(json);
+
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const cs = new CompressionStream('deflate-raw');
+      const writer = cs.writable.getWriter();
+      await writer.write(utf8);
+      await writer.close();
+      const ab = await new Response(cs.readable).arrayBuffer();
+      return `z:${bytesToBase64Url(new Uint8Array(ab))}`;
+    } catch {
+      // fall back to uncompressed base64url
+    }
+  }
+  return `j:${bytesToBase64Url(utf8)}`;
+}
+
+export async function decodeProjectFromShareHash(hashStr: string): Promise<ProjectPackage | null> {
+  if (!hashStr) return null;
+  const clean = hashStr.startsWith('#') ? hashStr.slice(1) : hashStr;
+  const params = new URLSearchParams(clean);
+  const rawToken = params.get('kbg')?.trim();
+  if (!rawToken) return null;
+
+  try {
+    let jsonText = '';
+    if (rawToken.startsWith('z:')) {
+      if (typeof DecompressionStream === 'undefined') return null;
+      const compressed = base64UrlToBytes(rawToken.slice(2));
+      const ds = new DecompressionStream('deflate-raw');
+      const writer = ds.writable.getWriter();
+      await writer.write(compressed.buffer.slice(compressed.byteOffset, compressed.byteOffset + compressed.byteLength) as ArrayBuffer);
+      await writer.close();
+      const ab = await new Response(ds.readable).arrayBuffer();
+      jsonText = new TextDecoder().decode(ab);
+    } else if (rawToken.startsWith('j:')) {
+      jsonText = new TextDecoder().decode(base64UrlToBytes(rawToken.slice(2)));
+    } else {
+      jsonText = new TextDecoder().decode(base64UrlToBytes(rawToken));
+    }
+    const parsed = JSON.parse(jsonText);
+    const check = validateProjectPackage(parsed);
+    return check.ok && check.project ? check.project : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Generates a lightweight GitHub Pages / standalone HTML launcher embedding the compacted project
+ * and `#kbg=` play hash so friends can launch on web or download the `.kblox.min.json` package.
+ */
+export async function exportStandaloneHtmlBundle(
+  project: ProjectPackage,
+  liveAppBaseUrl?: string
+): Promise<{ fileName: string; bytes: number }> {
+  const signed = toSignedPackage(project);
+  const compact = compactProjectPackage(signed);
+  const hashToken = await encodeProjectForShareHash(signed);
+  const defaultOrigin =
+    typeof window !== 'undefined' && window.location.protocol !== 'file:'
+      ? `${window.location.origin}${window.location.pathname}`
+      : 'https://ais-pre-v4kp5zkfnf4y4sjc3z5ky2-1051591487352.asia-east1.run.app/';
+  const baseUrl = (liveAppBaseUrl || defaultOrigin).split('#')[0].split('?')[0];
+  const playUrl = `${baseUrl}#kbg=${encodeURIComponent(hashToken)}`;
   const safeJson = JSON.stringify(compact).replace(/</g, '\\u003c');
   const escapedTitle = signed.name.replace(/[<>&"']/g, (ch) =>
+    ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : '&#39;'
+  );
+  const escapedPlayUrl = playUrl.replace(/[<>&"']/g, (ch) =>
     ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '&' ? '&amp;' : ch === '"' ? '&quot;' : '&#39;'
   );
   const html = `<!doctype html>
 <html lang="th">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-<title>${escapedTitle} — KoraBox Package</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5" />
+<title>${escapedTitle} — KoraBox Web Play</title>
 <style>
   body{margin:0;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}
-  .card{max-width:460px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:14px;padding:20px}
+  .card{max-width:480px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:14px;padding:20px}
   h1{font-size:18px;margin:0 0 6px}
   p{font-size:13px;color:#94a3b8;margin:0 0 14px;line-height:1.5}
   .row{display:flex;justify-content:space-between;font-size:12px;padding:6px 0;border-bottom:1px solid #334155}
-  button{margin-top:16px;width:100%;padding:11px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+  .btn{display:block;text-align:center;text-decoration:none;margin-top:14px;width:100%;box-sizing:border-box;padding:11px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+  .btn.sec{background:#334155;color:#e2e8f0;margin-top:8px;font-size:13px}
 </style>
 </head>
 <body>
   <div class="card">
     <h1>${escapedTitle}</h1>
-    <p>แพ็กเกจเกมขนาดกะทัดรัดจาก KoraBox Studio สำหรับเปิดทดสอบทั้งบน PC และมือถือ</p>
+    <p>แพ็กเกจเกม 3D จาก KoraBox Studio สำหรับเปิดเล่นผ่านเว็บ (รวมถึง GitHub Pages) ได้ทั้งบน PC และมือถือ</p>
     <div class="row"><span>ภาษาโค้ด</span><strong>${signed.scriptLanguage || 'js'}</strong></div>
     <div class="row"><span>จำนวนวัตถุ</span><strong>${signed.objects.length}</strong></div>
     <div class="row"><span>สคริปต์ / โหนด</span><strong>${signed.scripts.length} / ${signed.nodes.length}</strong></div>
     <div class="row"><span>อนิเมชั่น</span><strong>${(signed.animations || []).length}</strong></div>
     <div class="row"><span>แสงนิ่งอบล่วงหน้า</span><strong>${signed.lighting.bakeStaticLights !== false ? 'เปิด' : 'ปิด'}</strong></div>
-    <button id="dl">ดาวน์โหลดไฟล์โปรเจกต์ (.kblox.min.json)</button>
+    <a class="btn" href="${escapedPlayUrl}">เปิดเล่นเกม 3D บนเว็บทันที</a>
+    <button class="btn sec" id="dl">ดาวน์โหลดไฟล์โปรเจกต์ (.kblox.min.json)</button>
   </div>
   <script id="korabox-payload" type="application/json">${safeJson}</script>
   <script>
@@ -295,7 +387,7 @@ export function exportStandaloneHtmlBundle(project: ProjectPackage): { fileName:
 </body>
 </html>`;
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const fileName = `${slugifyName(signed.name)}_test_bundle.html`;
+  const fileName = `${slugifyName(signed.name)}_github_play.html`;
   triggerDownload(blob, fileName);
   return { fileName, bytes: blob.size };
 }

@@ -426,7 +426,7 @@ Events.on('chatMessage', (msg) => {
       shadowEnabled: true,
       fogDensity: 0.006,
       exposure: 1.08,
-      bakeStaticLights: true,
+      bakeStaticLights: false,
       bakedAt: Date.now(),
     },
     quality: 'auto',
