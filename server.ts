@@ -222,13 +222,46 @@ const DEFAULT_USER_SETTINGS: UserOutOfGameSettings = {
 
 // The bundled server runs from dist/, which is served publicly: keep data outside it.
 const APP_ROOT = path.basename(__dirname) === 'dist' ? path.dirname(__dirname) : __dirname;
-// A mounted volume (Railway sets RAILWAY_VOLUME_MOUNT_PATH) keeps accounts across deploys.
+const configuredDataDir = process.env.DATA_DIR?.trim();
+const IS_RENDER = process.env.RENDER === 'true';
+if (IS_RENDER && !configuredDataDir) {
+  throw new Error('Set DATA_DIR to the mount path of a Render Persistent Disk (for example, /var/data).');
+}
+// A mounted volume keeps accounts and session signing keys across deploys.
 const DATA_DIR = path.resolve(
-  process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(APP_ROOT, 'data')
+  configuredDataDir || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(APP_ROOT, 'data')
 );
 const USERS_FILE = path.resolve(DATA_DIR, 'users.json');
 const OUTFITS_FILE = path.resolve(DATA_DIR, 'outfits.json');
 const PUBLISHED_GAMES_FILE = path.resolve(DATA_DIR, 'published-games.json');
+const LEGACY_DATA_DIR = path.resolve(APP_ROOT, 'data');
+
+function migrateLegacyData(): void {
+  if (DATA_DIR === LEGACY_DATA_DIR) return;
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+
+  for (const fileName of ['users.json', 'outfits.json', 'published-games.json', 'session-secret']) {
+    const sourcePath = path.join(LEGACY_DATA_DIR, fileName);
+    const destinationPath = assertSafeDataPath(path.join(DATA_DIR, fileName));
+    if (!fs.existsSync(sourcePath) || fs.existsSync(destinationPath)) continue;
+
+    const tempPath = assertSafeDataPath(path.join(DATA_DIR, `migration.${crypto.randomUUID()}.tmp`));
+    try {
+      fs.copyFileSync(sourcePath, tempPath, fs.constants.COPYFILE_EXCL);
+      fs.chmodSync(tempPath, 0o600);
+      try {
+        fs.linkSync(tempPath, destinationPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
+    } finally {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    }
+  }
+}
+
+migrateLegacyData();
+
 const SESSION_SECRET = process.env.SESSION_SECRET || loadOrCreateSessionSecret();
 const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -256,22 +289,24 @@ function loadOrCreateSessionSecret(): string {
 }
 
 function loadUsers(): StoredUserRecord[] {
+  const safePath = assertSafeDataPath(USERS_FILE);
+  let raw: string;
   try {
-    const safePath = assertSafeDataPath(USERS_FILE);
-    if (!fs.existsSync(safePath)) return [];
-    const raw = fs.readFileSync(safePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    raw = fs.readFileSync(safePath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
   }
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error('Stored users file must contain a JSON array.');
+  return parsed as StoredUserRecord[];
 }
 
 function saveUsers(users: StoredUserRecord[]) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const safePath = assertSafeDataPath(USERS_FILE);
   const tmpPath = assertSafeDataPath(path.join(DATA_DIR, `users.${crypto.randomUUID()}.tmp`));
-  fs.writeFileSync(tmpPath, JSON.stringify(users, null, 2), 'utf8');
+  fs.writeFileSync(tmpPath, JSON.stringify(users, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpPath, safePath);
 }
 
@@ -463,14 +498,17 @@ function sanitizeOutfitServer(raw: unknown): ServerOutfitConfig {
 }
 
 function loadJsonArray<T>(filePath: string): T[] {
+  const safePath = assertSafeDataPath(filePath);
+  let raw: string;
   try {
-    const safePath = assertSafeDataPath(filePath);
-    if (!fs.existsSync(safePath)) return [];
-    const parsed = JSON.parse(fs.readFileSync(safePath, 'utf8'));
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
+    raw = fs.readFileSync(safePath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
   }
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error(`Stored data file "${path.basename(filePath)}" must contain a JSON array.`);
+  return parsed as T[];
 }
 
 function saveJsonArray(filePath: string, rows: unknown[]) {

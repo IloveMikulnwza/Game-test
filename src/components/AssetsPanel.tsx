@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import { createId } from '../engine/coreKernel.ts';
 import { getTexturePreviewDataUrl, TEXTURE_LIBRARY, type BuiltinTextureId } from '../engine/textureLibrary.ts';
 import type { SceneObject } from '../engine/types.ts';
+import { useI18n } from '../i18n/I18nContext.tsx';
+import { STUDIO_TEXTURE_LABEL_KEYS } from '../i18n/translations.ts';
 import {
   deleteImportedAsset,
   formatAssetBytes,
@@ -36,6 +38,7 @@ export function AssetsPanel({
   onAssignAmbientAudio,
   onToast,
 }: AssetsPanelProps) {
+  const { t } = useI18n();
   const [assets, setAssets] = useState<ImportedAssetSummary[]>([]);
   const [previews, setPreviews] = useState<Map<string, string>>(() => new Map());
   const [filter, setFilter] = useState<AssetFilter>('all');
@@ -75,12 +78,12 @@ export function AssetsPanel({
       if (res.ok) {
         added += 1;
       } else {
-        onToast(res.error || 'นำเข้าไฟล์ไม่สำเร็จ');
+        onToast(res.error || t('studio.importFailure'));
       }
     }
     if (added > 0) {
       await refresh();
-      onToast(`นำเข้าแอสเซต ${added} ไฟล์เรียบร้อย`);
+      onToast(`${t('studio.importSuccess')} (${added})`);
     }
   };
 
@@ -93,7 +96,7 @@ export function AssetsPanel({
     if (customJumpAudioId === asset.id) onAssignJumpAudio(undefined);
     if (ambientAudioId === asset.id) onAssignAmbientAudio(undefined);
     await refresh();
-    onToast(`ลบ "${asset.name}" แล้ว`);
+    onToast(`${t('studio.deletedAsset')}: "${asset.name}"`);
   };
 
   const togglePlayAudio = async (asset: ImportedAssetSummary) => {
@@ -112,7 +115,7 @@ export function AssetsPanel({
     setPlayingAudioId(asset.id);
     audio.play().catch(() => {
       setPlayingAudioId(null);
-      onToast('ไม่สามารถเล่นไฟล์เสียงนี้ได้');
+      onToast(t('studio.audioPlaybackError'));
     });
   };
 
@@ -174,11 +177,11 @@ export function AssetsPanel({
           opacity: def.defaultOpacity ?? selectedObject.material.opacity,
         },
       });
-      onToast(`ใช้เทกเจอร์ "${def.label}" กับ ${selectedObject.name}`);
+      onToast(`${t('studio.textureApplied')}: "${t(STUDIO_TEXTURE_LABEL_KEYS[texId])}" → ${selectedObject.name}`);
     } else {
       const obj: SceneObject = {
         id: createId('block'),
-        name: `Block_${def.label}`,
+        name: `Block_${t(STUDIO_TEXTURE_LABEL_KEYS[texId])}`,
         type: 'block',
         position: [0, 1, 0],
         rotation: [0, 0, 0],
@@ -204,7 +207,7 @@ export function AssetsPanel({
   return (
     <aside className="flex flex-col h-full bg-[#181b22] w-full shrink-0 select-none">
       <div className="px-3.5 py-2.5 border-b border-[#282e3a] flex items-center justify-between">
-        <h2 className="text-xs font-semibold text-slate-100">คลังแอสเซต & เทกเจอร์</h2>
+        <h2 className="text-xs font-semibold text-slate-100">{t('studio.assets')}</h2>
         <span className="text-[11px] font-mono-num text-slate-500">{assets.length}</span>
       </div>
 
@@ -249,28 +252,28 @@ export function AssetsPanel({
           type="button"
           onClick={() => imageInputRef.current?.click()}
           className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded bg-[#20242d] hover:bg-blue-600/20 hover:text-blue-200 text-slate-200 text-[10px] cursor-pointer"
-          title="นำเข้ารูปภาพ PNG/JPG/WebP"
+          title={`${t('studio.importImage')} (PNG/JPG/WebP)`}
         >
           <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
-          <span>นำเข้าภาพ</span>
+          <span>{t('studio.importImage')}</span>
         </button>
         <button
           type="button"
           onClick={() => audioInputRef.current?.click()}
           className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded bg-[#20242d] hover:bg-emerald-600/20 hover:text-emerald-200 text-slate-200 text-[10px] cursor-pointer"
-          title="นำเข้าเสียง MP3/WAV/OGG"
+          title={`${t('studio.importAudio')} (MP3/WAV/OGG)`}
         >
           <Music className="w-3.5 h-3.5 text-emerald-400" />
-          <span>นำเข้าเสียง</span>
+          <span>{t('studio.importAudio')}</span>
         </button>
         <button
           type="button"
           onClick={() => modelInputRef.current?.click()}
           className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded bg-[#20242d] hover:bg-amber-600/20 hover:text-amber-200 text-slate-200 text-[10px] cursor-pointer"
-          title="นำเข้าโมเดล 3D (.glb/.gltf/.obj)"
+          title={`${t('studio.model3d')} (.glb/.gltf/.obj)`}
         >
           <Box className="w-3.5 h-3.5 text-amber-400" />
-          <span>โมเดล 3D</span>
+          <span>{t('studio.model3d')}</span>
         </button>
       </div>
 
@@ -278,10 +281,10 @@ export function AssetsPanel({
       <div className="flex items-center gap-1 px-2.5 py-1.5 border-b border-[#282e3a] text-[10px]">
         {(
           [
-            { id: 'all', label: 'ทั้งหมด' },
-            { id: 'image', label: 'ภาพ' },
-            { id: 'audio', label: 'เสียง' },
-            { id: 'model', label: 'โมเดล' },
+            { id: 'all', labelKey: 'studio.filterAll' },
+            { id: 'image', labelKey: 'studio.filterImage' },
+            { id: 'audio', labelKey: 'studio.filterAudio' },
+            { id: 'model', labelKey: 'studio.filterModel' },
           ] as const
         ).map((tab) => (
           <button
@@ -292,7 +295,7 @@ export function AssetsPanel({
               filter === tab.id ? 'bg-blue-600/25 text-blue-200' : 'text-slate-400 hover:bg-[#20242d]'
             }`}
           >
-            {tab.label}
+            {t(tab.labelKey)}
           </button>
         ))}
       </div>
@@ -301,12 +304,12 @@ export function AssetsPanel({
         {/* Imported User Assets */}
         <section className="space-y-2">
           <div className="text-[10px] font-semibold text-slate-400 flex items-center justify-between">
-            <span>ไฟล์ที่นำเข้า (บันทึกในเครื่อง)</span>
+            <span>{t('studio.importedFiles')}</span>
             <Upload className="w-3 h-3 text-slate-500" />
           </div>
           {filtered.length === 0 ? (
             <div className="rounded border border-dashed border-[#282e3a] p-3 text-center text-[10px] text-slate-500 leading-relaxed">
-              ยังไม่มีไฟล์ในหมวดนี้ กดปุ่มนำเข้าด้านบนเพื่อเพิ่มภาพ เสียง หรือโมเดล GLB/GLTF/OBJ
+              {t('studio.assetEmpty')}
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -341,7 +344,7 @@ export function AssetsPanel({
                       type="button"
                       onClick={() => handleDelete(asset)}
                       className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
-                      title="ลบไฟล์"
+                      title={t('studio.deleteAsset')}
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
@@ -362,14 +365,14 @@ export function AssetsPanel({
                         }
                         className="py-1 rounded bg-[#20242d] hover:bg-blue-600/25 disabled:opacity-40 text-slate-200 cursor-pointer"
                       >
-                        ใส่พาร์ทที่เลือก
+                        {t('studio.applyToSelectedPart')}
                       </button>
                       <button
                         type="button"
                         onClick={() => insertTexturedBlock(asset)}
                         className="py-1 rounded bg-[#20242d] hover:bg-blue-600/25 text-slate-200 cursor-pointer"
                       >
-                        วางเป็นบล็อก
+                        {t('studio.placeAsBlock')}
                       </button>
                     </div>
                   )}
@@ -386,7 +389,7 @@ export function AssetsPanel({
                         ) : (
                           <Play className="w-2.5 h-2.5 fill-current text-emerald-400" />
                         )}
-                        <span>{playingAudioId === asset.id ? 'หยุด' : 'ฟัง'}</span>
+                        <span>{playingAudioId === asset.id ? t('studio.stopAudio') : t('studio.playAudio')}</span>
                       </button>
                       <button
                         type="button"
@@ -394,8 +397,8 @@ export function AssetsPanel({
                           onAssignJumpAudio(customJumpAudioId === asset.id ? undefined : asset.id);
                           onToast(
                             customJumpAudioId === asset.id
-                              ? 'กลับไปใช้เสียงกระโดดมาตรฐาน'
-                              : `ตั้ง "${asset.name}" เป็นเสียงกระโดดแล้ว`
+                              ? t('studio.resetJumpSound')
+                              : `${t('studio.setJumpSound')}: "${asset.name}"`
                           );
                         }}
                         className={`px-1.5 py-1 rounded cursor-pointer ${
@@ -404,7 +407,7 @@ export function AssetsPanel({
                             : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-300'
                         }`}
                       >
-                        กระโดด
+                        {t('studio.jumpSound')}
                       </button>
                       <button
                         type="button"
@@ -412,8 +415,8 @@ export function AssetsPanel({
                           onAssignAmbientAudio(ambientAudioId === asset.id ? undefined : asset.id);
                           onToast(
                             ambientAudioId === asset.id
-                              ? 'ปิดเพลงพื้นหลังแล้ว'
-                              : `ตั้ง "${asset.name}" เป็นเสียงพื้นหลังแล้ว`
+                              ? t('studio.disableBackgroundMusic')
+                              : `${t('studio.setBackgroundMusic')}: "${asset.name}"`
                           );
                         }}
                         className={`px-1.5 py-1 rounded cursor-pointer ${
@@ -422,7 +425,7 @@ export function AssetsPanel({
                             : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-300'
                         }`}
                       >
-                        พื้นหลัง
+                        {t('studio.backgroundMusic')}
                       </button>
                     </div>
                   )}
@@ -433,7 +436,7 @@ export function AssetsPanel({
                       onClick={() => insertModelObject(asset)}
                       className="w-full py-1 rounded bg-amber-600/25 hover:bg-amber-600/35 border border-amber-500/35 text-[10px] text-amber-200 font-medium cursor-pointer"
                     >
-                      วางโมเดลลงฉาก
+                      {t('studio.placeModelInScene')}
                     </button>
                   )}
                 </div>
@@ -445,7 +448,7 @@ export function AssetsPanel({
         {/* Built-in Procedural Textures Grid */}
         <section className="space-y-2 pt-3 border-t border-[#282e3a]">
           <div className="text-[10px] font-semibold text-slate-400">
-            เทกเจอร์พื้นฐานในสตูดิโอ ({selectedObject ? `ใส่ ${selectedObject.name}` : 'กดเพื่อวางพื้น'})
+            {t('studio.builtinTextures')} ({selectedObject ? `${t('studio.applyTexture')} ${selectedObject.name}` : t('studio.selectTextureTarget')})
           </div>
           <div className="grid grid-cols-3 gap-1.5">
             {TEXTURE_LIBRARY.filter((t) => t.id !== 'none').map((tex) => {
@@ -463,14 +466,14 @@ export function AssetsPanel({
                   }`}
                 >
                   {thumb ? (
-                    <img src={thumb} alt={tex.label} className="w-full h-9 rounded-sm object-cover" />
+                    <img src={thumb} alt={t(STUDIO_TEXTURE_LABEL_KEYS[tex.id])} className="w-full h-9 rounded-sm object-cover" />
                   ) : (
                     <div
                       className="w-full h-9 rounded-sm"
                       style={{ backgroundColor: tex.swatchColor }}
                     />
                   )}
-                  <span className="text-[9px] truncate max-w-full">{tex.label}</span>
+                  <span className="text-[9px] truncate max-w-full">{t(STUDIO_TEXTURE_LABEL_KEYS[tex.id])}</span>
                 </button>
               );
             })}

@@ -426,7 +426,7 @@ export default function App() {
     languageMode,
   }));
   const [playerHealth, setPlayerHealth] = useState<number>(100);
-  const [cacheStatusText, setCacheStatusText] = useState<string>('');
+  const [cacheStatusKey, setCacheStatusKey] = useState<TranslationKey>('play.preparing');
   const [equippedOutfit, setEquippedOutfit] = useState<AvatarOutfitConfig>(() =>
     loadLocalEquippedOutfit()
   );
@@ -934,7 +934,7 @@ export default function App() {
         return;
       }
       const verified = check.project;
-      setCacheStatusText('กำลังตรวจแคชระบบเกม...');
+      setCacheStatusKey('play.checkingCache');
       setProject(verified);
       setSelectedId(null);
       setSelectedIds([]);
@@ -961,14 +961,14 @@ export default function App() {
       try {
         const cached = await getCachedGame(verified.id, verified.checksum);
         if (cached) {
-          setCacheStatusText('โหลดระบบเกมจากแคชเครื่องเรียบร้อย');
+          setCacheStatusKey('play.cacheLoaded');
           setProject(cached);
         } else {
           await cacheGamePayload(verified);
-          setCacheStatusText('ดาวน์โหลดและเก็บแคชระบบเกมเรียบร้อย');
+          setCacheStatusKey('play.cacheSaved');
         }
       } catch {
-        setCacheStatusText('เตรียมระบบพร้อมเล่น');
+        setCacheStatusKey('play.preparing');
       } finally {
         setLoadingStages((prev) => ({ ...prev, dataVerified: true }));
       }
@@ -1681,7 +1681,14 @@ export default function App() {
       };
       handleLoadProject(next, `สร้างเกมใหม่ "${next.name}" แล้ว`);
     },
-    [accountSettings.defaultScriptLanguage, authUser, effectiveCreator, handleLoadProject, openAccountModal, showToast]
+    [
+      accountSettings.defaultScriptLanguage,
+      authUser,
+      effectiveCreator,
+      handleLoadProject,
+      openAccountModal,
+      showToast,
+    ]
   );
 
   const handleChangeGraphicsLevel = useCallback(
@@ -2015,11 +2022,11 @@ export default function App() {
                   ? 'bg-amber-600/30 border-amber-500/60 text-amber-200'
                   : 'bg-[#181b22]/95 border-[#282e3a] hover:border-slate-500 text-slate-200'
               }`}
-              title="Leaderboard (Tab)"
-              aria-label="Leaderboard"
+              title={`${t('play.leaderboard')} (Tab)`}
+              aria-label={t('play.leaderboard')}
             >
               <span className="text-amber-400">🏆</span>
-              <span className="hidden sm:inline">Leaderboard</span>
+              <span className="hidden sm:inline">{t('play.leaderboard')}</span>
               <span className="text-[10px] font-mono-num opacity-80">{leaderboardEntries.length}</span>
             </button>
           </div>
@@ -2097,8 +2104,8 @@ export default function App() {
                 });
               }}
               className="flex items-center justify-center p-1.5 rounded-md bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-slate-200 cursor-pointer"
-              title={project.systems.audio?.enabled === false ? 'เปิดเสียง' : 'ปิดเสียง'}
-              aria-label={project.systems.audio?.enabled === false ? 'เปิดเสียง' : 'ปิดเสียง'}
+              title={project.systems.audio?.enabled === false ? t('play.soundOn') : t('play.soundOff')}
+              aria-label={project.systems.audio?.enabled === false ? t('play.soundOn') : t('play.soundOff')}
             >
               {project.systems.audio?.enabled === false ? (
                 <VolumeX className="w-3.5 h-3.5 text-rose-400" />
@@ -2133,7 +2140,7 @@ export default function App() {
 
               <div className="space-y-1.5">
                 <NumericSlider
-                  label={`คุณภาพรวม (${graphicsProfile.tierLabel})`}
+                  label={`${t('play.quality')} (${graphicsProfile.tierLabel})`}
                   value={graphicsProfile.level}
                   min={1}
                   max={10}
@@ -2143,17 +2150,17 @@ export default function App() {
                 />
                 <div className="grid grid-cols-3 gap-2 pt-1 text-[10px]">
                   <div>
-                    <div className="text-slate-500">ความละเอียด</div>
+                    <div className="text-slate-500">{t('play.resolution')}</div>
                     <div className="font-mono-num text-slate-200">{graphicsProfile.pixelScale.toFixed(2)}x</div>
                   </div>
                   <div>
-                    <div className="text-slate-500">ระยะมอง</div>
+                    <div className="text-slate-500">{t('play.viewDistance')}</div>
                     <div className="font-mono-num text-slate-200">{graphicsProfile.viewDistance} ม.</div>
                   </div>
                   <div>
-                    <div className="text-slate-500">แสง/เงา</div>
+                    <div className="text-slate-500">{t('play.lightingShadows')}</div>
                     <div className="text-slate-200">
-                      {graphicsProfile.shadowsEnabled ? `${graphicsProfile.shadowMapSize}px` : 'ปิด'}
+                      {graphicsProfile.shadowsEnabled ? `${graphicsProfile.shadowMapSize}px` : t('play.off')}
                     </div>
                   </div>
                 </div>
@@ -2161,7 +2168,7 @@ export default function App() {
 
               <div className="pt-2.5 border-t border-[#282e3a] space-y-1.5">
                 <NumericSlider
-                  label="ความเร็วการหันกล้อง"
+                  label={t('play.cameraSpeed')}
                   value={cameraSensitivity}
                   min={0.2}
                   max={2.5}
@@ -2171,9 +2178,9 @@ export default function App() {
                   onChange={(v) => handleChangeCameraSensitivity(v)}
                 />
                 <div className="flex justify-between text-[10px] text-slate-500 font-mono-num">
-                  <span>ช้า (0.2x)</span>
-                  <span>ปกติ (1.0x)</span>
-                  <span>เร็ว (2.5x)</span>
+                  <span>{t('play.slow')} (0.2x)</span>
+                  <span>{t('play.normal')} (1.0x)</span>
+                  <span>{t('play.fast')} (2.5x)</span>
                 </div>
               </div>
 
@@ -2192,7 +2199,7 @@ export default function App() {
                         : 'bg-[#1a1f29] border-[#282e3a] text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    Auto {detectedCountry ? `(${detectedCountry})` : ''}
+                    {t('play.auto')} {detectedCountry ? `(${detectedCountry})` : ''}
                   </button>
                 </div>
                 <div className="grid grid-cols-4 gap-1">
@@ -2216,7 +2223,7 @@ export default function App() {
 
               <div className="pt-2.5 border-t border-[#282e3a] space-y-2">
                 <div className="text-[11px] font-semibold text-slate-200">
-                  Export / Deploy — ชวนเพื่อนเล่นเกมนี้
+                  {t('play.shareTitle')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <button
@@ -2238,15 +2245,15 @@ export default function App() {
                           document.execCommand('copy');
                           document.body.removeChild(ta);
                         }
-                        showToast('คัดลอกลิงก์ชวนเพื่อนเล่นเกมนี้แล้ว');
+                        showToast(t('play.inviteCopied'));
                       } catch {
-                        showToast(`ลิงก์ห้องเกม: ${shareUrl}`);
+                        showToast(`${t('play.roomLinkPrefix')} ${shareUrl}`);
                       }
                     }}
                     className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    <span>คัดลอกลิงก์ชวนเพื่อน</span>
+                    <span>{t('play.copyInvite')}</span>
                   </button>
                   {isOwnedCurrent && (
                     <button
@@ -2254,9 +2261,9 @@ export default function App() {
                       disabled={publishingWeb}
                       onClick={handlePublishToWeb}
                       className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-[11px] font-semibold text-white cursor-pointer"
-                      title="อัปเดตด่านล่าสุดขึ้นเว็บก่อนแชร์ให้เพื่อน"
+                      title={t('play.updateForShare')}
                     >
-                      <span>{publishingWeb ? 'กำลังอัป...' : 'Deploy'}</span>
+                      <span>{publishingWeb ? t('play.deploying') : t('play.deploy')}</span>
                     </button>
                   )}
                 </div>
@@ -2318,7 +2325,7 @@ export default function App() {
                         ? 'border-blue-500 bg-blue-600/20'
                         : 'border-[#282e3a] bg-[#111317] hover:border-slate-500'
                     }`}
-                    title={`${item.name} (คลิกเพื่อใช้งาน)`}
+                    title={`${item.name} (${t('play.itemUse')})`}
                   >
                     <span
                       className="w-5 h-5 rounded-sm mb-1"
@@ -2338,7 +2345,7 @@ export default function App() {
                       type="button"
                       onClick={() => handleDropInventoryItem(idx)}
                       className="absolute -top-2 -right-2 p-0.5 rounded-full bg-[#20242d] border border-[#282e3a] text-slate-300 hover:text-red-400 cursor-pointer"
-                      title="ทิ้งไอเทม"
+                      title={t('play.dropItem')}
                     >
                       <Trash2 className="w-2.5 h-2.5" />
                     </button>
@@ -2362,7 +2369,7 @@ export default function App() {
             gameName={localizeGameTitle(project.id, project.name, language)}
             thumbnail={project.thumbnail}
             stages={loadingStages}
-            cacheStatusText={cacheStatusText}
+            cacheStatusKey={cacheStatusKey}
           />
         )}
       </div>
@@ -2518,7 +2525,7 @@ export default function App() {
                 disabled={undoStack.length === 0}
                 onClick={handleUndo}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded hover:bg-[#20242d] text-slate-300 disabled:opacity-30 cursor-pointer"
-                title="Undo (Ctrl+Z)"
+                title={`${t('studio.undo')} (Ctrl+Z)`}
               >
                 <Undo2 className="w-4 h-4" />
                 <span className="text-[10px] mt-0.5">{t('studio.undo')}</span>
@@ -2528,7 +2535,7 @@ export default function App() {
                 disabled={redoStack.length === 0}
                 onClick={handleRedo}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded hover:bg-[#20242d] text-slate-300 disabled:opacity-30 cursor-pointer"
-                title="Redo (Ctrl+Shift+Z)"
+                title={`${t('studio.redo')} (Ctrl+Shift+Z)`}
               >
                 <Redo2 className="w-4 h-4" />
                 <span className="text-[10px] mt-0.5">{t('studio.redo')}</span>
@@ -2562,7 +2569,7 @@ export default function App() {
                 }`}
               >
                 <Grid className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">{snapEnabled ? `${snapStep}m` : 'Snap'}</span>
+                <span className="text-[10px] mt-0.5">{snapEnabled ? `${snapStep}m` : t('studio.grid')}</span>
               </button>
               <button
                 type="button"
@@ -2570,9 +2577,7 @@ export default function App() {
                   setMultiSelectMode((prev) => {
                     const next = !prev;
                     showToast(
-                      next
-                        ? 'เปิดโหมดเลือกหลายชิ้นแล้ว (แตะวัตถุทีละชิ้นเพื่อเพิ่ม/ลด)'
-                        : 'ปิดโหมดเลือกหลายชิ้นแล้ว'
+                      next ? t('studio.multiPickOn') : t('studio.multiPickOff')
                     );
                     return next;
                   });
@@ -2592,12 +2597,12 @@ export default function App() {
             {/* Quick Insert Group */}
             <div className="flex items-center gap-1 pr-3 border-r border-[#282e3a] shrink-0">
               {[
-                { type: 'block' as const, label: 'บล็อก', icon: Box },
-                { type: 'sphere' as const, label: 'กลม', icon: Circle },
-                { type: 'wedge' as const, label: 'ลาด', icon: Triangle },
-                { type: 'spawn' as const, label: 'จุดเกิด', icon: Flag },
-                { type: 'trigger' as const, label: 'Trigger', icon: Sparkles },
-                { type: 'collectible' as const, label: 'ไอเทม', icon: Gem },
+                { type: 'block' as const, label: t('studio.toolBlock'), icon: Box },
+                { type: 'sphere' as const, label: t('studio.toolSphere'), icon: Circle },
+                { type: 'wedge' as const, label: t('studio.toolWedge'), icon: Triangle },
+                { type: 'spawn' as const, label: t('studio.toolSpawn'), icon: Flag },
+                { type: 'trigger' as const, label: t('studio.toolTrigger'), icon: Sparkles },
+                { type: 'collectible' as const, label: t('studio.toolItem'), icon: Gem },
               ].map(({ type, label, icon: Icon }) => (
                 <button
                   key={type}
@@ -2618,7 +2623,7 @@ export default function App() {
                 disabled={!selectedId}
                 onClick={() => selectedId && viewportRef.current?.focusObject(selectedId)}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-slate-300 hover:bg-[#20242d] disabled:opacity-30 cursor-pointer"
-                title="Focus (F)"
+                title={`${t('studio.focus')} (F)`}
               >
                 <Crosshair className="w-4 h-4" />
                 <span className="text-[10px] mt-0.5">{t('studio.focus')}</span>
@@ -2632,7 +2637,7 @@ export default function App() {
                   else if (ids.length === 1) handleDuplicateObject(ids[0]);
                 }}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-slate-300 hover:bg-[#20242d] disabled:opacity-30 cursor-pointer"
-                title="Duplicate (Ctrl+D)"
+                title={`${t('studio.duplicate')} (Ctrl+D)`}
               >
                 <Copy className="w-4 h-4" />
                 <span className="text-[10px] mt-0.5">{t('studio.duplicate')}</span>
@@ -2656,7 +2661,7 @@ export default function App() {
                   else if (ids.length === 1) handleDeleteObject(ids[0]);
                 }}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-slate-300 hover:bg-red-500/15 hover:text-red-400 disabled:opacity-30 cursor-pointer"
-                title="Delete"
+                title={t('studio.delete')}
               >
                 <Trash2 className="w-4 h-4" />
                 <span className="text-[10px] mt-0.5">{t('studio.delete')}</span>
@@ -2670,20 +2675,20 @@ export default function App() {
             {/* Expanded Roblox Studio Primitive Parts + Gameplay Objects */}
             <div className="flex items-center gap-0.5 pr-2.5 border-r border-[#282e3a] shrink-0">
               {[
-                { type: 'block' as const, label: 'Block', icon: Box },
-                { type: 'sphere' as const, label: 'Sphere', icon: Circle },
-                { type: 'cylinder' as const, label: 'Cylinder', icon: Cylinder },
-                { type: 'wedge' as const, label: 'Wedge', icon: Triangle },
-                { type: 'corner_wedge' as const, label: 'Corner', icon: Triangle },
-                { type: 'cone' as const, label: 'Cone', icon: Cone },
-                { type: 'torus' as const, label: 'Torus', icon: Donut },
-                { type: 'arch' as const, label: 'Arch', icon: Landmark },
-                { type: 'stairs' as const, label: 'Stairs', icon: ArrowDownToLine },
-                { type: 'prop_tree' as const, label: 'Tree', icon: Trees },
-                { type: 'light' as const, label: 'Light', icon: Lightbulb },
-                { type: 'spawn' as const, label: 'Spawn', icon: Flag },
-                { type: 'trigger' as const, label: 'Trigger', icon: Sparkles },
-                { type: 'collectible' as const, label: 'Coin', icon: Gem },
+                { type: 'block' as const, label: t('studio.toolBlock'), icon: Box },
+                { type: 'sphere' as const, label: t('studio.toolSphere'), icon: Circle },
+                { type: 'cylinder' as const, label: t('studio.toolCylinder'), icon: Cylinder },
+                { type: 'wedge' as const, label: t('studio.toolWedge'), icon: Triangle },
+                { type: 'corner_wedge' as const, label: t('studio.toolCorner'), icon: Triangle },
+                { type: 'cone' as const, label: t('studio.toolCone'), icon: Cone },
+                { type: 'torus' as const, label: t('studio.toolTorus'), icon: Donut },
+                { type: 'arch' as const, label: t('studio.toolArch'), icon: Landmark },
+                { type: 'stairs' as const, label: t('studio.toolStairs'), icon: ArrowDownToLine },
+                { type: 'prop_tree' as const, label: t('studio.toolTree'), icon: Trees },
+                { type: 'light' as const, label: t('studio.toolLight'), icon: Lightbulb },
+                { type: 'spawn' as const, label: t('studio.toolSpawn'), icon: Flag },
+                { type: 'trigger' as const, label: t('studio.toolTrigger'), icon: Sparkles },
+                { type: 'collectible' as const, label: t('studio.toolItem'), icon: Gem },
               ].map(({ type, label, icon: Icon }) => (
                 <button
                   key={type}
@@ -2706,9 +2711,7 @@ export default function App() {
                   setMultiSelectMode((prev) => {
                     const next = !prev;
                     showToast(
-                      next
-                        ? 'เปิดโหมดเลือกหลายชิ้นแล้ว (แตะวัตถุทีละชิ้นเพื่อเพิ่ม/ลด)'
-                        : 'ปิดโหมดเลือกหลายชิ้นแล้ว'
+                      next ? t('studio.multiPickOn') : t('studio.multiPickOff')
                     );
                     return next;
                   });
@@ -2731,7 +2734,7 @@ export default function App() {
                   showToast(`${selectable.length}`);
                 }}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-sky-300 hover:bg-sky-500/15 cursor-pointer"
-                title="Select All (Ctrl+A)"
+                title={`${t('studio.selectAll')} (Ctrl+A)`}
               >
                 <CheckSquare className="w-4 h-4" />
                 <span className="text-[9px] mt-0.5">{t('studio.selectAll')}</span>
@@ -2750,7 +2753,7 @@ export default function App() {
                     ? 'bg-amber-600/25 text-amber-300 border border-amber-500/40'
                     : 'text-slate-300 hover:bg-[#20242d]'
                 }`}
-                title="World / Local Space (Ctrl+L)"
+                title={`${t('studio.spaceWorld')} / ${t('studio.spaceLocal')} (Ctrl+L)`}
               >
                 <Globe className="w-4 h-4" />
                 <span className="text-[9px] mt-0.5">
@@ -2766,7 +2769,7 @@ export default function App() {
                 disabled={selectedObjects.filter((o) => isCsgSupportedObject(o) && !o.locked).length < 2}
                 onClick={() => handleCombineCsg('union', selectedObjects)}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-30 cursor-pointer"
-                title="รวมพาร์ท 2+ ชิ้นเป็นโมเดลเดียว (Union)"
+                title={t('studio.union')}
               >
                 <Combine className="w-4 h-4" />
                 <span className="text-[9px] mt-0.5">{t('studio.union')}</span>
@@ -2776,7 +2779,7 @@ export default function App() {
                 disabled={selectedObjects.filter((o) => isCsgSupportedObject(o) && !o.locked).length < 2}
                 onClick={() => handleCombineCsg('intersect', selectedObjects)}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-cyan-300 hover:bg-cyan-500/15 disabled:opacity-30 cursor-pointer"
-                title="เก็บเฉพาะส่วนที่ซ้อนทับกัน (Intersect)"
+                title={t('studio.intersect')}
               >
                 <Blend className="w-4 h-4" />
                 <span className="text-[9px] mt-0.5">{t('studio.intersect')}</span>
@@ -2798,7 +2801,7 @@ export default function App() {
                     ? 'bg-rose-600/25 text-rose-300 border border-rose-500/40'
                     : 'text-slate-300 hover:bg-[#20242d]'
                 }`}
-                title="ตั้งพาร์ทเป็น Negate เพื่อกัดตัดพาร์ทอื่นที่ซ้อนอยู่"
+                title={t('studio.negate')}
               >
                 <Scissors className="w-4 h-4" />
                 <span className="text-[9px] mt-0.5">{t('studio.negate')}</span>
@@ -2808,7 +2811,7 @@ export default function App() {
                 disabled={!selectedObject?.csgRecipe}
                 onClick={() => selectedObject && handleSeparateCsg(selectedObject.id)}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-amber-300 hover:bg-amber-500/15 disabled:opacity-30 cursor-pointer"
-                title="แยก Union / Intersect กลับเป็นพาร์ทแยกชิ้น"
+                title={t('studio.separate')}
               >
                 <Split className="w-4 h-4" />
                 <span className="text-[9px] mt-0.5">{t('studio.separate')}</span>
@@ -2852,7 +2855,7 @@ export default function App() {
                 disabled={selectedObjects.length === 0}
                 onClick={() => handleDropToGround(selectedObjects.map((o) => o.id))}
                 className="flex flex-col items-center justify-center w-11 h-11 rounded text-slate-300 hover:bg-[#20242d] disabled:opacity-30 cursor-pointer"
-                title="Drop to Ground (Y=0)"
+                title={`${t('studio.dropGround')} (Y=0)`}
               >
                 <ArrowDownToLine className="w-4 h-4 text-sky-300" />
                 <span className="text-[9px] mt-0.5">{t('studio.dropGround')}</span>
@@ -2981,7 +2984,7 @@ export default function App() {
             </div>
             <div className="flex items-center gap-2 shrink-0 text-[10px] text-slate-400">
               <label className="flex flex-col gap-0.5">
-                <span>Grid</span>
+                <span>{t('studio.grid')}</span>
                 <select
                   value={snapStep}
                   onChange={(e) => {
@@ -2998,7 +3001,7 @@ export default function App() {
                 </select>
               </label>
               <label className="flex flex-col gap-0.5">
-                <span>Rotate</span>
+                <span>{t('studio.rotateControl')}</span>
                 <select
                   value={rotateSnapDeg}
                   onChange={(e) => {
@@ -3027,7 +3030,7 @@ export default function App() {
               }`}
             >
               <Workflow className="w-4 h-4" />
-              <span>ตัวต่อโหนดภาพ (Visual Nodes)</span>
+              <span>{t('studio.visualNodes')}</span>
             </button>
             <button
               type="button"
@@ -3037,7 +3040,7 @@ export default function App() {
               }`}
             >
               <Code2 className="w-4 h-4" />
-              <span>เขียนโค้ดสคริปต์ ({project.scriptLanguage || 'hybrid'})</span>
+              <span>{t('studio.scriptEditor')} ({project.scriptLanguage || 'hybrid'})</span>
             </button>
           </div>
         )}
@@ -3045,20 +3048,20 @@ export default function App() {
         {ribbonTab === 'animation' && (
           <div className="flex items-center gap-2.5 text-xs text-slate-300">
             <Clapperboard className="w-4 h-4 text-sky-400 shrink-0" />
-            <span>สร้างคลิปอนิเมชั่นแบบคีย์เฟรมสำหรับกระดูก Humanoid ของเกม "{project.name}"</span>
+            <span>{t('studio.animationInfo')} “{project.name}”</span>
           </div>
         )}
 
         {ribbonTab === 'ai' && (
           <div className="flex items-center gap-2.5 text-xs text-violet-200">
             <Bot className="w-4 h-4 text-violet-400 shrink-0" />
-            <span>ผู้ช่วย AI อัจฉริยะหลายภาษา — ช่วยเขียนโค้ด แก้บั๊ก สร้างแมพ สร้างอนิเมชั่น และจัดวางระบบเกมอัตโนมัติ</span>
+            <span>{t('studio.aiInfo')}</span>
           </div>
         )}
 
         {ribbonTab === 'systems' && (
           <div className="flex items-center gap-3 text-xs text-slate-400">
-            <span>ปรับคุณภาพกราฟิก ภาษาโค้ด แสงนิ่งอบล่วงหน้า ฟิสิกส์ กล้อง HP และแชตข้ามแพลตฟอร์ม</span>
+            <span>{t('studio.systemsInfo')}</span>
           </div>
         )}
 
@@ -3118,7 +3121,7 @@ export default function App() {
                 type="button"
                 onClick={() => setShowLeftDock((p) => !p)}
                 className="p-1.5 rounded hover:bg-[#20242d] text-slate-400 cursor-pointer"
-                title="ซ่อน/แสดงแผงซ้าย"
+                title={t('studio.hideLeftPanel')}
               >
                 <PanelLeft className="w-3.5 h-3.5" />
               </button>
@@ -3128,14 +3131,14 @@ export default function App() {
                 className={`p-1.5 rounded cursor-pointer ${
                   showInspector ? 'bg-[#20242d] text-slate-100' : 'text-slate-500 hover:bg-[#20242d]'
                 }`}
-                title="ซ่อน/แสดง Inspector"
+                title={t('studio.hideRightPanel')}
               >
                 <PanelRight className="w-3.5 h-3.5" />
               </button>
             </>
           )}
           <span className="hidden xl:inline font-mono-num text-slate-500 pl-2 border-l border-[#282e3a]">
-            Calls {renderStats.drawCalls} · {project.objects.length} วัตถุ
+            {t('studio.drawCalls')} {renderStats.drawCalls} · {project.objects.length} {t('studio.objectCount')}
           </span>
         </div>
       </div>
@@ -3164,9 +3167,7 @@ export default function App() {
                         setMultiSelectMode((prev) => {
                           const next = !prev;
                           showToast(
-                            next
-                              ? 'เปิดโหมดเลือกหลายชิ้นแล้ว (แตะเพื่อเพิ่ม/ลดทีละชิ้น)'
-                              : 'ปิดโหมดเลือกหลายชิ้นแล้ว'
+                            next ? t('studio.multiPickOn') : t('studio.multiPickOff')
                           );
                           return next;
                         });
@@ -3246,7 +3247,7 @@ export default function App() {
                       dockResizeStartRef.current = { pos: e.clientY, size: leftDockHeightPct };
                     }
                   }}
-                  title="ลากขอบเพื่อปรับขนาดแผงซ้าย"
+                  title={t('studio.resizeLeftPanel')}
                   className={`shrink-0 z-20 touch-none transition-colors ${
                     isDesktopViewport
                       ? 'w-1.5 h-full cursor-col-resize hover:bg-sky-500/45 -ml-0.5'
@@ -3305,7 +3306,7 @@ export default function App() {
                       dockResizeStartRef.current = { pos: e.clientY, size: rightDockHeightPct };
                     }
                   }}
-                  title="ลากขอบเพื่อปรับขนาดแผงขวา"
+                  title={t('studio.resizeRightPanel')}
                   className={`shrink-0 z-20 touch-none transition-colors ${
                     isDesktopViewport
                       ? 'w-1.5 h-full cursor-col-resize hover:bg-sky-500/45 -mr-0.5'

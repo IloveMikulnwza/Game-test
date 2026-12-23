@@ -1,5 +1,6 @@
 import { Maximize, Minimize } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useI18n } from '../i18n/I18nContext.tsx';
 
 interface FullscreenButtonProps {
   onToast?: (text: string) => void;
@@ -23,6 +24,7 @@ function getIsFullscreen(): boolean {
 }
 
 export function FullscreenButton({ onToast, showLabel = false, className }: FullscreenButtonProps) {
+  const { t } = useI18n();
   const [isFullscreen, setIsFullscreen] = useState<boolean>(getIsFullscreen);
 
   useEffect(() => {
@@ -52,11 +54,11 @@ export function FullscreenButton({ onToast, showLabel = false, className }: Full
         } else if (el.webkitRequestFullscreen) {
           await el.webkitRequestFullscreen();
         } else {
-          onToast?.('เบราว์เซอร์นี้ไม่รองรับโหมดเต็มจอ กรุณาเปิดผ่าน Chrome / Edge หรือเพิ่มลงหน้าจอโฮม');
+          onToast?.(t('play.fullscreenUnsupported'));
         }
       }
     } catch {
-      onToast?.('เบราว์เซอร์บล็อกโหมดเต็มจอในหน้าต่างนี้ กรุณากดเปิดเว็บโดยตรงหรือกด F11');
+      onToast?.(t('play.fullscreenBlocked'));
     }
   };
 
@@ -68,13 +70,13 @@ export function FullscreenButton({ onToast, showLabel = false, className }: Full
         className ||
         'flex items-center gap-1.5 p-2 rounded-md bg-[#20242d] hover:bg-[#2a303c] border border-[#2c3342] text-slate-200 shrink-0 cursor-pointer whitespace-nowrap'
       }
-      title={isFullscreen ? 'ออกจากโหมดเต็มจอ' : 'ขยายเต็มจอ'}
-      aria-label={isFullscreen ? 'ออกจากโหมดเต็มจอ' : 'ขยายเต็มจอ'}
+      title={isFullscreen ? t('play.exitFullscreen') : t('play.fullscreen')}
+      aria-label={isFullscreen ? t('play.exitFullscreen') : t('play.fullscreen')}
     >
       {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
       {showLabel && (
         <span className="hidden sm:inline text-xs">
-          {isFullscreen ? 'ออกเต็มจอ' : 'เต็มจอ'}
+          {isFullscreen ? t('play.exitFullscreen') : t('play.fullscreen')}
         </span>
       )}
     </button>

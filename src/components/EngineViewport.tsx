@@ -2869,9 +2869,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       {contextLost && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#111317]/95 text-center p-6">
           <div className="max-w-sm space-y-2">
-            <div className="text-sm font-semibold text-amber-300">การแสดงผล 3 มิติหยุดชั่วคราว</div>
+            <div className="text-sm font-semibold text-amber-300">{t('play.webglPaused')}</div>
             <p className="text-xs text-slate-400">
-              บริบท WebGL ถูกตัดการเชื่อมต่อ ระบบกำลังพยายามกู้คืนอัตโนมัติ
+              {t('play.webglRecovering')}
             </p>
           </div>
         </div>
@@ -2892,8 +2892,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
               runtimeStateRef.current.targetCameraDist = Math.max(minZ, runtimeStateRef.current.targetCameraDist - 2.4);
             }}
             className="w-9 h-9 rounded-md bg-[#181b22]/85 hover:bg-[#222733] border border-[#2c3342] text-slate-200 flex items-center justify-center cursor-pointer shadow-lg"
-            title="ซูมเข้า (กด I หรือหมุนเมาส์)"
-            aria-label="ซูมเข้า"
+            title={`${t('play.zoomIn')} (I / scroll)`}
+            aria-label={t('play.zoomIn')}
           >
             <ZoomIn className="w-4 h-4" />
           </button>
@@ -2904,8 +2904,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
               runtimeStateRef.current.targetCameraDist = Math.min(maxZ, runtimeStateRef.current.targetCameraDist + 2.4);
             }}
             className="w-9 h-9 rounded-md bg-[#181b22]/85 hover:bg-[#222733] border border-[#2c3342] text-slate-200 flex items-center justify-center cursor-pointer shadow-lg"
-            title="ซูมออก (กด O หรือหมุนเมาส์)"
-            aria-label="ซูมออก"
+            title={`${t('play.zoomOut')} (O / scroll)`}
+            aria-label={t('play.zoomOut')}
           >
             <ZoomOut className="w-4 h-4" />
           </button>
@@ -2947,18 +2947,18 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
                 ? 'bg-blue-600/35 border-blue-400/60 text-blue-100 shadow-blue-500/20'
                 : 'bg-[#181b22]/95 border-[#282e3a] text-slate-300'
             }`}
-            title="แสดง/ซ่อนปุ่มเดินใน Studio"
+            title={t('play.joystickAndFly')}
           >
             <Gamepad2 className="w-4 h-4 text-sky-400" />
-            <span>จอยเดิน & ลอย</span>
+            <span>{t('play.joystickAndFly')}</span>
           </button>
 
           {showStudioJoystick && (
             <div className="absolute inset-x-3 bottom-3 z-30 flex items-end justify-between pointer-events-none pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)]">
               <div className="flex flex-col items-center gap-1 pointer-events-auto">
-                <VirtualThumbstick size={96} label="เดินกล้อง" onChange={setStudioMoveDir} />
+                <VirtualThumbstick size={96} label={t('play.walkCamera')} onChange={setStudioMoveDir} />
                 <span className="text-[10px] font-bold bg-[#14171d]/95 text-sky-200 px-2 py-0.5 rounded-full border border-sky-500/50 shadow-xl backdrop-blur-md">
-                  จอยเดิน
+                  {t('play.joystick')}
                 </span>
               </div>
               <div className="flex flex-col items-center gap-1.5 pointer-events-auto">
@@ -2976,11 +2976,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
                     onPointerCancel={() => setStudioElev(0)}
                     onPointerLeave={() => setStudioElev(0)}
                     className="w-14 h-14 rounded-full bg-blue-600/30 hover:bg-blue-600/50 active:bg-blue-500 border border-blue-400/60 text-white flex flex-col items-center justify-center touch-none select-none shadow-lg active:scale-95 transition-transform"
-                    aria-label="ลอยขึ้น"
-                    title="ลอยขึ้น"
+                    aria-label={t('play.flyUp')}
+                    title={t('play.flyUp')}
                   >
                     <ChevronUp className="w-5 h-5 text-sky-200" />
-                    <span className="text-[9px] font-bold text-sky-100 leading-none">ลอยขึ้น</span>
+                    <span className="text-[9px] font-bold text-sky-100 leading-none">{t('play.flyUp')}</span>
                   </button>
                   <button
                     type="button"
@@ -2995,15 +2995,15 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
                     onPointerCancel={() => setStudioElev(0)}
                     onPointerLeave={() => setStudioElev(0)}
                     className="w-14 h-14 rounded-full bg-blue-600/30 hover:bg-blue-600/50 active:bg-blue-500 border border-blue-400/60 text-white flex flex-col items-center justify-center touch-none select-none shadow-lg active:scale-95 transition-transform"
-                    aria-label="ลงต่ำ"
-                    title="ลงต่ำ"
+                    aria-label={t('play.flyDown')}
+                    title={t('play.flyDown')}
                   >
                     <ChevronDown className="w-5 h-5 text-sky-200" />
-                    <span className="text-[9px] font-bold text-sky-100 leading-none">ลงต่ำ</span>
+                    <span className="text-[9px] font-bold text-sky-100 leading-none">{t('play.flyDown')}</span>
                   </button>
                 </div>
                 <span className="text-[10px] font-bold bg-[#14171d]/95 text-sky-200 px-2.5 py-0.5 rounded-full border border-sky-500/50 shadow-xl backdrop-blur-md">
-                  ปุ่มลอยตัว
+                  {t('play.flyButton')}
                 </span>
               </div>
             </div>

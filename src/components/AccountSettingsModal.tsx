@@ -118,7 +118,7 @@ export function AccountSettingsModal({
       });
       const data = (await res.json()) as { token?: string; user?: AuthUser; error?: string };
       if (!res.ok || !data.token || !data.user) {
-        setError(data.error || 'ไม่สามารถดำเนินการได้');
+        setError(data.error || t('account.actionFailed'));
         return;
       }
       onAuthChange(data.user, data.token);
@@ -126,9 +126,12 @@ export function AccountSettingsModal({
         onUpdateSettings(data.user.settings);
       }
       setPassword('');
-      onToast(mode === 'register' ? `สร้างบัญชี ${data.user.username} สำเร็จ` : `ยินดีต้อนรับกลับ ${data.user.username}`);
+      onToast(
+        (mode === 'register' ? t('account.registerSuccess') : t('account.welcomeBack'))
+          .replace('{username}', data.user.username)
+      );
     } catch {
-      setError('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองอีกครั้ง');
+      setError(t('account.connectionFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -138,7 +141,7 @@ export function AccountSettingsModal({
     onAuthChange(null, null);
     setUsername('');
     setPassword('');
-    onToast('ออกจากระบบเรียบร้อย');
+    onToast(t('account.logoutSuccess'));
   };
 
   const persistSettingPatch = async (next: AccountSettings) => {
@@ -162,7 +165,7 @@ export function AccountSettingsModal({
   const handleClearCache = async () => {
     await clearGameCache();
     setCacheStats({ count: 0, totalBytes: 0, items: [] });
-    onToast('ล้างแคชข้อมูลเกมเรียบร้อย');
+    onToast(t('account.clearCacheSuccess'));
   };
 
   return (
@@ -232,10 +235,10 @@ export function AccountSettingsModal({
                   <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
                     <div className="flex items-center justify-between gap-3">
                       <div>
-                        <div className="text-xs text-emerald-300">เข้าสู่ระบบแล้ว</div>
+                        <div className="text-xs text-emerald-300">{t('account.loggedIn')}</div>
                         <div className="mt-0.5 text-lg font-semibold text-white">{user.username}</div>
                         <div className="mt-1 text-[11px] text-slate-300">
-                          รหัสผ่านถูกเข้ารหัสฝั่งเซิร์ฟเวอร์ และโทเคนเก็บเฉพาะในหน่วยความจำเท่านั้น
+                          {t('account.securityInfo')}
                         </div>
                       </div>
                       <button
@@ -243,7 +246,7 @@ export function AccountSettingsModal({
                         onClick={handleLogout}
                         className="flex items-center gap-1.5 rounded-md border border-[#3a4254] bg-[#1e2330] px-3 py-1.5 text-xs text-slate-200 hover:bg-[#2a3142]"
                       >
-                        <LogOut className="h-3.5 w-3.5" /> ออกจากระบบ
+                        <LogOut className="h-3.5 w-3.5" /> {t('account.logout')}
                       </button>
                     </div>
                   </div>
@@ -261,7 +264,7 @@ export function AccountSettingsModal({
                         mode === 'register' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      สร้างบัญชีใหม่
+                      {t('account.createNew')}
                     </button>
                     <button
                       type="button"
@@ -273,17 +276,17 @@ export function AccountSettingsModal({
                         mode === 'login' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      เข้าสู่ระบบ
+                      {t('account.login')}
                     </button>
                   </div>
 
                   <label className="block space-y-1.5">
-                    <span className="text-xs text-slate-300">ชื่อบัญชี (กันชื่อซ้ำอัตโนมัติ)</span>
+                    <span className="text-xs text-slate-300">{t('account.usernameLabel')}</span>
                     <input
                       type="text"
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      placeholder="เช่น KoraPlayer_01"
+                      placeholder={t('account.usernameExample')}
                       maxLength={20}
                       required
                       className="w-full rounded-md border border-[#2c3342] bg-[#0e1117] px-3 py-2 text-sm text-white outline-none focus:border-blue-500"
@@ -291,10 +294,10 @@ export function AccountSettingsModal({
                     {mode === 'register' && username.trim().length > 0 && (
                       <div className="flex items-center gap-1.5 text-[11px]">
                         {nameStatus.checking ? (
-                          <span className="text-slate-400">กำลังตรวจสอบชื่อบัญชี...</span>
+                          <span className="text-slate-400">{t('account.checkingUsername')}</span>
                         ) : nameStatus.available ? (
                           <span className="flex items-center gap-1 text-emerald-400">
-                            <CheckCircle2 className="h-3.5 w-3.5" /> ใช้ชื่อนี้ได้ (ไม่ซ้ำ)
+                            <CheckCircle2 className="h-3.5 w-3.5" /> {t('account.availableUsername')}
                           </span>
                         ) : nameStatus.reason ? (
                           <span className="flex items-center gap-1 text-rose-400">
@@ -306,7 +309,7 @@ export function AccountSettingsModal({
                   </label>
 
                   <label className="block space-y-1.5">
-                    <span className="text-xs text-slate-300">รหัสผ่าน (อย่างน้อย 6 ตัวอักษร)</span>
+                    <span className="text-xs text-slate-300">{t('account.passwordLabel')}</span>
                     <input
                       type="password"
                       value={password}
@@ -330,15 +333,15 @@ export function AccountSettingsModal({
                     className="w-full rounded-md bg-blue-600 py-2.5 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
                   >
                     {submitting
-                      ? 'กำลังดำเนินการ...'
+                      ? t('account.processing')
                       : mode === 'register'
-                      ? 'สมัครสมาชิกและเข้าสู่ระบบ'
-                      : 'เข้าสู่ระบบ'}
+                      ? t('account.registerSubmit')
+                      : t('account.login')}
                   </button>
 
                   <div className="flex items-start gap-2 rounded-md bg-[#0e1117] p-3 text-[11px] text-slate-400">
                     <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-400" />
-                    <span>ชื่อบัญชีจะถูกตรวจสอบไม่ให้ซ้ำกันทั้งตัวพิมพ์เล็ก-ใหญ่ และรหัสผ่านถูกแฮชอย่างปลอดภัยก่อนบันทึก</span>
+                    <span>{t('account.securityHint')}</span>
                   </div>
                 </form>
               )}
@@ -546,26 +549,25 @@ export function AccountSettingsModal({
           {tab === 'install' && (
             <div className="space-y-4">
               <div className="rounded-lg border border-[#252b38] bg-[#10131a] p-4 space-y-3">
-                <div className="text-sm font-medium text-white">ดาวน์โหลดแยกสำหรับคอมและมือถือ</div>
+                <div className="text-sm font-medium text-white">{t('account.downloadApps')}</div>
                 <p className="text-xs leading-relaxed text-slate-400">
-                  เลือกดาวน์โหลดไฟล์ <strong>.zip</strong> สำหรับแตกไฟล์ใช้งานบนคอม (Windows / macOS / Linux)
-                  หรือเลือกติดตั้งบนมือถือ / ดาวน์โหลดชุดสร้างไฟล์ <strong>.apk</strong> สำหรับ Android
+                  {t('account.installPlatformInfo')}
                 </p>
                 <DownloadCenterButtons layout="stacked" onToast={onToast} />
               </div>
 
               {onDownloadGameBundle && (
                 <div className="rounded-lg border border-[#252b38] bg-[#10131a] p-4 space-y-3">
-                  <div className="text-sm font-medium text-white">ไฟล์แพ็กเกจทดสอบสำหรับส่งให้เพื่อน</div>
+                  <div className="text-sm font-medium text-white">{t('account.testPackage')}</div>
                   <p className="text-xs leading-relaxed text-slate-400">
-                    สร้างไฟล์ขนาดกะทัดรัด (.html) ที่มีข้อมูลเกมบีบอัดแล้ว พร้อมส่งให้เพื่อนเปิดทดสอบได้ทั้งบนคอมและมือถือ
+                    {t('account.htmlBundleInfo')}
                   </p>
                   <button
                     type="button"
                     onClick={onDownloadGameBundle}
                     className="flex w-full items-center justify-center gap-2 rounded-md border border-[#3a4254] bg-[#1e2432] py-2 text-xs font-medium text-slate-100 hover:bg-[#293145]"
                   >
-                    <Download className="h-3.5 w-3.5" /> ดาวน์โหลดแพ็กเกจทดสอบ (.html)
+                    <Download className="h-3.5 w-3.5" /> {t('account.downloadHtmlPackage')}
                   </button>
                 </div>
               )}

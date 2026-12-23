@@ -11,6 +11,7 @@ import { isCsgSupportedObject, objectsMayOverlap } from '../engine/csgUtils.ts';
 import { getTexturePreviewDataUrl, TEXTURE_LIBRARY } from '../engine/textureLibrary.ts';
 import type { BoneDef, HumanoidConfig, LightKind, SceneObject, Vec3 } from '../engine/types.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
+import { STUDIO_TEXTURE_LABEL_KEYS, type TranslationKey } from '../i18n/translations.ts';
 import { NumericSlider } from './NumericSlider.tsx';
 
 interface InspectorPanelProps {
@@ -45,21 +46,22 @@ const COLOR_SWATCHES = [
 
 const MATERIAL_PRESETS: {
   id: string;
+  labelKey: TranslationKey;
   label: string;
   roughness: number;
   metalness: number;
   opacity?: number;
   emissiveIntensity?: number;
 }[] = [
-  { id: 'matte', label: 'ด้าน', roughness: 0.88, metalness: 0.05, opacity: 1, emissiveIntensity: 0 },
-  { id: 'plastic', label: 'พลาสติก', roughness: 0.42, metalness: 0.08, opacity: 1, emissiveIntensity: 0 },
-  { id: 'metal', label: 'โลหะ', roughness: 0.22, metalness: 0.88, opacity: 1, emissiveIntensity: 0 },
-  { id: 'glossy', label: 'มันวาว', roughness: 0.14, metalness: 0.35, opacity: 1, emissiveIntensity: 0 },
-  { id: 'glass', label: 'กระจก', roughness: 0.08, metalness: 0.15, opacity: 0.38, emissiveIntensity: 0 },
-  { id: 'neon', label: 'เรืองแสง', roughness: 0.25, metalness: 0.05, opacity: 1, emissiveIntensity: 1.35 },
-  { id: 'wood', label: 'ไม้', roughness: 0.82, metalness: 0.02, opacity: 1, emissiveIntensity: 0 },
-  { id: 'concrete', label: 'คอนกรีต', roughness: 0.94, metalness: 0.02, opacity: 1, emissiveIntensity: 0 },
-  { id: 'fabric', label: 'ผ้า', roughness: 0.96, metalness: 0.0, opacity: 1, emissiveIntensity: 0 },
+  { id: 'matte', labelKey: 'studio.presetMatte', label: 'ด้าน', roughness: 0.88, metalness: 0.05, opacity: 1, emissiveIntensity: 0 },
+  { id: 'plastic', labelKey: 'studio.presetPlastic', label: 'พลาสติก', roughness: 0.42, metalness: 0.08, opacity: 1, emissiveIntensity: 0 },
+  { id: 'metal', labelKey: 'studio.presetMetal', label: 'โลหะ', roughness: 0.22, metalness: 0.88, opacity: 1, emissiveIntensity: 0 },
+  { id: 'glossy', labelKey: 'studio.presetGlossy', label: 'มันวาว', roughness: 0.14, metalness: 0.35, opacity: 1, emissiveIntensity: 0 },
+  { id: 'glass', labelKey: 'studio.presetGlass', label: 'กระจก', roughness: 0.08, metalness: 0.15, opacity: 0.38, emissiveIntensity: 0 },
+  { id: 'neon', labelKey: 'studio.presetNeon', label: 'เรืองแสง', roughness: 0.25, metalness: 0.05, opacity: 1, emissiveIntensity: 1.35 },
+  { id: 'wood', labelKey: 'studio.presetWood', label: 'ไม้', roughness: 0.82, metalness: 0.02, opacity: 1, emissiveIntensity: 0 },
+  { id: 'concrete', labelKey: 'studio.presetConcrete', label: 'คอนกรีต', roughness: 0.94, metalness: 0.02, opacity: 1, emissiveIntensity: 0 },
+  { id: 'fabric', labelKey: 'studio.presetFabric', label: 'ผ้า', roughness: 0.96, metalness: 0.0, opacity: 1, emissiveIntensity: 0 },
 ];
 
 function Vec3Editor({
@@ -143,7 +145,7 @@ export function InspectorPanel({
         <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#282e3a]">
           <div className="min-w-0">
             <h2 className="text-xs font-semibold text-sky-300">
-              เลือกหลายชิ้น ({selectedObjects.length})
+              {t('studio.selectMultiple')} ({selectedObjects.length})
             </h2>
           </div>
           {onClearSelection && (
@@ -152,19 +154,19 @@ export function InspectorPanel({
               onClick={onClearSelection}
               className="px-2 py-0.5 rounded text-[10px] bg-[#20242d] text-slate-300 hover:bg-[#2a303c] cursor-pointer"
             >
-              ยกเลิก
+              {t('social.cancel')}
             </button>
           )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-3 space-y-4 text-xs">
           <div className="p-2.5 rounded-lg bg-sky-500/10 border border-sky-500/25 text-[11px] text-sky-200 leading-relaxed">
-            ลากแกน Move / Rotate / Scale ในฉาก 3 มิติเพื่อย้าย หมุน หรือขยายวัตถุทั้งกลุ่มพร้อมกัน
+            {t('studio.dragTransformHint')}
           </div>
 
           {/* Batch Transform Actions */}
           <div className="space-y-1.5">
-            <div className="text-[11px] text-slate-400 font-medium">จัดการกลุ่ม</div>
+            <div className="text-[11px] text-slate-400 font-medium">{t('studio.manageGroup')}</div>
             <div className="grid grid-cols-2 gap-1.5">
               {onDropToGround && (
                 <button
@@ -173,7 +175,7 @@ export function InspectorPanel({
                   className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded bg-[#20242d] hover:bg-blue-600/25 text-slate-200 cursor-pointer text-[11px]"
                 >
                   <ArrowDownToLine className="w-3.5 h-3.5 text-sky-400" />
-                  <span>วางลงพื้น</span>
+                  <span>{t('studio.moveToGround')}</span>
                 </button>
               )}
               {onDuplicateSelectedBatch && (
@@ -183,7 +185,7 @@ export function InspectorPanel({
                   className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded bg-[#20242d] hover:bg-emerald-600/25 text-slate-200 cursor-pointer text-[11px]"
                 >
                   <Copy className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>สำเนาทั้งหมด</span>
+                  <span>{t('studio.duplicateAll')}</span>
                 </button>
               )}
               {onUpdateBatch && (
@@ -195,7 +197,7 @@ export function InspectorPanel({
                       allAnchored ? 'bg-blue-600/25 text-blue-200' : 'bg-[#20242d] text-slate-300 hover:bg-[#2a303c]'
                     }`}
                   >
-                    Anchor: {allAnchored ? 'เปิด' : 'ผสม/ปิด'}
+                    {t('studio.anchor')}: {allAnchored ? t('studio.anchorEnabled') : t('studio.anchorMixed')}
                   </button>
                   <button
                     type="button"
@@ -204,7 +206,7 @@ export function InspectorPanel({
                       allCollidable ? 'bg-emerald-600/25 text-emerald-200' : 'bg-[#20242d] text-slate-300 hover:bg-[#2a303c]'
                     }`}
                   >
-                    Collide: {allCollidable ? 'เปิด' : 'ผสม/ปิด'}
+                    {t('studio.collide')}: {allCollidable ? t('studio.collideEnabled') : t('studio.collideMixed')}
                   </button>
                   <button
                     type="button"
@@ -213,7 +215,7 @@ export function InspectorPanel({
                       allVisible ? 'bg-[#20242d] text-slate-200' : 'bg-amber-600/25 text-amber-200'
                     }`}
                   >
-                    {allVisible ? 'ซ่อนทั้งหมด' : 'แสดงทั้งหมด'}
+                    {allVisible ? t('studio.hideAll') : t('studio.showAll')}
                   </button>
                   <button
                     type="button"
@@ -222,7 +224,7 @@ export function InspectorPanel({
                       allLocked ? 'bg-amber-600/25 text-amber-200' : 'bg-[#20242d] text-slate-200'
                     }`}
                   >
-                    {allLocked ? 'ปลดล็อกทั้งหมด' : 'ล็อกทั้งหมด'}
+                    {allLocked ? t('studio.unlockAll') : t('studio.lockAll')}
                   </button>
                 </>
               )}
@@ -243,7 +245,7 @@ export function InspectorPanel({
                 }`}
               >
                 <Scissors className="w-3.5 h-3.5" />
-                <span>{allNegate ? 'ยกเลิก Negate ทั้งกลุ่ม' : 'ตั้งเป็น Negate ทั้งกลุ่ม'}</span>
+                <span>{allNegate ? t('studio.cancelNegateAll') : t('studio.negateAll')}</span>
               </button>
             )}
           </div>
@@ -251,7 +253,7 @@ export function InspectorPanel({
           {/* Batch Color */}
           {onUpdateBatch && (
             <div className="space-y-1.5">
-              <div className="text-[11px] text-slate-400 font-medium">เปลี่ยนสีทั้งกลุ่ม</div>
+              <div className="text-[11px] text-slate-400 font-medium">{t('studio.recolorGroup')}</div>
               <div className="grid grid-cols-5 gap-1.5">
                 {COLOR_SWATCHES.map((hex) => (
                   <button
@@ -273,7 +275,7 @@ export function InspectorPanel({
 
           {/* Selected List */}
           <div className="space-y-1">
-            <div className="text-[11px] text-slate-400 font-medium">รายการที่เลือก</div>
+            <div className="text-[11px] text-slate-400 font-medium">{t('studio.selectedItems')}</div>
             <div className="max-h-40 overflow-y-auto rounded bg-[#111317] border border-[#282e3a] divide-y divide-[#222733]">
               {selectedObjects.map((o) => (
                 <div key={o.id} className="flex items-center justify-between px-2.5 py-1 text-[11px]">
@@ -291,7 +293,7 @@ export function InspectorPanel({
               className="w-full flex items-center justify-center gap-1.5 py-2 rounded bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-500/30 cursor-pointer text-xs font-medium"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>ลบวัตถุที่เลือกทั้งหมด ({selectedObjects.length})</span>
+              <span>{t('studio.deleteSelectedObjects')} ({selectedObjects.length})</span>
             </button>
           )}
         </div>
@@ -306,9 +308,9 @@ export function InspectorPanel({
           <h2 className="text-xs font-semibold text-slate-100">{t('studio.properties')}</h2>
         </div>
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center gap-2 text-slate-500">
-          <div className="text-xs">ยังไม่ได้เลือกวัตถุ</div>
+          <div className="text-xs">{t('studio.nothingSelected')}</div>
           <p className="text-[11px] leading-relaxed">
-            คลิกวัตถุในฉาก 3 มิติหรือ Explorer เพื่อแก้ไข (กด Shift/Ctrl+คลิก เลือกหลายชิ้น)
+            {t('studio.selectObjectHint')}
           </p>
         </div>
       </aside>
@@ -407,7 +409,7 @@ export function InspectorPanel({
             type="button"
             onClick={() => onFocus(selectedObject.id)}
             className="p-1.5 rounded hover:bg-[#20242d] text-slate-400 hover:text-slate-100 cursor-pointer"
-            title="โฟกัสกล้อง (F)"
+            title={t('studio.focusCamera')}
           >
             <Crosshair className="w-3.5 h-3.5" />
           </button>
@@ -415,7 +417,7 @@ export function InspectorPanel({
             type="button"
             onClick={() => onDuplicate(selectedObject.id)}
             className="p-1.5 rounded hover:bg-[#20242d] text-slate-400 hover:text-slate-100 cursor-pointer"
-            title="ทำสำเนา"
+            title={t('studio.duplicate')}
           >
             <Copy className="w-3.5 h-3.5" />
           </button>
@@ -423,7 +425,7 @@ export function InspectorPanel({
             type="button"
             onClick={() => onDelete(selectedObject.id)}
             className="p-1.5 rounded hover:bg-red-500/15 text-slate-400 hover:text-red-400 cursor-pointer"
-            title="ลบวัตถุ"
+            title={t('studio.deleteObject')}
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -434,7 +436,7 @@ export function InspectorPanel({
         {/* Identity & Metadata */}
         <section className="space-y-2">
           <label className="block space-y-1">
-            <span className="text-[11px] text-slate-400 font-medium">Name</span>
+            <span className="text-[11px] text-slate-400 font-medium">{t('studio.objectName')}</span>
             <input
               type="text"
               value={selectedObject.name}
@@ -482,9 +484,9 @@ export function InspectorPanel({
               <div className="flex items-start gap-2 text-[11px] text-amber-200">
                 <Lightbulb className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" />
                 <div>
-                  <div className="font-semibold">แสงจริง · ไม่มีโมเดล (Real Light)</div>
+                  <div className="font-semibold">{t('studio.realLight')}</div>
                   <div className="text-[10px] text-amber-100/80 mt-0.5 leading-relaxed">
-                    แสงจริงไม่มีโมเดลในโหมดเล่น — มีเฉพาะเส้นขอบช่วยลากในสตูดิโอ และส่องกระทบพื้นผิว 3 มิติจริง
+                    {t('studio.lightHint')}
                   </div>
                 </div>
               </div>
@@ -516,7 +518,7 @@ export function InspectorPanel({
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="text-[11px] text-slate-300 shrink-0">สีแสง</span>
+                <span className="text-[11px] text-slate-300 shrink-0">{t('studio.lightColor')}</span>
                 <input
                   type="color"
                   value={selectedObject.material.color}
@@ -536,7 +538,7 @@ export function InspectorPanel({
               </div>
 
               <NumericSlider
-                label="ความสว่าง (Intensity)"
+                label={t('studio.lightIntensity')}
                 value={selectedObject.lightIntensity ?? 28}
                 min={0}
                 max={80}
@@ -549,7 +551,7 @@ export function InspectorPanel({
               {(selectedObject.lightKind || 'point') !== 'directional' && (
                 <>
                   <NumericSlider
-                    label="ระยะส่อง (Range)"
+                    label={t('studio.lightRange')}
                     value={selectedObject.lightRange ?? 32}
                     min={2}
                     max={120}
@@ -560,7 +562,7 @@ export function InspectorPanel({
                   />
 
                   <NumericSlider
-                    label="การลดทอนแสง (Decay)"
+                    label={t('studio.lightDecay')}
                     value={selectedObject.lightDecay ?? 1.5}
                     min={0}
                     max={3}
@@ -575,7 +577,7 @@ export function InspectorPanel({
               {(selectedObject.lightKind || 'point') === 'spot' && (
                 <>
                   <NumericSlider
-                    label="มุมกรวยแสง (Angle)"
+                    label={t('studio.lightAngle')}
                     value={selectedObject.lightAngle ?? 38}
                     min={5}
                     max={85}
@@ -586,7 +588,7 @@ export function InspectorPanel({
                   />
 
                   <NumericSlider
-                    label="ความฟุ้งขอบแสง (Penumbra)"
+                    label={t('studio.lightPenumbra')}
                     value={selectedObject.lightPenumbra ?? 0.35}
                     min={0}
                     max={1}
@@ -599,7 +601,7 @@ export function InspectorPanel({
               )}
 
               <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer pt-1">
-                <span>ทอดเงาจริง (CastShadow)</span>
+                <span>{t('studio.castShadow')}</span>
                 <input
                   type="checkbox"
                   checked={selectedObject.lightCastShadow !== false}
@@ -616,7 +618,7 @@ export function InspectorPanel({
         {/* Transform + Precision Helpers */}
         <section className="space-y-3 pt-4 border-t border-[#282e3a]">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold text-slate-200">Transform</h3>
+            <h3 className="text-xs font-semibold text-slate-200">{t('studio.objectTransform')}</h3>
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -630,37 +632,37 @@ export function InspectorPanel({
                   })
                 }
                 className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-[10px] text-slate-300 cursor-pointer"
-                title="วางฐานวัตถุติดพื้น Y=0"
+                title={t('studio.setOnGround')}
               >
                 <ArrowDownToLine className="w-3 h-3 text-emerald-400" />
-                <span>ติดพื้น</span>
+                <span>{t('studio.setOnGround')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => onUpdate(selectedObject.id, { rotation: [0, 0, 0] })}
                 className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-[10px] text-slate-300 cursor-pointer"
-                title="รีเซ็ตมุมหมุนเป็น 0"
+                title={t('studio.resetRotation')}
               >
                 <RotateCcw className="w-3 h-3 text-sky-400" />
-                <span>รีเซ็ตมุม</span>
+                <span>{t('studio.resetRotation')}</span>
               </button>
             </div>
           </div>
           <Vec3Editor
-            label="Position"
+            label={t('studio.position')}
             value={selectedObject.position}
             step={0.1}
             onChange={(position) => onUpdate(selectedObject.id, { position })}
           />
           <Vec3Editor
-            label="Orientation (องศา)"
+            label={t('studio.orientation')}
             value={selectedObject.rotation}
             step={5}
             toDeg
             onChange={(rotation) => onUpdate(selectedObject.id, { rotation })}
           />
           <Vec3Editor
-            label="Size / Scale"
+            label={t('studio.sizeScale')}
             value={selectedObject.scale}
             step={0.1}
             onChange={(scale) =>
@@ -675,11 +677,11 @@ export function InspectorPanel({
             <div className="p-2.5 rounded bg-[#12151c] border border-[#282e3a] space-y-2">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
                 <Layers className="w-3 h-3 text-sky-400" />
-                <span>สร้างเรียงซ้ำ (Array Duplicate)</span>
+                <span>{t('studio.arrayDuplicate')}</span>
               </div>
               <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                 <label className="space-y-0.5">
-                  <span className="text-slate-500">แกน</span>
+                  <span className="text-slate-500">{t('studio.axis')}</span>
                   <select
                     value={arrayAxis}
                     onChange={(e) => setArrayAxis(e.target.value as 'x' | 'y' | 'z')}
@@ -691,7 +693,7 @@ export function InspectorPanel({
                   </select>
                 </label>
                 <label className="space-y-0.5">
-                  <span className="text-slate-500">จำนวน</span>
+                  <span className="text-slate-500">{t('studio.count')}</span>
                   <input
                     type="number"
                     min={2}
@@ -702,7 +704,7 @@ export function InspectorPanel({
                   />
                 </label>
                 <label className="space-y-0.5">
-                  <span className="text-slate-500">ช่องว่าง</span>
+                  <span className="text-slate-500">{t('studio.spacing')}</span>
                   <input
                     type="number"
                     min={0}
@@ -719,7 +721,7 @@ export function InspectorPanel({
                 onClick={handleArrayDuplicate}
                 className="w-full py-1.5 rounded bg-[#20242d] hover:bg-blue-600/25 border border-[#2f3645] hover:border-blue-500/40 text-[11px] text-slate-200 cursor-pointer"
               >
-                วางเรียง {arrayCount - 1} ชิ้นตามแกน {arrayAxis.toUpperCase()}
+                {t('studio.placeArray')} {arrayCount - 1} {t('studio.partsAlongAxis')} {arrayAxis.toUpperCase()}
               </button>
             </div>
           )}
@@ -731,16 +733,16 @@ export function InspectorPanel({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
                 <Scissors className="w-3.5 h-3.5 text-rose-400" />
-                <h3 className="text-xs font-semibold text-slate-200">กัดตัดรูปทรง (Negate CSG)</h3>
+                <h3 className="text-xs font-semibold text-slate-200">{t('studio.negateCsg')}</h3>
               </div>
               {selectedObject.negate && (
                 <span className="text-[10px] font-mono-num text-rose-300">
-                  ซ้อน {overlappingCount} ชิ้น
+                  {t('studio.overlappingParts')}: {overlappingCount}
                 </span>
               )}
             </div>
             <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-              <span>ตั้งเป็น Negate (เจาะ/ตัดพาร์ท)</span>
+              <span>{t('studio.setNegate')}</span>
               <input
                 type="checkbox"
                 checked={Boolean(selectedObject.negate)}
@@ -752,12 +754,12 @@ export function InspectorPanel({
               <div className="space-y-2 rounded bg-[#1a1316] border border-rose-500/30 p-2.5">
                 <div className="text-[10px] text-rose-200/90 leading-relaxed">
                   {selectedCutIds.length === 0
-                    ? 'โหมดอัตโนมัติ: จะกัดตัดพาร์ทที่ซ้อนอยู่ทุกชิ้น (ยกเว้นฐานหลัก Baseplate)'
-                    : `เลือกกัดตัดเฉพาะ ${selectedCutIds.length} พาร์ทที่ติ๊กไว้`}
+                    ? t('studio.negateAuto')
+                    : `${t('studio.negateSelected')} ${selectedCutIds.length}`}
                 </div>
                 <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5">
                   {solidTargets.length === 0 ? (
-                    <div className="text-[10px] text-slate-500">ไม่มีพาร์ทอื่นให้เลือก</div>
+                    <div className="text-[10px] text-slate-500">{t('studio.noPartsToSelect')}</div>
                   ) : (
                     solidTargets.map((target) => {
                       const checked = selectedCutIds.includes(target.id);
@@ -777,7 +779,7 @@ export function InspectorPanel({
                             <span className="truncate">{target.name}</span>
                           </span>
                           {overlaps && (
-                            <span className="text-[9px] text-amber-300 shrink-0">ซ้อน</span>
+                            <span className="text-[9px] text-amber-300 shrink-0">{t('studio.overlapping')}</span>
                           )}
                         </label>
                       );
@@ -790,7 +792,7 @@ export function InspectorPanel({
                     onClick={() => onUpdate(selectedObject.id, { cutTargetIds: [] })}
                     className="w-full py-1 rounded bg-[#20242d] hover:bg-[#2a303c] text-[10px] text-slate-300 cursor-pointer"
                   >
-                    รีเซ็ตเป็นกัดตัดอัตโนมัติ
+                    {t('studio.resetNegateAuto')}
                   </button>
                 )}
               </div>
@@ -802,7 +804,7 @@ export function InspectorPanel({
         {selectedObject.type !== 'light' && (
         <>
         <section className="space-y-3 pt-4 border-t border-[#282e3a]">
-          <h3 className="text-xs font-semibold text-slate-200">Appearance (สีและวัสดุ PBR)</h3>
+          <h3 className="text-xs font-semibold text-slate-200">{t('studio.appearance')}</h3>
           <div className="flex items-center gap-2">
             <input
               type="color"
@@ -867,7 +869,7 @@ export function InspectorPanel({
                       : 'bg-[#20242d] hover:bg-[#2a303c] border border-transparent text-slate-300'
                   }`}
                 >
-                  {preset.label}
+                  {t(preset.labelKey)}
                 </button>
               );
             })}
@@ -875,7 +877,7 @@ export function InspectorPanel({
 
           <div className="pt-1 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-400">สีเรืองแสง (Emissive)</span>
+              <span className="text-[11px] text-slate-400">{t('studio.emissive')}</span>
               <input
                 type="color"
                 value={selectedObject.material.emissive || '#000000'}
@@ -884,7 +886,7 @@ export function InspectorPanel({
               />
             </div>
             <NumericSlider
-              label="ความแรงเรืองแสง"
+              label={t('studio.emissiveStrength')}
               value={selectedObject.material.emissiveIntensity ?? 0}
               min={0}
               max={2.5}
@@ -903,14 +905,14 @@ export function InspectorPanel({
 
           <div className="pt-2 space-y-2 border-t border-[#282e3a]/60">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium text-slate-300">เทกเจอร์พื้นผิว (Texture)</span>
+              <span className="text-[11px] font-medium text-slate-300">{t('studio.textureSurface')}</span>
               {selectedObject.customTextureAssetId && (
                 <button
                   type="button"
                   onClick={() => onUpdate(selectedObject.id, { customTextureAssetId: undefined })}
                   className="text-[10px] text-rose-300 hover:underline cursor-pointer"
                 >
-                  ล้างรูปนำเข้า
+                  {t('studio.clearImportedImage')}
                 </button>
               )}
             </div>
@@ -942,17 +944,17 @@ export function InspectorPanel({
                         ? 'bg-blue-600/25 border-blue-500/60 text-blue-200'
                         : 'bg-[#12151c] border-[#282e3a] hover:border-slate-500 text-slate-400'
                     }`}
-                    title={tex.label}
+                    title={t(STUDIO_TEXTURE_LABEL_KEYS[tex.id])}
                   >
                     {thumb ? (
-                      <img src={thumb} alt={tex.label} className="w-full h-6 rounded-sm object-cover" />
+                      <img src={thumb} alt={t(STUDIO_TEXTURE_LABEL_KEYS[tex.id])} className="w-full h-6 rounded-sm object-cover" />
                     ) : (
                       <div
                         className="w-full h-6 rounded-sm border border-dashed border-slate-600"
                         style={{ backgroundColor: selectedObject.material.color }}
                       />
                     )}
-                    <span className="text-[9px] truncate max-w-full">{tex.label}</span>
+                    <span className="text-[9px] truncate max-w-full">{t(STUDIO_TEXTURE_LABEL_KEYS[tex.id])}</span>
                   </button>
                 );
               })}
@@ -961,7 +963,7 @@ export function InspectorPanel({
             selectedObject.customTextureAssetId ? (
               <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                 <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-2 py-1">
-                  <span className="text-slate-400">Repeat X</span>
+                  <span className="text-slate-400">{t('studio.repeatX')}</span>
                   <input
                     type="number"
                     min={0.5}
@@ -978,7 +980,7 @@ export function InspectorPanel({
                   />
                 </label>
                 <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-2 py-1">
-                  <span className="text-slate-400">Repeat Y</span>
+                  <span className="text-slate-400">{t('studio.repeatY')}</span>
                   <input
                     type="number"
                     min={0.5}
@@ -999,7 +1001,7 @@ export function InspectorPanel({
           </div>
 
           <NumericSlider
-            label="ความด้าน (Roughness)"
+            label={t('studio.roughness')}
             value={selectedObject.material.roughness}
             min={0}
             max={1}
@@ -1010,7 +1012,7 @@ export function InspectorPanel({
           />
 
           <NumericSlider
-            label="ความเป็นโลหะ (Metalness)"
+            label={t('studio.metalness')}
             value={selectedObject.material.metalness}
             min={0}
             max={1}
@@ -1021,7 +1023,7 @@ export function InspectorPanel({
           />
 
           <NumericSlider
-            label="ความทึบ (Opacity)"
+            label={t('studio.opacity')}
             value={selectedObject.material.opacity}
             min={0.15}
             max={1}
@@ -1033,7 +1035,7 @@ export function InspectorPanel({
 
           {selectedObject.type === 'block' && !selectedObject.csgRecipe && (
             <NumericSlider
-              label="ลบมุมขอบ (Bevel)"
+              label={t('studio.bevel')}
               value={selectedObject.bevelRadius ?? 0}
               min={0}
               max={0.32}
@@ -1046,7 +1048,7 @@ export function InspectorPanel({
           )}
 
           <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer pt-1">
-            <span>ทอดเงา (CastShadow)</span>
+            <span>{t('studio.castShadow')}</span>
             <input
               type="checkbox"
               checked={selectedObject.castShadow !== false}
@@ -1058,9 +1060,9 @@ export function InspectorPanel({
 
         {/* Physics & Gameplay */}
         <section className="space-y-2.5 pt-4 border-t border-[#282e3a]">
-          <h3 className="text-xs font-semibold text-slate-200">Physics & Behavior</h3>
+          <h3 className="text-xs font-semibold text-slate-200">{t('studio.physicsBehavior')}</h3>
           <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-            <span>ยึดติดกับที่ (Anchored)</span>
+            <span>{t('studio.anchored')}</span>
             <input
               type="checkbox"
               checked={selectedObject.anchored}
@@ -1069,7 +1071,7 @@ export function InspectorPanel({
             />
           </label>
           <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-            <span>ชนได้ (CanCollide)</span>
+            <span>{t('studio.canCollide')}</span>
             <input
               type="checkbox"
               checked={selectedObject.collidable}
@@ -1080,7 +1082,7 @@ export function InspectorPanel({
 
           <div className="grid grid-cols-2 gap-2 pt-1">
             <label className="block space-y-1">
-              <span className="text-[11px] text-slate-400">มวล (Mass)</span>
+              <span className="text-[11px] text-slate-400">{t('studio.mass')}</span>
               <input
                 type="number"
                 min={0.1}
@@ -1094,7 +1096,7 @@ export function InspectorPanel({
               />
             </label>
             <label className="block space-y-1">
-              <span className="text-[11px] text-slate-400">แรงเสียดทาน (Friction)</span>
+              <span className="text-[11px] text-slate-400">{t('studio.friction')}</span>
               <input
                 type="number"
                 min={0}
@@ -1112,22 +1114,22 @@ export function InspectorPanel({
           </div>
 
           <label className="block space-y-1 pt-1">
-            <span className="text-[11px] text-slate-400 font-medium">Trigger Tag (เชื่อมโหนด/โค้ด)</span>
+            <span className="text-[11px] text-slate-400 font-medium">{t('studio.triggerTag')}</span>
             <input
               type="text"
               value={selectedObject.triggerTag || ''}
-              placeholder="เช่น boost_pad, goal, door"
+              placeholder="boost_pad, goal, door"
               onChange={(e) => onUpdate(selectedObject.id, { triggerTag: e.target.value.slice(0, 40) })}
               className="w-full bg-[#111317] border border-[#282e3a] focus:border-blue-500 rounded px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-600 outline-none"
             />
           </label>
 
           <label className="block space-y-1">
-            <span className="text-[11px] text-slate-400 font-medium">กลุ่ม Instancing (ประหยัดสเปก)</span>
+            <span className="text-[11px] text-slate-400 font-medium">{t('studio.instancingGroup')}</span>
             <input
               type="text"
               value={selectedObject.instancedGroup || ''}
-              placeholder="ใส่ชื่อเดียวกันเพื่อรวม Draw Call"
+              placeholder={t('studio.instancingHint')}
               onChange={(e) => onUpdate(selectedObject.id, { instancedGroup: e.target.value.slice(0, 32) })}
               className="w-full bg-[#111317] border border-[#282e3a] focus:border-blue-500 rounded px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-600 outline-none"
             />
@@ -1135,11 +1137,11 @@ export function InspectorPanel({
 
           {selectedObject.type === 'collectible' && (
             <label className="block space-y-1">
-              <span className="text-[11px] text-slate-400 font-medium">ชื่อไอเทมเข้าช่องเก็บของ</span>
+              <span className="text-[11px] text-slate-400 font-medium">{t('studio.collectibleName')}</span>
               <input
                 type="text"
                 value={selectedObject.itemName || ''}
-                placeholder="เช่น เหรียญทอง"
+                placeholder={t('studio.enterName')}
                 onChange={(e) =>
                   onUpdate(selectedObject.id, {
                     itemName: e.target.value.slice(0, 32),
@@ -1157,7 +1159,7 @@ export function InspectorPanel({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
               <User className="w-3.5 h-3.5 text-sky-400" />
-              <h3 className="text-xs font-semibold text-slate-200">Humanoid & กระดูก (Bones)</h3>
+              <h3 className="text-xs font-semibold text-slate-200">{t('studio.humanoidRig')}</h3>
             </div>
             {humanoid && (
               <button
@@ -1165,7 +1167,7 @@ export function InspectorPanel({
                 onClick={() => onUpdate(selectedObject.id, { humanoid: undefined })}
                 className="text-[10px] text-rose-400 hover:underline cursor-pointer"
               >
-                นำออก
+                {t('studio.removeHumanoid')}
               </button>
             )}
           </div>
@@ -1181,12 +1183,12 @@ export function InspectorPanel({
               className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded bg-sky-600/20 border border-sky-500/40 hover:bg-sky-600/30 text-sky-200 text-xs font-medium cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>ใส่โหนด Humanoid ลงพาร์ทนี้</span>
+              <span>{t('studio.addHumanoid')}</span>
             </button>
           ) : (
             <div className="space-y-3">
               <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-                <span>เปิดใช้งาน Humanoid Rig</span>
+                <span>{t('studio.enableHumanoid')}</span>
                 <input
                   type="checkbox"
                   checked={humanoid.enabled}
@@ -1221,7 +1223,7 @@ export function InspectorPanel({
               </div>
 
               <label className="block space-y-1">
-                <span className="text-[10px] text-slate-400">อนิเมชั่นอัตโนมัติ (autoIdleAnim)</span>
+                <span className="text-[10px] text-slate-400">{t('studio.autoIdleAnimation')} (autoIdleAnim)</span>
                 <input
                   type="text"
                   value={humanoid.autoIdleAnim}
@@ -1232,7 +1234,7 @@ export function InspectorPanel({
               </label>
 
               <label className="block space-y-1">
-                <span className="text-[10px] text-slate-400">โค้ดพฤติกรรม Humanoid</span>
+                <span className="text-[10px] text-slate-400">{t('studio.humanoidBehaviorScript')}</span>
                 <textarea
                   rows={3}
                   value={humanoid.behaviorScript}
@@ -1246,14 +1248,14 @@ export function InspectorPanel({
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1 text-[11px] font-medium text-slate-300">
                     <Bone className="w-3 h-3 text-amber-300" />
-                    กระดูก ({humanoid.bones.length}/{MAX_BONES_PER_HUMANOID})
+                    {t('studio.bones')} ({humanoid.bones.length}/{MAX_BONES_PER_HUMANOID})
                   </span>
                   <button
                     type="button"
                     onClick={addBone}
                     className="px-2 py-0.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-[10px] text-slate-200 cursor-pointer"
                   >
-                    + เพิ่มกระดูก
+                    + {t('studio.addBone')}
                   </button>
                 </div>
 
@@ -1262,7 +1264,7 @@ export function InspectorPanel({
                   onClick={() => updateHumanoid({ bones: createR6BonePreset() })}
                   className="w-full py-1.5 rounded bg-[#20242d] hover:bg-[#2a303c] border border-[#2f3645] text-[11px] text-sky-300 cursor-pointer"
                 >
-                  สร้างชุดกระดูก R6 อัตโนมัติ
+                  {t('studio.createR6Bones')}
                 </button>
 
                 <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
@@ -1288,7 +1290,7 @@ export function InspectorPanel({
                           type="button"
                           onClick={() => removeBone(bone.id)}
                           className="p-0.5 text-slate-500 hover:text-rose-400 cursor-pointer"
-                          title="ลบกระดูก"
+                          title={t('studio.removeBone')}
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -1300,12 +1302,12 @@ export function InspectorPanel({
                         }
                         className="w-full bg-[#0f1217] border border-[#282e3a] rounded px-1.5 py-0.5 text-slate-300"
                       >
-                        <option value="">Parent: Root (ไม่มี)</option>
+                        <option value="">{t('studio.parentRoot')}</option>
                         {humanoid.bones
                           .filter((other) => other.id !== bone.id)
                           .map((other) => (
                             <option key={other.id} value={other.id}>
-                              Parent: {other.name}
+                              {t('studio.parent')}: {other.name}
                             </option>
                           ))}
                       </select>
