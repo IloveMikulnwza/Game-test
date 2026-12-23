@@ -163,6 +163,35 @@ export function buildCachedCollider(
   };
 }
 
+export function isWideLowStepCandidate(
+  col: CachedCollider,
+  feetPos: THREE.Vector3,
+  yaw: number,
+  avatarScale: number,
+  maxStepHeight: number
+): boolean {
+  if (col.obj.type === 'prop_tree' || col.obj.type === 'spawn') return false;
+
+  const e = col.worldMatrix.elements;
+  const halfHeight = (Math.abs(e[1]) + Math.abs(e[5]) + Math.abs(e[9])) * 0.5;
+  const topY = col.center.y + halfHeight;
+  const stepHeight = topY - feetPos.y;
+  if (stepHeight <= 0.02 || stepHeight > maxStepHeight + 0.02) return false;
+
+  const lateralX = Math.cos(yaw);
+  const lateralZ = -Math.sin(yaw);
+  const halfWidth =
+    0.5 *
+    (Math.abs(lateralX * e[0] + lateralZ * e[2]) +
+      Math.abs(lateralX * e[4] + lateralZ * e[6]) +
+      Math.abs(lateralX * e[8] + lateralZ * e[10]));
+  const lateralOffset =
+    (col.center.x - feetPos.x) * lateralX + (col.center.z - feetPos.z) * lateralZ;
+  const armSpanHalf = 0.92 * Math.max(0.25, avatarScale);
+
+  return lateralOffset - halfWidth <= -armSpanHalf && lateralOffset + halfWidth >= armSpanHalf;
+}
+
 /**
  * Translates a CachedCollider (and any nested cutters / CSG parts) to a new world position
  * without mutating the source SceneObject definition. Also updates the Three.js Group transform.
