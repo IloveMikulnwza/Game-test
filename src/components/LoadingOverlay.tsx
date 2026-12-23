@@ -1,4 +1,6 @@
 import { CheckCircle2, Loader2 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext.tsx';
+import type { TranslationKey } from '../i18n/translations.ts';
 
 export interface LoadingStages {
   dataVerified: boolean;
@@ -11,17 +13,18 @@ interface LoadingOverlayProps {
   gameName: string;
   thumbnail?: string;
   stages: LoadingStages;
-  cacheStatusText?: string;
+  cacheStatusKey?: TranslationKey;
 }
 
-const STAGE_ITEMS: { key: keyof LoadingStages; label: string }[] = [
-  { key: 'dataVerified', label: 'ตรวจสอบข้อมูลฉากและโครงสร้างโปรเจกต์' },
-  { key: 'sceneReady', label: 'เตรียมเอนจินต์ 3 มิติ วัสดุ และแสงเงา' },
-  { key: 'sandboxReady', label: 'เริ่มต้นฟิสิกส์ ตัวละคร และระบบโหนด/โค้ด' },
-  { key: 'chatReady', label: 'เชื่อมต่อห้องแชตเซิร์ฟเวอร์' },
+const STAGE_ITEMS: { key: keyof LoadingStages; label: TranslationKey }[] = [
+  { key: 'dataVerified', label: 'play.stageData' },
+  { key: 'sceneReady', label: 'play.stageScene' },
+  { key: 'sandboxReady', label: 'play.stageRuntime' },
+  { key: 'chatReady', label: 'play.stageChat' },
 ];
 
-export function LoadingOverlay({ gameName, thumbnail, stages, cacheStatusText }: LoadingOverlayProps) {
+export function LoadingOverlay({ gameName, thumbnail, stages, cacheStatusKey = 'play.preparing' }: LoadingOverlayProps) {
+  const { t } = useI18n();
   const completedCount = STAGE_ITEMS.filter((item) => stages[item.key]).length;
   const percent = Math.round((completedCount / STAGE_ITEMS.length) * 100);
 
@@ -40,7 +43,7 @@ export function LoadingOverlay({ gameName, thumbnail, stages, cacheStatusText }:
         )}
 
         <div className="space-y-1.5 text-center">
-          <div className="text-xs text-blue-400 font-medium">กำลังเข้าสู่เกม</div>
+          <div className="text-xs text-blue-400 font-medium">{t('play.loading')}</div>
           <h2 className="text-xl font-semibold text-slate-100 truncate">{gameName}</h2>
         </div>
 
@@ -52,7 +55,7 @@ export function LoadingOverlay({ gameName, thumbnail, stages, cacheStatusText }:
             />
           </div>
           <div className="flex justify-between text-[11px] text-slate-400 font-mono-num">
-            <span>{cacheStatusText || 'เตรียมระบบพร้อมเล่น'}</span>
+            <span>{t(cacheStatusKey)}</span>
             <span>{percent}%</span>
           </div>
         </div>
@@ -67,7 +70,7 @@ export function LoadingOverlay({ gameName, thumbnail, stages, cacheStatusText }:
                 ) : (
                   <Loader2 className="w-4 h-4 text-blue-400 animate-spin shrink-0" />
                 )}
-                <span className={done ? 'text-slate-200' : 'text-slate-400'}>{label}</span>
+                <span className={done ? 'text-slate-200' : 'text-slate-400'}>{t(label)}</span>
               </li>
             );
           })}

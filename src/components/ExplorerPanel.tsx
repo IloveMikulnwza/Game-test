@@ -27,6 +27,7 @@ import {
 import { useMemo, useState } from 'react';
 import type { SceneObject, SceneObjectType } from '../engine/types.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
+import type { TranslationKey } from '../i18n/translations.ts';
 
 interface ExplorerPanelProps {
   objects: SceneObject[];
@@ -43,21 +44,21 @@ interface ExplorerPanelProps {
   onDelete: (id: string) => void;
 }
 
-const ADD_OPTIONS: { type: SceneObjectType; label: string; icon: typeof Box }[] = [
-  { type: 'block', label: 'Block', icon: Box },
-  { type: 'sphere', label: 'Sphere', icon: Circle },
-  { type: 'cylinder', label: 'Cylinder', icon: Cylinder },
-  { type: 'wedge', label: 'Wedge', icon: Triangle },
-  { type: 'corner_wedge', label: 'Corner', icon: Triangle },
-  { type: 'cone', label: 'Cone', icon: Cone },
-  { type: 'torus', label: 'Torus', icon: Donut },
-  { type: 'arch', label: 'Arch', icon: Landmark },
-  { type: 'stairs', label: 'Stairs', icon: Layers },
-  { type: 'spawn', label: 'Spawn', icon: Flag },
-  { type: 'trigger', label: 'Trigger', icon: Sparkles },
-  { type: 'collectible', label: 'Item', icon: Gem },
-  { type: 'prop_tree', label: 'Tree', icon: Trees },
-  { type: 'light', label: 'Light', icon: Lightbulb },
+const ADD_OPTIONS: { type: SceneObjectType; labelKey: TranslationKey; icon: typeof Box }[] = [
+  { type: 'block', labelKey: 'studio.toolBlock', icon: Box },
+  { type: 'sphere', labelKey: 'studio.toolSphere', icon: Circle },
+  { type: 'cylinder', labelKey: 'studio.toolCylinder', icon: Cylinder },
+  { type: 'wedge', labelKey: 'studio.toolWedge', icon: Triangle },
+  { type: 'corner_wedge', labelKey: 'studio.toolCorner', icon: Triangle },
+  { type: 'cone', labelKey: 'studio.toolCone', icon: Cone },
+  { type: 'torus', labelKey: 'studio.toolTorus', icon: Donut },
+  { type: 'arch', labelKey: 'studio.toolArch', icon: Landmark },
+  { type: 'stairs', labelKey: 'studio.toolStairs', icon: Layers },
+  { type: 'spawn', labelKey: 'studio.toolSpawn', icon: Flag },
+  { type: 'trigger', labelKey: 'studio.toolTrigger', icon: Sparkles },
+  { type: 'collectible', labelKey: 'studio.toolItem', icon: Gem },
+  { type: 'prop_tree', labelKey: 'studio.toolTree', icon: Trees },
+  { type: 'light', labelKey: 'studio.toolLight', icon: Lightbulb },
 ];
 
 function iconForType(type: SceneObjectType) {
@@ -162,17 +163,17 @@ export function ExplorerPanel({
                 ? 'bg-blue-600 text-white'
                 : 'bg-[#20242d] text-slate-200 hover:bg-[#2a303c]'
             }`}
-            title="เพิ่มวัตถุลงฉาก"
+            title={t('studio.addObject')}
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>เพิ่ม</span>
+            <span>{t('studio.add')}</span>
           </button>
         </div>
       </div>
 
       {showAddGrid && (
         <div className="grid grid-cols-3 gap-1.5 p-2.5 border-b border-[#282e3a] bg-[#14171d]">
-          {ADD_OPTIONS.map(({ type, label, icon: Icon }) => (
+          {ADD_OPTIONS.map(({ type, labelKey, icon: Icon }) => (
             <button
               key={type}
               type="button"
@@ -183,7 +184,7 @@ export function ExplorerPanel({
               className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded bg-[#20242d] hover:bg-blue-600/20 hover:text-blue-300 text-slate-300 transition-colors text-[11px] cursor-pointer"
             >
               <Icon className="w-3.5 h-3.5" />
-              <span className="truncate max-w-full">{label}</span>
+              <span className="truncate max-w-full">{t(labelKey)}</span>
             </button>
           ))}
         </div>
@@ -196,7 +197,7 @@ export function ExplorerPanel({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="ค้นหาวัตถุในฉาก..."
+            placeholder={t('studio.searchObjects')}
             className="w-full bg-[#111317] border border-[#282e3a] focus:border-blue-500 rounded pl-8 pr-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 outline-none"
           />
         </div>
@@ -205,7 +206,7 @@ export function ExplorerPanel({
       <div className="flex-1 overflow-y-auto py-1">
         {filtered.length === 0 ? (
           <div className="px-4 py-8 text-center text-xs text-slate-500">
-            ไม่พบวัตถุที่ตรงกับคำค้นหา
+            {t('studio.noMatchingObjects')}
           </div>
         ) : (
           filtered.map((obj) => {
@@ -286,7 +287,7 @@ export function ExplorerPanel({
                       onToggleVisible(obj.id);
                     }}
                     className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
-                    title={obj.visible ? 'ซ่อน' : 'แสดง'}
+                    title={obj.visible ? t('studio.hide') : t('studio.show')}
                   >
                     {obj.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                   </button>
@@ -297,7 +298,7 @@ export function ExplorerPanel({
                       onToggleLock(obj.id);
                     }}
                     className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
-                    title={obj.locked ? 'ปลดล็อก' : 'ล็อก'}
+                    title={obj.locked ? t('studio.unlock') : t('studio.lock')}
                   >
                     {obj.locked ? <Lock className="w-3 h-3 text-amber-400" /> : <Unlock className="w-3 h-3" />}
                   </button>
@@ -308,7 +309,7 @@ export function ExplorerPanel({
                       onDuplicate(obj.id);
                     }}
                     className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
-                    title="ทำสำเนา"
+                    title={t('studio.duplicate')}
                   >
                     <Copy className="w-3 h-3" />
                   </button>
@@ -319,7 +320,7 @@ export function ExplorerPanel({
                       onDelete(obj.id);
                     }}
                     className="p-1 text-slate-400 hover:text-red-400 cursor-pointer"
-                    title="ลบ"
+                    title={t('studio.delete')}
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
@@ -331,7 +332,7 @@ export function ExplorerPanel({
       </div>
 
       <div className="px-3 py-2 border-t border-[#282e3a] flex items-center justify-between gap-2 text-[10px] text-slate-500">
-        <span className="truncate">Shift/Ctrl+คลิก เลือกหลายชิ้น</span>
+        <span className="truncate">{t('studio.multiSelectHint')}</span>
         {onSelectMany && (
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -342,7 +343,7 @@ export function ExplorerPanel({
               }}
               className="text-sky-400 hover:text-sky-300 cursor-pointer"
             >
-              ทั้งหมด
+              {t('studio.selectAll')}
             </button>
             {selectedSet.size > 0 && (
               <button
@@ -350,7 +351,7 @@ export function ExplorerPanel({
                 onClick={() => onSelectMany([], null)}
                 className="text-slate-400 hover:text-slate-200 cursor-pointer"
               >
-                ล้าง
+                {t('studio.clearSelection')}
               </button>
             )}
           </div>

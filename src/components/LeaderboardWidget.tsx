@@ -1,5 +1,6 @@
 import React from 'react';
 import { LeaderboardEntry } from '../engine/types';
+import { useI18n } from '../i18n/I18nContext.tsx';
 
 interface LeaderboardWidgetProps {
   isOpen: boolean;
@@ -16,6 +17,7 @@ export const LeaderboardWidget: React.FC<LeaderboardWidgetProps> = ({
   currentUserId,
   onSelectPlayer,
 }) => {
+  const { t } = useI18n();
   if (!isOpen) return null;
 
   const serverPlayers = entries.filter((e) => e.status === 'ingame' || e.userId === currentUserId);
@@ -28,14 +30,14 @@ export const LeaderboardWidget: React.FC<LeaderboardWidgetProps> = ({
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-amber-400 text-xs shrink-0">🏆</span>
           <span className="font-bold tracking-wide truncate text-[11px]">
-            ผู้เล่นในห้อง ({sorted.length})
+            {t('play.playersInRoom')} ({sorted.length})
           </span>
         </div>
         <button
           type="button"
           onClick={onClose}
           className="text-neutral-400 hover:text-white px-1 py-0.5 rounded hover:bg-neutral-700/60 transition-colors cursor-pointer shrink-0"
-          aria-label="ปิดลีดเดอร์บอร์ด"
+          aria-label={t('social.close')}
         >
           ✕
         </button>
@@ -45,8 +47,8 @@ export const LeaderboardWidget: React.FC<LeaderboardWidgetProps> = ({
       <div className="max-h-[min(12rem,calc(100dvh-7.5rem))] overflow-y-auto divide-y divide-neutral-800">
         <div className="grid grid-cols-12 px-2.5 py-1 text-[10px] font-semibold text-neutral-400 bg-neutral-900/60 sticky top-0">
           <span className="col-span-2 text-center">#</span>
-          <span className="col-span-6">ชื่อ</span>
-          <span className="col-span-4 text-right">คะแนน</span>
+          <span className="col-span-6">{t('social.playerName')}</span>
+          <span className="col-span-4 text-right">{t('social.score')}</span>
         </div>
 
         {sorted.map((entry, idx) => {
@@ -80,7 +82,7 @@ export const LeaderboardWidget: React.FC<LeaderboardWidgetProps> = ({
                   }}
                 />
                 <span className={`truncate font-medium text-[11px] ${isMe ? 'text-indigo-300' : 'text-neutral-200'}`}>
-                  {entry.username} {isMe && '(คุณ)'}
+                  {entry.username} {isMe && `(${t('social.youBadge')})`}
                 </span>
               </div>
               <div className="col-span-4 text-right font-mono font-bold text-emerald-400 text-[11px]">
