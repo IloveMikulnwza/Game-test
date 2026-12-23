@@ -10,6 +10,7 @@ import {
   buildCachedCollider,
   doesCapsuleOverlapCollider,
   isHitInsideAnyCutter,
+  isWideLowStepCandidate,
   resolveAvatarPartsHorizontalVsCollider,
   resolveDynamicBodyHorizontalVsCollider,
   syncDynamicColliderTransform,
@@ -1905,7 +1906,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const headHalfW = 0.27 * scale;
         const headHalfD = 0.27 * scale;
         const playerH = 2.50 * scale;
-        const stepUpHeight = 0.62 * scale;
+        const stepUpHeight = 0.8 * scale;
 
         const PLAYER_MASS = 2.0;
         const driveForceMag = isSprinting ? 62 : 46;
@@ -2149,13 +2150,16 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
               if (!obj.collidable || rt.collectedIds.has(obj.id)) continue;
               if (obj.type === 'trigger' || obj.type === 'collectible') continue;
 
+              const canStepUpCollider =
+                allowStepUp &&
+                isWideLowStepCandidate(col, rt.playerPos, rt.playerYaw, scale, stepUpHeight);
               const pushed = resolveAvatarPartsHorizontalVsCollider(
                 nextPos,
                 scale,
                 stepUpHeight,
                 rt.playerYaw,
                 col,
-                allowStepUp,
+                canStepUpCollider,
                 !hitCeilingThisSubstep,
                 _pushBody
               );
