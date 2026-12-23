@@ -159,7 +159,7 @@ export function createCornerWedgeGeometry(): THREE.BufferGeometry {
     0, 0, 1, 0, 1, 1,
     0, 0, 1, 1, 1, 0,
     0, 0, 1, 0, 1, 1,
-    0, 0, 1, 1, 0, 1,
+    0, 0, 1, 1, 1, 0,
   ]);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));

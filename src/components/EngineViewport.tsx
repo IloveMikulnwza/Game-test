@@ -1906,7 +1906,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const headHalfW = 0.27 * scale;
         const headHalfD = 0.27 * scale;
         const playerH = 2.50 * scale;
-        const stepUpHeight = 0.8 * scale;
+        const stepUpHeight = ((0.99 - 0.08) / 3) * scale;
 
         const PLAYER_MASS = 2.0;
         const driveForceMag = isSprinting ? 62 : 46;
@@ -2277,8 +2277,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
             (rt.playerVel.y <= 0 || rt.grounded || stepIdx === subSteps - 1)
           ) {
             const rayStartY = Math.max(prevFeet, nextPos.y) + stepUpHeight + 0.2;
-            let bestGroundY = -999;
-            let bestGroundObj: SceneObject | null = null;
+            const groundSupports: Array<{ y: number; obj: SceneObject }> = [];
 
             const castGroundAt = (ox: number, oz: number) => {
               _vec3b.set(nextPos.x + ox, rayStartY, nextPos.z + oz);
@@ -2290,25 +2289,27 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
                 const h = hits[i];
                 const o = resolveHitObject(h);
                 if (!o) continue;
-                if (h.point.y <= rayStartY + 0.02 && h.point.y > bestGroundY) {
-                  bestGroundY = h.point.y;
-                  bestGroundObj = o;
+                if (h.point.y <= rayStartY + 0.02) {
+                  groundSupports.push({ y: h.point.y, obj: o });
                 }
                 break;
               }
             };
 
             castGroundAt(0, 0);
-            if (bestGroundY < -900) {
-              const footCos = Math.cos(rt.playerYaw);
-              const footSin = Math.sin(rt.playerYaw);
-              const footOffX = 0.22 * scale;
-              const footOffZ = 0.12 * scale;
-              castGroundAt(footOffX * footCos, -footOffX * footSin);
-              castGroundAt(-footOffX * footCos, footOffX * footSin);
-              castGroundAt(footOffZ * footSin, footOffZ * footCos);
-              castGroundAt(-footOffZ * footSin, -footOffZ * footCos);
-            }
+            const footCos = Math.cos(rt.playerYaw);
+            const footSin = Math.sin(rt.playerYaw);
+            const footOffX = 0.22 * scale;
+            const footOffZ = 0.12 * scale;
+            castGroundAt(footOffX * footCos, -footOffX * footSin);
+            castGroundAt(-footOffX * footCos, footOffX * footSin);
+            castGroundAt(footOffZ * footSin, footOffZ * footCos);
+            castGroundAt(-footOffZ * footSin, -footOffZ * footCos);
+
+            groundSupports.sort((a, b) => a.y - b.y);
+            const support = groundSupports[Math.floor(groundSupports.length / 2)];
+            const bestGroundY = support?.y ?? -999;
+            const bestGroundObj = support?.obj ?? null;
 
             if (bestGroundY > -900) {
               shadowGroundY = bestGroundY;
