@@ -187,7 +187,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   const [dragHud, setDragHud] = useState<string | null>(null);
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 || window.innerWidth < 768;
+    return window.matchMedia('(pointer: coarse)').matches;
   });
   const [showStudioJoystick, setShowStudioJoystick] = useState<boolean>(true);
   const studioMoveInputRef = useRef<{ x: number; z: number; y: number }>({ x: 0, z: 0, y: 0 });
@@ -1682,7 +1682,19 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     window.addEventListener('korabox:gizmo', onGizmoEvent);
     renderer.domElement.addEventListener('wheel', onWheel, { passive: true });
 
-    // Keyboard input for Play Mode movement
+    // Keyboard movement in Play Mode and keyboard camera movement in Studio.
+    const studioCameraKeys = new Set([
+      'KeyW',
+      'KeyA',
+      'KeyS',
+      'KeyD',
+      'KeyE',
+      'KeyQ',
+      'ArrowUp',
+      'ArrowLeft',
+      'ArrowDown',
+      'ArrowRight',
+    ]);
     const onKeyDown = (ev: KeyboardEvent) => {
       soundEngine.unlock();
       const target = ev.target as HTMLElement | null;
@@ -1692,10 +1704,16 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       runtimeStateRef.current.keys.add(ev.code);
       if (isPlayingRef.current && ev.code === 'Space') {
         ev.preventDefault();
+      } else if (!isPlayingRef.current && studioCameraKeys.has(ev.code)) {
+        ev.preventDefault();
+        syncStudioKeyboardMove();
       }
     };
     const onKeyUp = (ev: KeyboardEvent) => {
       runtimeStateRef.current.keys.delete(ev.code);
+      if (!isPlayingRef.current && studioCameraKeys.has(ev.code)) {
+        syncStudioKeyboardMove();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -2761,9 +2779,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   useEffect(() => {
     const updateTouch = () => {
       setIsTouchDevice(
-        window.matchMedia('(pointer: coarse)').matches ||
-          navigator.maxTouchPoints > 0 ||
-          window.innerWidth < 768
+        window.matchMedia('(pointer: coarse)').matches
       );
     };
     window.addEventListener('resize', updateTouch);
@@ -2807,6 +2823,22 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     if (Math.abs(y) >= 0.01) {
       ensureStudioMoveLoop();
     }
+  };
+
+  const syncStudioKeyboardMove = () => {
+    if (isPlayingRef.current) return;
+    const keys = runtimeStateRef.current.keys;
+    const x =
+      Number(keys.has('KeyD') || keys.has('ArrowRight')) -
+      Number(keys.has('KeyA') || keys.has('ArrowLeft'));
+    const z =
+      Number(keys.has('KeyS') || keys.has('ArrowDown')) -
+      Number(keys.has('KeyW') || keys.has('ArrowUp'));
+    const y = Number(keys.has('KeyE')) - Number(keys.has('KeyQ'));
+    studioMoveInputRef.current.x = x;
+    studioMoveInputRef.current.z = z;
+    studioMoveInputRef.current.y = y;
+    if (x || z || y) ensureStudioMoveLoop();
   };
 
   const setTouchDir = (x: number, z: number) => {
@@ -2978,6 +3010,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           )}
         </>
       )}
+
     </div>
   );
 });
