@@ -670,7 +670,7 @@ function computeUncutPushWorld(
     return true;
   }
 
-  if (type === 'wedge') {
+  if (type === 'wedge' || type === 'corner_wedge') {
     const lx = _tmpLocal.x * sx;
     const ly = _tmpLocal.y * sy;
     const lz = _tmpLocal.z * sz;
@@ -682,27 +682,37 @@ function computeUncutPushWorld(
     if (lx < -hx - radius || lx > hx + radius || lz < -hz - radius || lz > hz + radius) return false;
     if (ly < -hy || ly > hy) return false;
 
-    // Sloped plane in scaled local space: from (-hx, -hy) to (+hx, +hy)
-    // Normal pointing outward/upward from ramp: (-sy, sx, 0) normalized
-    const len = Math.hypot(sy, sx);
-    const nx = -sy / len;
-    const ny = sx / len;
-    // Signed distance from slope plane passing through origin (0,0)
-    const sdSlope = nx * lx + ny * ly;
-    // Expand horizontal clearance along slope
-    const horizPad = Math.abs(nx) * radius;
-    if (sdSlope > horizPad) return false;
+    const lenX = Math.hypot(sy, sx);
+    const nx = -sy / lenX;
+    const ny = sx / lenX;
+    const sdSlopeX = nx * lx + ny * ly;
+    const horizPadX = Math.abs(nx) * radius;
+    if (sdSlopeX > horizPadX) return false;
+
+    let bestPen = horizPadX - sdSlopeX;
+    _tmpNormal.set(nx, ny, 0);
+
+    if (type === 'corner_wedge') {
+      const lenZ = Math.hypot(sy, sz);
+      const nz = -sy / lenZ;
+      const nyZ = sz / lenZ;
+      const sdSlopeZ = nz * lz + nyZ * ly;
+      const horizPadZ = Math.abs(nz) * radius;
+      if (sdSlopeZ > horizPadZ) return false;
+      const slopePenZ = horizPadZ - sdSlopeZ;
+      if (slopePenZ < bestPen) {
+        bestPen = slopePenZ;
+        _tmpNormal.set(0, nyZ, nz);
+      }
+    }
 
     const dLeft = lx - (-hx - radius);
     const dRight = hx + radius - lx;
     const dFront = lz - (-hz - radius);
     const dBack = hz + radius - lz;
     const dBottom = ly - (-hy);
-    const dSlope = horizPad - sdSlope;
 
-    // Pick minimum penetration face among side walls, bottom face, and slope
-    let bestPen = dSlope;
-    _tmpNormal.set(nx, ny, 0);
+    // Pick the nearest solid face so ramp contact resolves along its surface normal.
     if (dBottom < bestPen) {
       bestPen = dBottom;
       _tmpNormal.set(0, -1, 0);
@@ -971,8 +981,12 @@ function resolveOrientedPartBoxHorizontalVsCollider(
   const maxR = col.radius + maxHalf * 1.45 + (partTopY - partBottomY) * 0.55;
   if (dx * dx + dy * dy + dz * dz > maxR * maxR) return false;
 
-  // Walkable uncut wedge ramp check: let downward raycast step onto gentle wedge slopes instead of blocking horizontally
-  if (col.obj.type === 'wedge' && col.cutters.length === 0 && (!col.csgParts || col.csgParts.length === 0)) {
+  // Let ground probes handle ramp height while avoiding horizontal collision against its walkable face.
+  if (
+    (col.obj.type === 'wedge' || col.obj.type === 'corner_wedge') &&
+    col.cutters.length === 0 &&
+    (!col.csgParts || col.csgParts.length === 0)
+  ) {
     const pushTest = _tmpWorld;
     _tmpPos.set(partCx, partBottomY + 0.04, partCz);
     if (computeUncutPushWorld(_tmpPos, col, Math.min(halfW, halfD), pushTest)) {
@@ -990,6 +1004,27 @@ function resolveOrientedPartBoxHorizontalVsCollider(
     [0, 0.45 * halfD],
     [0, -0.45 * halfD],
   ];
+  const hasNegatedGeometry =
+    col.cutters.length > 0 || Boolean(col.csgParts?.some((part) => part.negate));
+  const forEachNegatedSample = (
+    cx: number,
+    cz: number,
+    visit: (x: number, y: number, z: number) => void
+  ) => {
+    if (!hasNegatedGeometry) return;
+    for (let yi = 0; yi < 5; yi++) {
+      const y = THREE.MathUtils.lerp(partBottomY + 0.02, partTopY - 0.02, yi / 4);
+      for (let xi = 0; xi < 5; xi++) {
+        const lx = THREE.MathUtils.lerp(-halfW, halfW, xi / 4);
+        for (let zi = 0; zi < 5; zi++) {
+          const lz = THREE.MathUtils.lerp(-halfD, halfD, zi / 4);
+          const wx = lx * cosY + lz * sinY;
+          const wz = -lx * sinY + lz * cosY;
+          visit(cx + wx, y, cz + wz);
+        }
+      }
+    }
+  };
 
   const hasRectOverlapAt = (px: number, pz: number): boolean => {
     const cx = px + offWx;
@@ -1015,6 +1050,13 @@ function resolveOrientedPartBoxHorizontalVsCollider(
         if (isPointInsideEffectiveCollider(_tmpWorld, col, 0)) return true;
       }
     }
+    let negatedOverlap = false;
+    forEachNegatedSample(cx, cz, (x, y, z) => {
+      if (negatedOverlap) return;
+      _tmpWorld.set(x, y, z);
+      negatedOverlap = isPointInsideEffectiveCollider(_tmpWorld, col, 0);
+    });
+    if (negatedOverlap) return true;
     return false;
   };
 
@@ -1069,6 +1111,26 @@ function resolveOrientedPartBoxHorizontalVsCollider(
           hitCount++;
         }
       }
+    }
+    if (hitCount === 0) {
+      forEachNegatedSample(curCx, curCz, (x, y, z) => {
+        _tmpWorld.set(x, y, z);
+        if (!isPointInsideEffectiveCollider(_tmpWorld, col, 0)) return;
+        const fromCenterX = x - col.center.x;
+        const fromCenterZ = z - col.center.z;
+        const len = Math.hypot(fromCenterX, fromCenterZ);
+        if (len > 1e-4) {
+          pushX += fromCenterX / len;
+          pushZ += fromCenterZ / len;
+        } else {
+          const awayX = curCx - col.center.x;
+          const awayZ = curCz - col.center.z;
+          const awayLen = Math.hypot(awayX, awayZ) || 1;
+          pushX += (awayX / awayLen) * 0.35;
+          pushZ += (awayZ / awayLen) * 0.35;
+        }
+        hitCount++;
+      });
     }
 
     if (hitCount === 0) break;
