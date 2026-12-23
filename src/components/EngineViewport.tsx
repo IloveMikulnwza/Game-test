@@ -6,6 +6,15 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getCuttersForTarget } from '../engine/csgUtils.ts';
+import {
+  buildCachedCollider,
+  doesCapsuleOverlapCollider,
+  isHitInsideAnyCutter,
+  resolveAvatarPartsHorizontalVsCollider,
+  resolveDynamicBodyHorizontalVsCollider,
+  syncDynamicColliderTransform,
+  type CachedCollider,
+} from '../engine/collisionUtils.ts';
 import { DEFAULT_OUTFIT, evaluateAnimationEasing } from '../engine/outfitCatalog.ts';
 import {
   computeSunDirection,
@@ -19,14 +28,20 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import {
   buildSceneObjectGroup,
+  createArchGeometry,
   createBakedLightTexture,
   createBaseplateStudTexture,
+  createConeGeometry,
   createContactShadowTexture,
+  createCornerWedgeGeometry,
   createPlayerAvatar,
+  createStairsGeometry,
+  createTorusGeometry,
   createWedgeGeometry,
   disposeObjectGroup,
   type AvatarRig,
 } from '../engine/proceduralAssets.ts';
+import { useI18n } from '../i18n/I18nContext.tsx';
 import {
   createChatBubbleBillboard,
   createNameplateSprite,
@@ -67,8 +82,11 @@ interface EngineViewportProps {
   objects: SceneObject[];
   animations?: AnimationClip[];
   selectedId: string | null;
+  selectedIds?: string[];
+  multiSelectMode?: boolean;
   isPlaying: boolean;
   gizmoMode: GizmoMode;
+  transformSpace?: 'world' | 'local';
   snapEnabled: boolean;
   snapStep?: number;
   rotateSnapDeg?: number;
@@ -86,7 +104,9 @@ interface EngineViewportProps {
   onLocalPose?: (pose: PlayerTransformPacket) => void;
   onSceneReady?: () => void;
   onSelectObject: (id: string | null) => void;
+  onSelectObjects?: (ids: string[], primaryId: string | null) => void;
   onCommitTransform: (id: string, position: Vec3, rotation: Vec3, scale: Vec3) => void;
+  onCommitTransformsBatch?: (updates: Array<{ id: string; position: Vec3; rotation: Vec3; scale: Vec3 }>) => void;
   onTriggerTouch: (tag: string, objectId: string) => void;
   onCollectItem: (obj: SceneObject) => void;
   onStatsUpdate: (stats: RenderStats) => void;
@@ -129,8 +149,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     objects,
     animations = [],
     selectedId,
+    selectedIds,
+    multiSelectMode = false,
     isPlaying,
     gizmoMode,
+    transformSpace = 'world',
     snapEnabled,
     snapStep = 0.5,
     rotateSnapDeg = 15,
@@ -148,15 +171,19 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     onLocalPose,
     onSceneReady,
     onSelectObject,
+    onSelectObjects,
     onCommitTransform,
+    onCommitTransformsBatch,
     onTriggerTouch,
     onCollectItem,
     onStatsUpdate,
   },
   ref
 ) {
+  const { t } = useI18n();
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [dragHud, setDragHud] = useState<string | null>(null);
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 || window.innerWidth < 768;
@@ -170,6 +197,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   const objectsRef = useRef(objects);
   const animationsRef = useRef(animations);
   const selectedIdRef = useRef(selectedId);
+  const selectedIdsRef = useRef<string[]>(selectedIds ?? (selectedId ? [selectedId] : []));
+  const multiSelectModeRef = useRef(multiSelectMode);
   const isPlayingRef = useRef(isPlaying);
   const lightingRef = useRef(lighting);
   const graphicsLevelRef = useRef(graphicsLevel);
@@ -186,7 +215,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   const onSceneReadyRef = useRef(onSceneReady);
   const sceneReadyFiredRef = useRef(false);
   const onSelectRef = useRef(onSelectObject);
+  const onSelectManyRef = useRef(onSelectObjects);
   const onCommitRef = useRef(onCommitTransform);
+  const onCommitBatchRef = useRef(onCommitTransformsBatch);
   const onTriggerRef = useRef(onTriggerTouch);
   const onCollectRef = useRef(onCollectItem);
   const onStatsRef = useRef(onStatsUpdate);
@@ -194,6 +225,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   objectsRef.current = objects;
   animationsRef.current = animations;
   selectedIdRef.current = selectedId;
+  selectedIdsRef.current = selectedIds ?? (selectedId ? [selectedId] : []);
+  multiSelectModeRef.current = multiSelectMode;
   isPlayingRef.current = isPlaying;
   lightingRef.current = lighting;
   graphicsLevelRef.current = graphicsLevel;
@@ -209,7 +242,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   onLocalPoseRef.current = onLocalPose;
   onSceneReadyRef.current = onSceneReady;
   onSelectRef.current = onSelectObject;
+  onSelectManyRef.current = onSelectObjects;
   onCommitRef.current = onCommitTransform;
+  onCommitBatchRef.current = onCommitTransformsBatch;
   onTriggerRef.current = onTriggerTouch;
   onCollectRef.current = onCollectItem;
   onStatsRef.current = onStatsUpdate;
@@ -222,17 +257,32 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     grounded: boolean;
     jumpsUsed: number;
     coyoteTimer: number;
+    jumpThrustTimer: number;
+    jumpThrustAccel: number;
     walkPhase: number;
     lastStepIndex: number;
     groundObject: SceneObject | null;
     collectedIds: Set<string>;
     triggerCooldown: Map<string, number>;
+    dynamicBodies: Map<
+      string,
+      {
+        id: string;
+        pos: THREE.Vector3;
+        vel: THREE.Vector3;
+        bottomOffset: number;
+        halfExtents: THREE.Vector3;
+        grounded: boolean;
+      }
+    >;
     keys: Set<string>;
     touchMove: { x: number; z: number; jump: boolean };
     cameraYaw: number;
     cameraPitch: number;
     cameraDist: number;
     targetCameraDist: number;
+    camLookPos: THREE.Vector3;
+    camCollisionDist: number;
     requestRender: () => void;
     focusObject: (id: string) => void;
     applyRuntimeColor: (idOrName: string, hex: string) => void;
@@ -244,17 +294,22 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     grounded: false,
     jumpsUsed: 0,
     coyoteTimer: 0,
+    jumpThrustTimer: 0,
+    jumpThrustAccel: 0,
     walkPhase: 0,
     lastStepIndex: 0,
     groundObject: null,
     collectedIds: new Set(),
     triggerCooldown: new Map(),
+    dynamicBodies: new Map(),
     keys: new Set(),
     touchMove: { x: 0, z: 0, jump: false },
     cameraYaw: 0,
     cameraPitch: 0.34,
     cameraDist: 10.5,
     targetCameraDist: 10.5,
+    camLookPos: new THREE.Vector3(0, 2, 8),
+    camCollisionDist: 10.5,
     requestRender: () => {},
     focusObject: () => {},
     applyRuntimeColor: () => {},
@@ -281,6 +336,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     bouncePlayer: (forceY: number) => {
       const rt = runtimeStateRef.current;
       rt.playerVel.y = forceY;
+      rt.jumpThrustTimer = 0;
+      rt.jumpThrustAccel = 0;
       rt.grounded = false;
       rt.coyoteTimer = 0;
     },
@@ -288,7 +345,10 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       const rt = runtimeStateRef.current;
       const sp = getSpawnPoint(objectsRef.current);
       rt.playerPos.copy(sp);
+      rt.camLookPos.copy(sp);
       rt.playerVel.set(0, 0, 0);
+      rt.jumpThrustTimer = 0;
+      rt.jumpThrustAccel = 0;
       rt.grounded = false;
       rt.jumpsUsed = 0;
     },
@@ -406,6 +466,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       sphere: new THREE.SphereGeometry(0.5, 20, 16),
       cylinder: new THREE.CylinderGeometry(0.5, 0.5, 1, 20),
       wedge: createWedgeGeometry(),
+      corner_wedge: createCornerWedgeGeometry(),
+      cone: createConeGeometry(),
+      torus: createTorusGeometry(),
+      arch: createArchGeometry(),
+      stairs: createStairsGeometry(),
     };
     Object.values(sharedGeos).forEach((g) => {
       g.userData.shared = true;
@@ -425,10 +490,39 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     const instancedInfoMap = new Map<string, { mesh: THREE.InstancedMesh; instanceIds: string[] }>();
     const activeHumanoidAnims = new Map<string, { clipName: string; elapsed: number }>();
 
-    // Selection outline box helper
-    const selectionHelper = new THREE.BoxHelper(new THREE.Mesh(), 0x3b82f6);
+    // Cached shape + CSG colliders rebuilt whenever scene objects change
+    let cachedColliders: CachedCollider[] = [];
+    const colliderById = new Map<string, CachedCollider>();
+    let solidRaycastTargets: THREE.Object3D[] = [];
+    const physicsRaycaster = new THREE.Raycaster();
+    const downDir = new THREE.Vector3(0, -1, 0);
+    const upDir = new THREE.Vector3(0, 1, 0);
+
+    // Selection outline box helpers (primary + secondary for multi-select)
+    const selectionHelper = new THREE.BoxHelper(new THREE.Mesh(), 0x38bdf8);
     selectionHelper.visible = false;
     scene.add(selectionHelper);
+    const multiSelectionHelpersGroup = new THREE.Group();
+    scene.add(multiSelectionHelpersGroup);
+    const multiPivot = new THREE.Group();
+    multiPivot.userData = { isMultiPivot: true };
+    scene.add(multiPivot);
+    let isDraggingGizmo = false;
+    let multiDragInitialPivotInv = new THREE.Matrix4();
+    let multiDragTargets: Array<{
+      id: string;
+      group: THREE.Group;
+      startWorld: THREE.Matrix4;
+    }> = [];
+    let pendingRebuildAfterDrag = false;
+
+    const clearMultiSelectionHelpers = () => {
+      while (multiSelectionHelpersGroup.children.length > 0) {
+        const helper = multiSelectionHelpersGroup.children[0] as THREE.BoxHelper;
+        multiSelectionHelpersGroup.remove(helper);
+        helper.dispose();
+      }
+    };
 
     // Playable Avatar Rig + contact shadow
     const resolveEffectiveLocalOutfit = (): AvatarOutfitConfig => {
@@ -900,9 +994,18 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     };
 
     const rebuildScene = () => {
+      if (isDraggingGizmo) {
+        pendingRebuildAfterDrag = true;
+        return;
+      }
       clearWorld();
       const list = objectsRef.current;
-      const selId = isPlayingRef.current ? null : selectedIdRef.current;
+      const selSet = isPlayingRef.current
+        ? new Set<string>()
+        : new Set(selectedIdsRef.current);
+      if (!isPlayingRef.current && selectedIdRef.current) {
+        selSet.add(selectedIdRef.current);
+      }
       const rt = runtimeStateRef.current;
 
       const batchBuckets = new Map<string, SceneObject[]>();
@@ -918,6 +1021,16 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
       }
 
+      // Build cached shape + CSG colliders for exact physics walkthrough
+      cachedColliders = [];
+      colliderById.clear();
+      for (const obj of list) {
+        if (!obj.visible || obj.negate || obj.type === 'light') continue;
+        const col = buildCachedCollider(obj, cuttersMap.get(obj.id) || []);
+        cachedColliders.push(col);
+        colliderById.set(obj.id, col);
+      }
+
       for (const obj of list) {
         if (rt.collectedIds.has(obj.id) && isPlayingRef.current) continue;
         const hasCutters = cuttersMap.has(obj.id);
@@ -931,7 +1044,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           !obj.humanoid?.enabled &&
           obj.instancedGroup &&
           obj.type === 'block' &&
-          obj.id !== selId &&
+          !selSet.has(obj.id) &&
           obj.material.opacity >= 0.99;
 
         if (eligibleForInstancing && obj.instancedGroup) {
@@ -1083,6 +1196,75 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
       }
 
+      // Build solid mesh raycast list for exact CSG floor/ceiling/ramp detection
+      solidRaycastTargets = [];
+      for (const obj of list) {
+        if (!obj.visible || obj.negate || !obj.collidable) continue;
+        if (obj.type === 'light' || obj.type === 'trigger' || obj.type === 'collectible') continue;
+        if (rt.collectedIds.has(obj.id) && isPlayingRef.current) continue;
+        const grp = objectMap.get(obj.id);
+        if (grp) {
+          solidRaycastTargets.push(grp);
+        }
+      }
+      if (instancedGroup.children.length > 0) {
+        solidRaycastTargets.push(...instancedGroup.children);
+      }
+
+      // Sync unanchored & unlocked dynamic rigid bodies during Play Mode
+      if (isPlayingRef.current) {
+        const activeDynIds = new Set<string>();
+        const measureBox = new THREE.Box3();
+        for (const col of cachedColliders) {
+          const o = col.obj;
+          if (
+            o.anchored ||
+            o.locked ||
+            !o.collidable ||
+            o.type === 'trigger' ||
+            o.type === 'collectible' ||
+            rt.collectedIds.has(o.id)
+          ) {
+            continue;
+          }
+          const grp = objectMap.get(o.id);
+          if (!grp) continue;
+          activeDynIds.add(o.id);
+          const existing = rt.dynamicBodies.get(o.id);
+          if (existing) {
+            syncDynamicColliderTransform(col, existing.pos, grp);
+          } else {
+            grp.updateMatrixWorld(true);
+            measureBox.setFromObject(grp);
+            const bottomOffset = Number.isFinite(measureBox.min.y)
+              ? Math.max(0.05, grp.position.y - measureBox.min.y)
+              : Math.max(0.25, o.scale[1] * 0.5);
+            const halfExtents = new THREE.Vector3(
+              Number.isFinite(measureBox.max.x)
+                ? Math.max(0.15, (measureBox.max.x - measureBox.min.x) * 0.5)
+                : Math.max(0.15, o.scale[0] * 0.5),
+              Number.isFinite(measureBox.max.y)
+                ? Math.max(0.15, (measureBox.max.y - measureBox.min.y) * 0.5)
+                : Math.max(0.15, o.scale[1] * 0.5),
+              Number.isFinite(measureBox.max.z)
+                ? Math.max(0.15, (measureBox.max.z - measureBox.min.z) * 0.5)
+                : Math.max(0.15, o.scale[2] * 0.5)
+            );
+            rt.dynamicBodies.set(o.id, {
+              id: o.id,
+              pos: grp.position.clone(),
+              vel: new THREE.Vector3(),
+              bottomOffset,
+              halfExtents,
+              grounded: false,
+            });
+          }
+        }
+        for (const id of rt.dynamicBodies.keys()) {
+          if (!activeDynIds.has(id)) rt.dynamicBodies.delete(id);
+        }
+      }
+
       runBakeStaticLights();
       syncSelection();
       requestRender();
@@ -1090,32 +1272,93 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     rebuildSceneRef.current = rebuildScene;
 
     const syncSelection = () => {
+      clearMultiSelectionHelpers();
       if (isPlayingRef.current) {
         transformControls.detach();
         selectionHelper.visible = false;
         return;
       }
-      const selId = selectedIdRef.current;
-      const objDef = selId ? objectsRef.current.find((o) => o.id === selId) : null;
-      const group = selId ? objectMap.get(selId) : undefined;
-      if (group && objDef && objDef.visible && !objDef.locked) {
-        transformControls.attach(group);
-        const box = new THREE.Box3().setFromObject(group);
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
-        const modelRadius = Math.max(0.8, size.length() * 0.55);
-        const camDist = Math.max(2, camera.position.distanceTo(center));
-        const desiredSize = Math.max(1.35, Math.min(3.4, (modelRadius * 1.4) / (camDist * 0.14)));
-        transformControls.setSize(desiredSize);
-        selectionHelper.setFromObject(group);
-        selectionHelper.visible = true;
-      } else if (group && objDef && objDef.visible) {
-        transformControls.detach();
-        selectionHelper.setFromObject(group);
-        selectionHelper.visible = true;
-      } else {
+
+      const rawIds = selectedIdsRef.current.length > 0
+        ? selectedIdsRef.current
+        : selectedIdRef.current
+        ? [selectedIdRef.current]
+        : [];
+      const uniqueIds = Array.from(new Set(rawIds));
+      const validPairs: Array<{ obj: SceneObject; group: THREE.Group }> = [];
+      let needsUninstance = false;
+      for (const id of uniqueIds) {
+        const objDef = objectsRef.current.find((o) => o.id === id);
+        if (!objDef || !objDef.visible) continue;
+        const grp = objectMap.get(id);
+        if (grp) {
+          validPairs.push({ obj: objDef, group: grp });
+        } else if (objDef.instancedGroup && objDef.type === 'block') {
+          needsUninstance = true;
+        }
+      }
+      if (needsUninstance && !isDraggingGizmo) {
+        rebuildSceneRef.current();
+        return;
+      }
+
+      if (validPairs.length === 0) {
         transformControls.detach();
         selectionHelper.visible = false;
+        requestRender();
+        return;
+      }
+
+      if (validPairs.length === 1) {
+        const { obj: objDef, group } = validPairs[0];
+        if (!objDef.locked) {
+          transformControls.attach(group);
+          const box = new THREE.Box3().setFromObject(group);
+          const size = box.getSize(new THREE.Vector3());
+          const center = box.getCenter(new THREE.Vector3());
+          const modelRadius = Math.max(0.8, size.length() * 0.55);
+          const camDist = Math.max(2, camera.position.distanceTo(center));
+          const desiredSize = Math.max(1.35, Math.min(3.4, (modelRadius * 1.4) / (camDist * 0.14)));
+          transformControls.setSize(desiredSize);
+        } else {
+          transformControls.detach();
+        }
+        selectionHelper.setFromObject(group);
+        selectionHelper.visible = true;
+        requestRender();
+        return;
+      }
+
+      // Multi-select: draw BoxHelper around every selected object and attach TransformControls to shared centroid pivot
+      const unionBox = new THREE.Box3();
+      const centroid = new THREE.Vector3();
+      const unlockedPairs = validPairs.filter((p) => !p.obj.locked);
+
+      for (const { obj, group } of validPairs) {
+        const color = obj.id === selectedIdRef.current ? 0x38bdf8 : 0x60a5fa;
+        const h = new THREE.BoxHelper(group, color);
+        h.userData = { targetGroup: group };
+        multiSelectionHelpersGroup.add(h);
+        unionBox.expandByObject(group);
+        centroid.add(group.position);
+      }
+      selectionHelper.visible = false;
+
+      if (unlockedPairs.length > 0) {
+        centroid.multiplyScalar(1 / validPairs.length);
+        multiPivot.position.copy(centroid);
+        multiPivot.rotation.set(0, 0, 0);
+        multiPivot.scale.set(1, 1, 1);
+        multiPivot.updateMatrixWorld(true);
+        transformControls.attach(multiPivot);
+
+        const size = unionBox.getSize(new THREE.Vector3());
+        const modelRadius = Math.max(1.0, size.length() * 0.5);
+        const camDist = Math.max(2, camera.position.distanceTo(centroid));
+        const desiredSize = Math.max(1.4, Math.min(3.6, (modelRadius * 1.2) / (camDist * 0.14)));
+        transformControls.setSize(desiredSize);
+      } else {
+        transformControls.detach();
       }
       requestRender();
     };
@@ -1151,29 +1394,124 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       }
     };
 
-    // TransformControls event wiring
+    // TransformControls event wiring (stable single + multi-select pivot dragging)
     transformControls.addEventListener('dragging-changed', (ev) => {
-      orbit.enabled = !ev.value;
-      if (!ev.value && transformControls.object) {
-        const g = transformControls.object;
-        const id = g.userData.objectId as string | undefined;
-        if (id) {
-          onCommitRef.current(
-            id,
-            [Number(g.position.x.toFixed(2)), Number(g.position.y.toFixed(2)), Number(g.position.z.toFixed(2))],
-            [Number(g.rotation.x.toFixed(3)), Number(g.rotation.y.toFixed(3)), Number(g.rotation.z.toFixed(3))],
-            [
-              Math.max(0.1, Number(g.scale.x.toFixed(2))),
-              Math.max(0.1, Number(g.scale.y.toFixed(2))),
-              Math.max(0.1, Number(g.scale.z.toFixed(2))),
-            ]
-          );
+      const dragging = Boolean(ev.value);
+      isDraggingGizmo = dragging;
+      orbit.enabled = !dragging;
+
+      const attached = transformControls.object;
+      if (dragging && attached === multiPivot) {
+        multiPivot.updateMatrixWorld(true);
+        multiDragInitialPivotInv = multiPivot.matrixWorld.clone().invert();
+        const ids = selectedIdsRef.current.length > 0 ? selectedIdsRef.current : [];
+        multiDragTargets = [];
+        for (const id of ids) {
+          const def = objectsRef.current.find((o) => o.id === id);
+          const grp = objectMap.get(id);
+          if (def && grp && !def.locked) {
+            grp.updateMatrixWorld(true);
+            multiDragTargets.push({
+              id,
+              group: grp,
+              startWorld: grp.matrixWorld.clone(),
+            });
+          }
         }
+        return;
+      }
+
+      if (!dragging && attached) {
+        if (attached === multiPivot && multiDragTargets.length > 0) {
+          const updates = multiDragTargets.map(({ id, group }) => ({
+            id,
+            position: [
+              Number(group.position.x.toFixed(2)),
+              Number(group.position.y.toFixed(2)),
+              Number(group.position.z.toFixed(2)),
+            ] as Vec3,
+            rotation: [
+              Number(group.rotation.x.toFixed(3)),
+              Number(group.rotation.y.toFixed(3)),
+              Number(group.rotation.z.toFixed(3)),
+            ] as Vec3,
+            scale: [
+              Math.max(0.1, Number(group.scale.x.toFixed(2))),
+              Math.max(0.1, Number(group.scale.y.toFixed(2))),
+              Math.max(0.1, Number(group.scale.z.toFixed(2))),
+            ] as Vec3,
+          }));
+          multiDragTargets = [];
+          if (onCommitBatchRef.current) {
+            onCommitBatchRef.current(updates);
+          } else {
+            updates.forEach((u) => onCommitRef.current(u.id, u.position, u.rotation, u.scale));
+          }
+        } else {
+          const g = attached;
+          const id = g.userData.objectId as string | undefined;
+          if (id) {
+            onCommitRef.current(
+              id,
+              [Number(g.position.x.toFixed(2)), Number(g.position.y.toFixed(2)), Number(g.position.z.toFixed(2))],
+              [Number(g.rotation.x.toFixed(3)), Number(g.rotation.y.toFixed(3)), Number(g.rotation.z.toFixed(3))],
+              [
+                Math.max(0.1, Number(g.scale.x.toFixed(2))),
+                Math.max(0.1, Number(g.scale.y.toFixed(2))),
+                Math.max(0.1, Number(g.scale.z.toFixed(2))),
+              ]
+            );
+          }
+        }
+        if (pendingRebuildAfterDrag) {
+          pendingRebuildAfterDrag = false;
+          rebuildSceneRef.current();
+        }
+        setDragHud(null);
+      } else if (!dragging) {
+        setDragHud(null);
       }
     });
 
+    const _deltaMat = new THREE.Matrix4();
+    const _nextMat = new THREE.Matrix4();
+    const _decompPos = new THREE.Vector3();
+    const _decompQuat = new THREE.Quaternion();
+    const _decompScale = new THREE.Vector3();
+
     transformControls.addEventListener('objectChange', () => {
+      if (transformControls.object === multiPivot && isDraggingGizmo && multiDragTargets.length > 0) {
+        multiPivot.updateMatrixWorld(true);
+        _deltaMat.copy(multiPivot.matrixWorld).multiply(multiDragInitialPivotInv);
+        for (const item of multiDragTargets) {
+          _nextMat.copy(_deltaMat).multiply(item.startWorld);
+          _nextMat.decompose(_decompPos, _decompQuat, _decompScale);
+          item.group.position.copy(_decompPos);
+          item.group.quaternion.copy(_decompQuat);
+          item.group.scale.set(
+            Math.max(0.1, _decompScale.x),
+            Math.max(0.1, _decompScale.y),
+            Math.max(0.1, _decompScale.z)
+          );
+          item.group.updateMatrixWorld(true);
+        }
+      }
+      if (isDraggingGizmo && transformControls.object) {
+        const obj = transformControls.object;
+        const m = transformControls.mode;
+        if (m === 'rotate') {
+          const deg = (r: number) => Math.round((r * 180) / Math.PI);
+          setDragHud(`ROT  X:${deg(obj.rotation.x)}°  Y:${deg(obj.rotation.y)}°  Z:${deg(obj.rotation.z)}°`);
+        } else if (m === 'scale') {
+          setDragHud(`SIZE  X:${obj.scale.x.toFixed(2)}  Y:${obj.scale.y.toFixed(2)}  Z:${obj.scale.z.toFixed(2)}`);
+        } else {
+          setDragHud(`POS  X:${obj.position.x.toFixed(2)}  Y:${obj.position.y.toFixed(2)}  Z:${obj.position.z.toFixed(2)}`);
+        }
+      }
       if (selectionHelper.visible) selectionHelper.update();
+      for (const child of multiSelectionHelpersGroup.children) {
+        (child as THREE.BoxHelper).update();
+      }
       requestRender();
     });
 
@@ -1275,19 +1613,35 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
       const targets: THREE.Object3D[] = [...worldGroup.children, ...instancedGroup.children];
       const hits = raycaster.intersectObjects(targets, true);
+      const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey || multiSelectModeRef.current;
+      let pickedId: string | null = null;
       if (hits.length > 0) {
         const hit = hits[0];
         if (hit.object instanceof THREE.InstancedMesh && hit.instanceId !== undefined) {
           const key = hit.object.userData.instancedKey as string;
           const info = instancedInfoMap.get(key);
-          const id = info?.instanceIds[hit.instanceId] ?? null;
-          onSelectRef.current(id);
+          pickedId = info?.instanceIds[hit.instanceId] ?? null;
         } else {
-          const id = (hit.object.userData.objectId as string) || null;
-          onSelectRef.current(id);
+          pickedId = (hit.object.userData.objectId as string) || null;
         }
+      }
+
+      if (additive && onSelectManyRef.current) {
+        if (!pickedId) return;
+        const current = [...selectedIdsRef.current];
+        const idx = current.indexOf(pickedId);
+        if (idx >= 0) {
+          current.splice(idx, 1);
+          const nextPrimary = current.length > 0 ? current[current.length - 1] : null;
+          onSelectManyRef.current(current, nextPrimary);
+        } else {
+          current.push(pickedId);
+          onSelectManyRef.current(current, pickedId);
+        }
+      } else if (onSelectManyRef.current) {
+        onSelectManyRef.current(pickedId ? [pickedId] : [], pickedId);
       } else {
-        onSelectRef.current(null);
+        onSelectRef.current(pickedId);
       }
     };
 
@@ -1301,6 +1655,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       const detail = (
         ev as CustomEvent<{
           mode: GizmoMode;
+          space?: 'world' | 'local';
           snap: boolean;
           snapStep?: number;
           rotateSnapDeg?: number;
@@ -1310,6 +1665,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       const tStep = Math.max(0.01, detail.snapStep ?? 0.5);
       const rRad = ((detail.rotateSnapDeg ?? 15) * Math.PI) / 180;
       transformControls.setMode(detail.mode);
+      if (detail.space === 'local' || detail.space === 'world') {
+        transformControls.setSpace(detail.space);
+      }
       transformControls.setTranslationSnap(detail.snap ? tStep : null);
       transformControls.setRotationSnap(detail.snap ? rRad : null);
       transformControls.setScaleSnap(detail.snap ? Math.min(0.25, tStep) : null);
@@ -1395,7 +1753,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           }
           const span = next.time - prev.time;
           const rawAlpha = span > 0.0001 ? Math.max(0, Math.min(1, (t - prev.time) / span)) : 0;
-          const alpha = evaluateAnimationEasing(rawAlpha, next.easing || prev.easing || 'linear');
+          const alpha = evaluateAnimationEasing(
+            rawAlpha,
+            next.easing || prev.easing || 'linear',
+            next.bezier || prev.bezier
+          );
           boneObj.rotation.set(
             THREE.MathUtils.lerp(prev.rotation[0], next.rotation[0], alpha),
             THREE.MathUtils.lerp(prev.rotation[1], next.rotation[1], alpha),
@@ -1425,6 +1787,34 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
       }
 
+      // Helper to resolve the owning collidable SceneObject from a mesh raycast hit (handles InstancedMesh + nested CSG cutters)
+      const resolveHitObject = (hit: THREE.Intersection, ignoreObjectId?: string): SceneObject | null => {
+        if (hit.object instanceof THREE.InstancedMesh && hit.instanceId !== undefined) {
+          const key = hit.object.userData.instancedKey as string;
+          const info = instancedInfoMap.get(key);
+          const id = info?.instanceIds[hit.instanceId];
+          if (!id || id === ignoreObjectId || rt.collectedIds.has(id)) return null;
+          const col = colliderById.get(id);
+          return col && col.obj.collidable ? col.obj : null;
+        }
+        let cur: THREE.Object3D | null = hit.object;
+        while (cur) {
+          const id = cur.userData?.objectId as string | undefined;
+          if (id) {
+            if (id === ignoreObjectId || rt.collectedIds.has(id)) return null;
+            const col = colliderById.get(id);
+            if (!col || !col.obj.collidable) return null;
+            // Guard against ray hits strictly inside an active negate cutter volume
+            if (col.cutters.length > 0 && isHitInsideAnyCutter(hit.point, col)) {
+              return null;
+            }
+            return col.obj;
+          }
+          cur = cur.parent;
+        }
+        return null;
+      };
+
       if (phys.enabled) {
         let moveX = rt.touchMove.x;
         let moveZ = rt.touchMove.z;
@@ -1442,6 +1832,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           (camCfg?.allowFirstPersonZoom !== false && rt.cameraDist <= 0.85);
 
         const mag = Math.hypot(moveX, moveZ);
+        let desiredWorldX = 0;
+        let desiredWorldZ = 0;
         if (mag > 0.01) {
           moveX /= Math.max(1, mag);
           moveZ /= Math.max(1, mag);
@@ -1449,6 +1841,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           const cosY = Math.cos(rt.cameraYaw);
           const worldDx = moveX * cosY + moveZ * sinY;
           const worldDz = -moveX * sinY + moveZ * cosY;
+          desiredWorldX = worldDx;
+          desiredWorldZ = worldDz;
           rt.playerVel.x = THREE.MathUtils.damp(rt.playerVel.x, worldDx * targetSpeed, accel, dt);
           rt.playerVel.z = THREE.MathUtils.damp(rt.playerVel.z, worldDz * targetSpeed, accel, dt);
           if (isFirstPersonInput) {
@@ -1462,8 +1856,14 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           }
           rt.walkPhase += dt * (isSprinting ? 14 : 10) * Math.min(1.2, mag);
         } else {
-          rt.playerVel.x = THREE.MathUtils.damp(rt.playerVel.x, 0, 14, dt);
-          rt.playerVel.z = THREE.MathUtils.damp(rt.playerVel.z, 0, 14, dt);
+          // Crisp Roblox-style ground stopping friction & faster air stop so character does not glide/slide ("ไม่ไหล")
+          const stopRate = rt.grounded ? 34 : 20;
+          rt.playerVel.x = THREE.MathUtils.damp(rt.playerVel.x, 0, stopRate, dt);
+          rt.playerVel.z = THREE.MathUtils.damp(rt.playerVel.z, 0, stopRate, dt);
+          if (Math.hypot(rt.playerVel.x, rt.playerVel.z) < 0.25) {
+            rt.playerVel.x = 0;
+            rt.playerVel.z = 0;
+          }
           if (isFirstPersonInput) {
             rt.playerYaw = rt.cameraYaw;
           }
@@ -1479,73 +1879,467 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const wantJump = rt.keys.has('Space') || rt.touchMove.jump;
         const aCfg = audioCfgRef.current;
         const jumpSfxOn = aCfg?.enabled !== false && aCfg?.jumpSoundEnabled !== false;
+        const gMag = Math.max(1, Math.abs(phys.gravity));
         if (wantJump) {
           const canFirstJump = rt.coyoteTimer > 0;
           const canDouble = phys.allowDoubleJump && rt.jumpsUsed === 1 && !rt.grounded;
-          if (canFirstJump) {
-            rt.playerVel.y = phys.jumpForce;
+          if (canFirstJump || canDouble) {
+            const targetV = canFirstJump ? phys.jumpForce : phys.jumpForce * 0.92;
+            const thrustDur = 0.075; // Short upward launch impulse burst so forces compute accurately across substeps
+            rt.playerVel.y = Math.max(rt.playerVel.y, targetV * 0.25);
+            rt.jumpThrustTimer = thrustDur;
+            rt.jumpThrustAccel = (targetV * 0.72) / thrustDur + gMag;
             rt.grounded = false;
             rt.coyoteTimer = 0;
-            rt.jumpsUsed = 1;
+            rt.jumpsUsed = canFirstJump ? 1 : 2;
             rt.keys.delete('Space');
             rt.touchMove.jump = false;
-            if (jumpSfxOn) soundEngine.playJump(false, aCfg?.customJumpAudioId);
-          } else if (canDouble) {
-            rt.playerVel.y = phys.jumpForce * 0.92;
-            rt.jumpsUsed = 2;
-            rt.keys.delete('Space');
-            rt.touchMove.jump = false;
-            if (jumpSfxOn) soundEngine.playJump(true, aCfg?.customJumpAudioId);
+            if (jumpSfxOn) soundEngine.playJump(!canFirstJump, aCfg?.customJumpAudioId);
           }
         }
 
         const prevVy = rt.playerVel.y;
         const wasGrounded = rt.grounded;
-        rt.playerVel.y += phys.gravity * dt;
-
         const scale = camCfg?.avatarScale ?? 1;
-        const halfR = 0.52 * scale;
-        const playerH = 2.6 * scale;
-        const nextPos = _vec3.copy(rt.playerPos);
-        nextPos.x += rt.playerVel.x * dt;
-        nextPos.z += rt.playerVel.z * dt;
-        nextPos.y += rt.playerVel.y * dt;
+        const halfR = 0.47 * scale;
+        const headHalfW = 0.27 * scale;
+        const headHalfD = 0.27 * scale;
+        const playerH = 2.50 * scale;
+        const stepUpHeight = 0.62 * scale;
+
+        const PLAYER_MASS = 2.0;
+        const driveForceMag = isSprinting ? 62 : 46;
+
+        // Compute substeps to guarantee continuous anti-tunneling collision (<= 6.5cm displacement per substep)
+        let maxSimSpeed = Math.max(
+          Math.abs(rt.playerVel.x),
+          Math.abs(rt.playerVel.z),
+          Math.abs(rt.playerVel.y),
+          rt.jumpThrustTimer > 0 ? phys.jumpForce : 0
+        );
+        for (const dyn of rt.dynamicBodies.values()) {
+          const ds = Math.max(Math.abs(dyn.vel.x), Math.abs(dyn.vel.y), Math.abs(dyn.vel.z));
+          if (ds > maxSimSpeed) maxSimSpeed = ds;
+        }
+        const maxStepDist = Math.max(0.035, 0.065 * scale);
+        const subSteps = Math.max(1, Math.min(10, Math.ceil((maxSimSpeed * dt) / maxStepDist)));
+        const subDt = dt / subSteps;
 
         let isGrounded = false;
         let groundObj: SceneObject | null = null;
         let shadowGroundY = -999;
 
-        for (const obj of list) {
-          if (!obj.visible || obj.negate || obj.type === 'light' || rt.collectedIds.has(obj.id)) continue;
+        const _pushBody = new THREE.Vector3();
+        const _dynPush = new THREE.Vector3();
+        const ceilRectLocal: ReadonlyArray<[number, number]> = [
+          [0, 0],
+          [headHalfW, headHalfD],
+          [-headHalfW, headHalfD],
+          [headHalfW, -headHalfD],
+          [-headHalfW, -headHalfD],
+          [headHalfW, 0],
+          [-headHalfW, 0],
+          [0, headHalfD],
+          [0, -headHalfD],
+        ];
 
-          const hx = obj.type === 'prop_tree' ? obj.scale[0] * 0.7 : obj.scale[0] * 0.5;
-          const hz = obj.type === 'prop_tree' ? obj.scale[2] * 0.7 : obj.scale[2] * 0.5;
-          const minY = obj.type === 'prop_tree' || obj.type === 'spawn' ? obj.position[1] : obj.position[1] - obj.scale[1] * 0.5;
-          const maxY =
-            obj.type === 'prop_tree'
-              ? obj.position[1] + obj.scale[1] * 5.2
-              : obj.type === 'spawn'
-              ? obj.position[1] + obj.scale[1] * 0.85
-              : obj.position[1] + obj.scale[1] * 0.5;
+        for (let stepIdx = 0; stepIdx < subSteps; stepIdx++) {
+          // A) Step dynamic (unanchored & unlocked) rigid bodies and sync their colliders/meshes
+          for (const dyn of rt.dynamicBodies.values()) {
+            if (rt.collectedIds.has(dyn.id)) continue;
+            const dynCol = colliderById.get(dyn.id);
+            const dynGrp = objectMap.get(dyn.id);
+            if (!dynCol || !dynGrp) continue;
 
-          const minX = obj.position[0] - hx;
-          const maxX = obj.position[0] + hx;
-          const minZ = obj.position[2] - hz;
-          const maxZ = obj.position[2] + hz;
+            const oldDynX = dyn.pos.x;
+            const oldDynZ = dyn.pos.z;
+            dyn.vel.y += phys.gravity * subDt;
+            dyn.pos.x += dyn.vel.x * subDt;
+            dyn.pos.z += dyn.vel.z * subDt;
+            dyn.pos.y += dyn.vel.y * subDt;
 
-          const overlapXZ =
-            nextPos.x + halfR > minX &&
-            nextPos.x - halfR < maxX &&
-            nextPos.z + halfR > minZ &&
-            nextPos.z - halfR < maxZ;
+            if (dyn.pos.y < phys.respawnY - 25) {
+              dyn.vel.set(0, 0, 0);
+              continue;
+            }
 
-          if (overlapXZ && maxY <= nextPos.y + 0.3 && maxY > shadowGroundY) {
-            shadowGroundY = maxY;
+            syncDynamicColliderTransform(dynCol, dyn.pos);
+
+            // Resolve horizontal collisions for moving dynamic bodies against fixed & other bodies
+            const dynHorizSpeed = Math.hypot(dyn.vel.x, dyn.vel.z);
+            if (dynHorizSpeed > 1e-4) {
+              for (const otherCol of cachedColliders) {
+                const otherObj = otherCol.obj;
+                if (
+                  !otherObj.collidable ||
+                  otherObj.id === dyn.id ||
+                  rt.collectedIds.has(otherObj.id) ||
+                  otherObj.type === 'trigger' ||
+                  otherObj.type === 'collectible'
+                ) {
+                  continue;
+                }
+                if (resolveDynamicBodyHorizontalVsCollider(dyn.pos, dynCol, dyn.halfExtents, otherCol, _dynPush)) {
+                  const pLen = Math.hypot(_dynPush.x, _dynPush.z);
+                  if (pLen > 1e-5) {
+                    const outX = _dynPush.x / pLen;
+                    const outZ = _dynPush.z / pLen;
+                    const inX = -outX;
+                    const inZ = -outZ;
+                    const otherFixed = otherObj.anchored || otherObj.locked;
+                    const otherDyn = !otherFixed ? rt.dynamicBodies.get(otherObj.id) : undefined;
+                    const vIn = Math.max(0, dyn.vel.x * inX + dyn.vel.z * inZ);
+                    const dynMass = Math.max(0.1, dynCol.obj.mass ?? 1);
+                    const impactF = dynMass * vIn * 4.5;
+
+                    if (!otherFixed && otherDyn) {
+                      const otherMass = Math.max(0.1, otherObj.mass ?? 1);
+                      const reqOtherF = otherMass * gMag * Math.max(0.05, otherObj.friction ?? 0.5);
+                      if (impactF >= reqOtherF) {
+                        const share = THREE.MathUtils.clamp(dynMass / (dynMass + otherMass), 0.12, 0.55);
+                        otherDyn.pos.x += inX * pLen * share;
+                        otherDyn.pos.z += inZ * pLen * share;
+                        dyn.pos.x -= _dynPush.x * share;
+                        dyn.pos.z -= _dynPush.z * share;
+                        const netF = impactF - reqOtherF * 0.72;
+                        otherDyn.vel.x += inX * (netF / otherMass) * subDt;
+                        otherDyn.vel.z += inZ * (netF / otherMass) * subDt;
+                        syncDynamicColliderTransform(otherCol, otherDyn.pos, objectMap.get(otherObj.id));
+                      }
+                    }
+
+                    // Cancel inward normal velocity into fixed or heavy body
+                    const vDotIn = dyn.vel.x * inX + dyn.vel.z * inZ;
+                    if (vDotIn > 0) {
+                      const damp = otherFixed ? 1.0 : 0.75;
+                      dyn.vel.x -= vDotIn * damp * inX;
+                      dyn.vel.z -= vDotIn * damp * inZ;
+                    }
+                    syncDynamicColliderTransform(dynCol, dyn.pos);
+                  }
+                }
+              }
+            }
+
+            // Downward support raycast for dynamic object (ignoring itself)
+            if (solidRaycastTargets.length > 0 && (!dyn.grounded || dyn.vel.y <= 0 || dynHorizSpeed > 1e-3)) {
+              const rayStart = dyn.pos.y + Math.max(0.25, dyn.halfExtents.y * 0.5);
+              _vec3b.set(dyn.pos.x, rayStart, dyn.pos.z);
+              physicsRaycaster.set(_vec3b, downDir);
+              physicsRaycaster.near = 0.01;
+              physicsRaycaster.far = 120;
+              const hits = physicsRaycaster.intersectObjects(solidRaycastTargets, true);
+              let bestDynGroundY = -999;
+              for (let i = 0; i < hits.length; i++) {
+                const h = hits[i];
+                const o = resolveHitObject(h, dyn.id);
+                if (!o) continue;
+                if (h.point.y <= rayStart + 0.02) {
+                  bestDynGroundY = h.point.y;
+                }
+                break;
+              }
+              if (bestDynGroundY > -900 && dyn.vel.y <= 0 && dyn.pos.y - dyn.bottomOffset <= bestDynGroundY + 0.04) {
+                dyn.pos.y = bestDynGroundY + dyn.bottomOffset;
+                dyn.vel.y = 0;
+                dyn.grounded = true;
+              } else {
+                dyn.grounded = false;
+              }
+            }
+
+            if (dyn.grounded && (Math.abs(dyn.vel.x) > 0 || Math.abs(dyn.vel.z) > 0)) {
+              const fricDamp = Math.max(2, (dynCol.obj.friction ?? 0.5) * 20);
+              dyn.vel.x = THREE.MathUtils.damp(dyn.vel.x, 0, fricDamp, subDt);
+              dyn.vel.z = THREE.MathUtils.damp(dyn.vel.z, 0, fricDamp, subDt);
+              if (Math.hypot(dyn.vel.x, dyn.vel.z) < 0.05) {
+                dyn.vel.x = 0;
+                dyn.vel.z = 0;
+              }
+            }
+
+            syncDynamicColliderTransform(dynCol, dyn.pos, dynGrp);
+
+            // Carry player smoothly if standing on top of this dynamic object
+            if (rt.grounded && rt.groundObject?.id === dyn.id) {
+              rt.playerPos.x += dyn.pos.x - oldDynX;
+              rt.playerPos.z += dyn.pos.z - oldDynZ;
+            }
           }
 
-          const overlapY = nextPos.y + playerH > minY && nextPos.y < maxY;
+          // B) Apply short jump launch thrust + gravity for this substep
+          if (rt.jumpThrustTimer > 0) {
+            const activeSlice = Math.min(subDt, rt.jumpThrustTimer);
+            rt.playerVel.y += rt.jumpThrustAccel * activeSlice;
+            rt.jumpThrustTimer = Math.max(0, rt.jumpThrustTimer - subDt);
+          }
+          rt.playerVel.y += phys.gravity * subDt;
 
-          if (overlapXZ && overlapY) {
+          const prevFeet = rt.playerPos.y;
+          const nextPos = _vec3.copy(rt.playerPos);
+          nextPos.x += rt.playerVel.x * subDt;
+          nextPos.z += rt.playerVel.z * subDt;
+          nextPos.y += rt.playerVel.y * subDt;
+
+          // C) Upward 9-ray rectangular head hitbox ceiling check FIRST (stops jump thrust cleanly on contact)
+          let hitCeilingThisSubstep = false;
+          const headCosYaw = Math.cos(rt.playerYaw);
+          const headSinYaw = Math.sin(rt.playerYaw);
+          if (rt.playerVel.y > 0 && solidRaycastTargets.length > 0) {
+            const headOriginY = rt.playerPos.y + playerH * 0.48;
+            const headTopY = nextPos.y + playerH;
+            const headReach = Math.max(0.2, headTopY - headOriginY + 0.08);
+            let minCeilY = Infinity;
+            let minCeilObj: SceneObject | null = null;
+            for (let ci = 0; ci < ceilRectLocal.length; ci++) {
+              const [lx, lz] = ceilRectLocal[ci];
+              const ox = lx * headCosYaw + lz * headSinYaw;
+              const oz = -lx * headSinYaw + lz * headCosYaw;
+              _vec3b.set(nextPos.x + ox, headOriginY, nextPos.z + oz);
+              physicsRaycaster.set(_vec3b, upDir);
+              physicsRaycaster.near = 0.01;
+              physicsRaycaster.far = headReach;
+              const upHits = physicsRaycaster.intersectObjects(solidRaycastTargets, true);
+              for (let i = 0; i < upHits.length; i++) {
+                const h = upHits[i];
+                const o = resolveHitObject(h);
+                if (!o) continue;
+                if (h.point.y < minCeilY) {
+                  minCeilY = h.point.y;
+                  minCeilObj = o;
+                }
+                break;
+              }
+            }
+            if (minCeilY <= headTopY + 0.01 && minCeilY > headOriginY) {
+              hitCeilingThisSubstep = true;
+              // Optional upward impulse transfer to unanchored & unlocked ceiling objects if player force exceeds weight
+              if (minCeilObj && !minCeilObj.anchored && !minCeilObj.locked) {
+                const ceilDyn = rt.dynamicBodies.get(minCeilObj.id);
+                const ceilCol = colliderById.get(minCeilObj.id);
+                if (ceilDyn && ceilCol) {
+                  const ceilMass = Math.max(0.1, minCeilObj.mass ?? 1);
+                  const upForce =
+                    PLAYER_MASS * Math.max(0, rt.playerVel.y) * 5.0 +
+                    (rt.jumpThrustTimer > 0 ? rt.jumpThrustAccel * PLAYER_MASS * 0.45 : 0);
+                  const weightForce = ceilMass * gMag;
+                  if (upForce >= weightForce) {
+                    const liftVy = Math.min(4.5, ((upForce - weightForce) / ceilMass) * subDt * 6);
+                    ceilDyn.vel.y = Math.max(ceilDyn.vel.y, liftVy);
+                    ceilDyn.grounded = false;
+                  }
+                }
+              }
+              rt.jumpThrustTimer = 0;
+              rt.jumpThrustAccel = 0;
+              nextPos.y = Math.max(rt.playerPos.y, Math.min(nextPos.y, minCeilY - playerH - 0.02));
+              nextPos.x = rt.playerPos.x;
+              nextPos.z = rt.playerPos.z;
+              rt.playerVel.set(0, 0, 0);
+            }
+          }
+
+          // D) Horizontal 2-pass collision: split per-part hitboxes (Head, Torso, Left/Right Arm, Left/Right Leg) + force/mass push
+          const allowStepUp = rt.grounded && rt.playerVel.y <= 0.1 && rt.jumpThrustTimer <= 0;
+          let hadHorizPush = false;
+
+          for (let pass = 0; pass < 2; pass++) {
+            for (const col of cachedColliders) {
+              const obj = col.obj;
+              if (!obj.collidable || rt.collectedIds.has(obj.id)) continue;
+              if (obj.type === 'trigger' || obj.type === 'collectible') continue;
+
+              const pushed = resolveAvatarPartsHorizontalVsCollider(
+                nextPos,
+                scale,
+                stepUpHeight,
+                rt.playerYaw,
+                col,
+                allowStepUp,
+                !hitCeilingThisSubstep,
+                _pushBody
+              );
+              if (!pushed) continue;
+
+              const pushX = _pushBody.x;
+              const pushZ = _pushBody.z;
+              const pushLen = Math.hypot(pushX, pushZ);
+              if (pushLen <= 1e-5) continue;
+              hadHorizPush = true;
+
+              const outX = pushX / pushLen;
+              const outZ = pushZ / pushLen;
+              const inX = -outX;
+              const inZ = -outZ;
+
+              const isLockedOrAnchored = obj.anchored || obj.locked;
+              const dyn = !isLockedOrAnchored ? rt.dynamicBodies.get(obj.id) : undefined;
+
+              if (isLockedOrAnchored || !dyn) {
+                // Anchored / locked object: transmitted force is ALWAYS 0; object stays fixed and blocks player solidly
+                const vIn = rt.playerVel.x * inX + rt.playerVel.z * inZ;
+                if (vIn > 0) {
+                  rt.playerVel.x -= vIn * inX;
+                  rt.playerVel.z -= vIn * inZ;
+                }
+              } else {
+                // Unanchored & unlocked object: compare player push force vs static friction threshold (mass * g * mu)
+                const driveDot = mag > 0.01 ? Math.max(0, desiredWorldX * inX + desiredWorldZ * inZ) : 0;
+                const driveForce = driveDot * driveForceMag;
+                const vIn = Math.max(0, rt.playerVel.x * inX + rt.playerVel.z * inZ);
+                const impactForce = PLAYER_MASS * vIn * 4.5;
+                const totalPushForce = driveForce + impactForce;
+
+                const objMass = Math.max(0.1, obj.mass ?? 1);
+                const objFriction = Math.max(0.05, obj.friction ?? 0.5);
+                const requiredForce = objMass * gMag * objFriction;
+
+                if (totalPushForce < requiredForce) {
+                  // Insufficient force to overcome static friction -> transmitted force = 0, object does not budge, player cannot pass through
+                  if (vIn > 0) {
+                    rt.playerVel.x -= vIn * inX;
+                    rt.playerVel.z -= vIn * inZ;
+                  }
+                } else {
+                  // Sufficient force -> impart acceleration proportional to net force / mass & share separation safely
+                  const netForce = totalPushForce - requiredForce * 0.72;
+                  const objAccel = netForce / objMass;
+                  dyn.vel.x += inX * objAccel * subDt;
+                  dyn.vel.z += inZ * objAccel * subDt;
+                  const maxPushSpeed = Math.max(1.2, targetSpeed * (PLAYER_MASS / (PLAYER_MASS + objMass * 0.55)));
+                  const currDynSpd = Math.hypot(dyn.vel.x, dyn.vel.z);
+                  if (currDynSpd > maxPushSpeed) {
+                    dyn.vel.x = (dyn.vel.x / currDynSpd) * maxPushSpeed;
+                    dyn.vel.z = (dyn.vel.z / currDynSpd) * maxPushSpeed;
+                  }
+
+                  const objShare = THREE.MathUtils.clamp(PLAYER_MASS / (PLAYER_MASS + objMass), 0.12, 0.55);
+                  const shiftX = inX * pushLen * objShare;
+                  const shiftZ = inZ * pushLen * objShare;
+                  dyn.pos.x += shiftX;
+                  dyn.pos.z += shiftZ;
+                  syncDynamicColliderTransform(col, dyn.pos);
+
+                  // Prevent pushed dynamic body from overlapping fixed walls (so player never tunnels through a pinned box)
+                  let blockedByWall = false;
+                  for (const wallCol of cachedColliders) {
+                    const wallObj = wallCol.obj;
+                    if (
+                      !wallObj.collidable ||
+                      wallObj.id === dyn.id ||
+                      rt.collectedIds.has(wallObj.id) ||
+                      wallObj.type === 'trigger' ||
+                      wallObj.type === 'collectible'
+                    ) {
+                      continue;
+                    }
+                    if (!wallObj.anchored && !wallObj.locked) continue;
+                    if (resolveDynamicBodyHorizontalVsCollider(dyn.pos, col, dyn.halfExtents, wallCol, _dynPush)) {
+                      blockedByWall = true;
+                      syncDynamicColliderTransform(col, dyn.pos);
+                    }
+                  }
+
+                  syncDynamicColliderTransform(col, dyn.pos, objectMap.get(obj.id));
+
+                  if (!blockedByWall) {
+                    nextPos.x += shiftX * 0.85;
+                    nextPos.z += shiftZ * 0.85;
+                  }
+
+                  // Resist player inward momentum proportionally to object mass
+                  if (vIn > 0) {
+                    const resist = blockedByWall
+                      ? 1.0
+                      : THREE.MathUtils.clamp(objMass / (PLAYER_MASS + objMass), 0.2, 0.85);
+                    rt.playerVel.x -= vIn * resist * inX;
+                    rt.playerVel.z -= vIn * resist * inZ;
+                  }
+                }
+              }
+            }
+          }
+
+          if (mag <= 0.01 && hadHorizPush) {
+            rt.playerVel.x = 0;
+            rt.playerVel.z = 0;
+          }
+
+          // E) Exact vertical downward Raycast against rendered solid CSG meshes
+          let stepGrounded = false;
+          let stepGroundObj: SceneObject | null = null;
+          if (
+            solidRaycastTargets.length > 0 &&
+            (rt.playerVel.y <= 0 || rt.grounded || stepIdx === subSteps - 1)
+          ) {
+            const rayStartY = Math.max(prevFeet, nextPos.y) + stepUpHeight + 0.2;
+            let bestGroundY = -999;
+            let bestGroundObj: SceneObject | null = null;
+
+            const castGroundAt = (ox: number, oz: number) => {
+              _vec3b.set(nextPos.x + ox, rayStartY, nextPos.z + oz);
+              physicsRaycaster.set(_vec3b, downDir);
+              physicsRaycaster.near = 0.01;
+              physicsRaycaster.far = 160;
+              const hits = physicsRaycaster.intersectObjects(solidRaycastTargets, true);
+              for (let i = 0; i < hits.length; i++) {
+                const h = hits[i];
+                const o = resolveHitObject(h);
+                if (!o) continue;
+                if (h.point.y <= rayStartY + 0.02 && h.point.y > bestGroundY) {
+                  bestGroundY = h.point.y;
+                  bestGroundObj = o;
+                }
+                break;
+              }
+            };
+
+            castGroundAt(0, 0);
+            if (bestGroundY < -900) {
+              const footCos = Math.cos(rt.playerYaw);
+              const footSin = Math.sin(rt.playerYaw);
+              const footOffX = 0.22 * scale;
+              const footOffZ = 0.12 * scale;
+              castGroundAt(footOffX * footCos, -footOffX * footSin);
+              castGroundAt(-footOffX * footCos, footOffX * footSin);
+              castGroundAt(footOffZ * footSin, footOffZ * footCos);
+              castGroundAt(-footOffZ * footSin, -footOffZ * footCos);
+            }
+
+            if (bestGroundY > -900) {
+              shadowGroundY = bestGroundY;
+              const landingTolerance = rt.grounded ? stepUpHeight + 0.14 : 0.18;
+              if (
+                rt.playerVel.y <= 0 &&
+                nextPos.y <= bestGroundY + 0.05 &&
+                prevFeet >= bestGroundY - landingTolerance
+              ) {
+                if (!rt.grounded && !wasGrounded && prevVy < -20 && onFallDamageRef.current) {
+                  onFallDamageRef.current(Math.round((Math.abs(prevVy) - 18) * 3));
+                }
+                nextPos.y = bestGroundY;
+                rt.playerVel.y = 0;
+                stepGrounded = true;
+                stepGroundObj = bestGroundObj;
+              }
+            }
+          }
+
+          rt.playerPos.copy(nextPos);
+          rt.grounded = stepGrounded;
+          if (stepGroundObj) {
+            rt.groundObject = stepGroundObj;
+            groundObj = stepGroundObj;
+          }
+          if (stepGrounded) isGrounded = true;
+        }
+
+        // Collectibles & Triggers using exact rotated shape + rectangular head box + CSG subtraction
+        for (const col of cachedColliders) {
+          const obj = col.obj;
+          if (rt.collectedIds.has(obj.id)) continue;
+          if (obj.type !== 'collectible' && obj.type !== 'trigger') continue;
+          if (doesCapsuleOverlapCollider(rt.playerPos, halfR, playerH, col, rt.playerYaw)) {
             if (obj.type === 'collectible') {
               rt.collectedIds.add(obj.id);
               const meshGrp = objectMap.get(obj.id);
@@ -1554,9 +2348,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
               if (obj.triggerTag) {
                 onTriggerRef.current(obj.triggerTag, obj.id);
               }
-              continue;
-            }
-            if (obj.type === 'trigger' && obj.triggerTag) {
+            } else if (obj.type === 'trigger' && obj.triggerTag) {
               const lastHit = rt.triggerCooldown.get(obj.id) ?? 0;
               if (elapsedSec - lastHit > 0.65) {
                 rt.triggerCooldown.set(obj.id, elapsedSec);
@@ -1564,48 +2356,18 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
               }
             }
           }
-
-          if (!obj.collidable) continue;
-
-          if (overlapXZ && overlapY) {
-            const prevFeet = rt.playerPos.y;
-            if (rt.playerVel.y <= 0 && prevFeet >= maxY - 0.55) {
-              if (!rt.grounded && prevVy < -20 && onFallDamageRef.current) {
-                onFallDamageRef.current(Math.round((Math.abs(prevVy) - 18) * 3));
-              }
-              nextPos.y = maxY;
-              rt.playerVel.y = 0;
-              isGrounded = true;
-              groundObj = obj;
-            } else if (rt.playerVel.y > 0 && rt.playerPos.y + playerH <= minY + 0.45) {
-              nextPos.y = minY - playerH;
-              rt.playerVel.y = 0;
-            } else {
-              const pushLeft = nextPos.x + halfR - minX;
-              const pushRight = maxX - (nextPos.x - halfR);
-              const pushFront = nextPos.z + halfR - minZ;
-              const pushBack = maxZ - (nextPos.z - halfR);
-              const minPush = Math.min(pushLeft, pushRight, pushFront, pushBack);
-              if (minPush === pushLeft) nextPos.x = minX - halfR;
-              else if (minPush === pushRight) nextPos.x = maxX + halfR;
-              else if (minPush === pushFront) nextPos.z = minZ - halfR;
-              else nextPos.z = maxZ + halfR;
-            }
-          }
         }
 
-        if (nextPos.y < phys.respawnY) {
+        if (rt.playerPos.y < phys.respawnY) {
           const sp = getSpawnPoint(list);
-          nextPos.copy(sp);
+          rt.playerPos.copy(sp);
+          rt.camLookPos.copy(sp);
           rt.playerVel.set(0, 0, 0);
+          rt.jumpThrustTimer = 0;
+          rt.jumpThrustAccel = 0;
           isGrounded = false;
           groundObj = null;
-        }
-
-        rt.playerPos.copy(nextPos);
-        rt.grounded = isGrounded;
-        if (groundObj) {
-          rt.groundObject = groundObj;
+          rt.grounded = false;
         }
 
         // Surface-aware landing thud & stride-synced footsteps
@@ -1647,10 +2409,18 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       avatar.leftArm.rotation.x = -swing * 0.85;
       avatar.rightArm.rotation.x = swing * 0.85;
 
-      // Roblox-style zoom (wheel / I & O keys / pinch / +/-) + dynamic First-Person + zero-delay follow
+      // Roblox-style zoom (wheel / I & O keys / pinch / +/-) + dynamic First-Person + damped camera anchor (anti-jitter)
       if (rt.keys.has('KeyI')) adjustTargetZoom(-14 * dt);
       if (rt.keys.has('KeyO')) adjustTargetZoom(14 * dt);
       rt.cameraDist = THREE.MathUtils.damp(rt.cameraDist, rt.targetCameraDist, 28, dt);
+
+      if (rt.camLookPos.distanceToSquared(rt.playerPos) > 6.25) {
+        rt.camLookPos.copy(rt.playerPos);
+      } else {
+        rt.camLookPos.x = THREE.MathUtils.damp(rt.camLookPos.x, rt.playerPos.x, 40, dt);
+        rt.camLookPos.y = THREE.MathUtils.damp(rt.camLookPos.y, rt.playerPos.y, 42, dt);
+        rt.camLookPos.z = THREE.MathUtils.damp(rt.camLookPos.z, rt.playerPos.z, 40, dt);
+      }
 
       const isFirstPerson =
         Boolean(camCfg?.firstPersonOnly) ||
@@ -1662,7 +2432,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         avatar.root.rotation.y = rt.playerYaw;
         avatar.root.visible = false;
         avatarShadow.visible = false;
-        camera.position.set(rt.playerPos.x, rt.playerPos.y + 2.35 * avatarScale, rt.playerPos.z);
+        camera.position.set(rt.camLookPos.x, rt.camLookPos.y + 2.35 * avatarScale, rt.camLookPos.z);
         const cosPitch = Math.cos(rt.cameraPitch);
         _vec3b.set(
           camera.position.x - Math.sin(rt.cameraYaw) * cosPitch * 8,
@@ -1673,38 +2443,38 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       } else {
         avatar.root.visible = true;
         avatar.headGroup.visible = true;
-        const headX = rt.playerPos.x;
-        const headY = rt.playerPos.y + 2.15 * avatarScale;
-        const headZ = rt.playerPos.z;
-        const offsetX = Math.sin(rt.cameraYaw) * Math.cos(rt.cameraPitch) * rt.cameraDist;
-        const offsetY = Math.sin(rt.cameraPitch) * rt.cameraDist;
-        const offsetZ = Math.cos(rt.cameraYaw) * Math.cos(rt.cameraPitch) * rt.cameraDist;
+        const headX = rt.camLookPos.x;
+        const headY = rt.camLookPos.y + 2.15 * avatarScale;
+        const headZ = rt.camLookPos.z;
+        const dirX = Math.sin(rt.cameraYaw) * Math.cos(rt.cameraPitch);
+        const dirY = Math.sin(rt.cameraPitch);
+        const dirZ = Math.cos(rt.cameraYaw) * Math.cos(rt.cameraPitch);
 
-        let effectiveCamX = headX + offsetX;
-        let effectiveCamY = headY + offsetY;
-        let effectiveCamZ = headZ + offsetZ;
-
-        if (camCfg?.cameraCollision !== false) {
+        let targetCamDist = rt.cameraDist;
+        if (camCfg?.cameraCollision !== false && solidRaycastTargets.length > 0 && rt.cameraDist > 0.5) {
           _vec3.set(headX, headY, headZ);
-          _vec3b.set(offsetX, offsetY, offsetZ);
-          const desiredDist = _vec3b.length();
-          if (desiredDist > 0.5) {
-            _vec3b.normalize();
-            camCollisionRaycaster.set(_vec3, _vec3b);
-            camCollisionRaycaster.near = 0.25;
-            camCollisionRaycaster.far = desiredDist;
-            const hits = camCollisionRaycaster.intersectObjects(
-              [...worldGroup.children, ...instancedGroup.children],
-              true
-            );
-            if (hits.length > 0 && hits[0].distance < desiredDist) {
-              const clampedDist = Math.max(0.45, hits[0].distance - 0.35);
-              effectiveCamX = headX + _vec3b.x * clampedDist;
-              effectiveCamY = headY + _vec3b.y * clampedDist;
-              effectiveCamZ = headZ + _vec3b.z * clampedDist;
+          _vec3b.set(dirX, dirY, dirZ).normalize();
+          camCollisionRaycaster.set(_vec3, _vec3b);
+          camCollisionRaycaster.near = 0.25;
+          camCollisionRaycaster.far = rt.cameraDist;
+          const hits = camCollisionRaycaster.intersectObjects(solidRaycastTargets, true);
+          for (let i = 0; i < hits.length; i++) {
+            const h = hits[i];
+            if (!resolveHitObject(h)) continue;
+            if (h.distance < rt.cameraDist) {
+              targetCamDist = Math.max(0.55, h.distance - 0.35);
             }
+            break;
           }
         }
+
+        const camDistSpeed = targetCamDist < rt.camCollisionDist ? 30 : 14;
+        rt.camCollisionDist = THREE.MathUtils.damp(rt.camCollisionDist, targetCamDist, camDistSpeed, dt);
+        const effectiveDist = Math.min(rt.cameraDist, rt.camCollisionDist);
+
+        const effectiveCamX = headX + dirX * effectiveDist;
+        const effectiveCamY = headY + dirY * effectiveDist;
+        const effectiveCamZ = headZ + dirZ * effectiveDist;
 
         camera.position.set(effectiveCamX, Math.max(0.35, effectiveCamY), effectiveCamZ);
         _vec3b.set(headX, headY - 0.15 * avatarScale, headZ);
@@ -1814,10 +2584,14 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const rt = runtimeStateRef.current;
         rt.collectedIds.clear();
         rt.triggerCooldown.clear();
+        rt.dynamicBodies.clear();
         rt.keys.clear();
         const sp = getSpawnPoint(objectsRef.current);
         rt.playerPos.copy(sp);
+        rt.camLookPos.copy(sp);
         rt.playerVel.set(0, 0, 0);
+        rt.jumpThrustTimer = 0;
+        rt.jumpThrustAccel = 0;
         rt.playerYaw = 0;
         rt.grounded = false;
         rt.jumpsUsed = 0;
@@ -1827,6 +2601,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const initScale = cameraCfgRef.current?.avatarScale ?? 1;
         rt.cameraDist = initDist;
         rt.targetCameraDist = initDist;
+        rt.camCollisionDist = initDist;
         avatar.root.visible = !cameraCfgRef.current?.firstPersonOnly;
         camera.position.set(
           sp.x + Math.sin(rt.cameraYaw) * Math.cos(rt.cameraPitch) * initDist,
@@ -1857,6 +2632,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         tcHelper.visible = true;
         gridHelper.visible = true;
         runtimeStateRef.current.collectedIds.clear();
+        runtimeStateRef.current.dynamicBodies.clear();
+        runtimeStateRef.current.jumpThrustTimer = 0;
+        runtimeStateRef.current.jumpThrustAccel = 0;
         rebuildScene();
         requestRender();
       }
@@ -1919,6 +2697,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         disposeBubbleBillboard(localBubble);
         localBubble = null;
       }
+      clearMultiSelectionHelpers();
       clearAllRemotes();
       clearWorld();
       skyDome.dispose();
@@ -1940,7 +2719,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
   useEffect(() => {
     syncSelectionRef.current();
-  }, [selectedId, isPlaying]);
+  }, [selectedId, selectedIds, isPlaying]);
 
   useEffect(() => {
     syncEnvironmentRef.current();
@@ -1966,13 +2745,13 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     }
   }, [audioConfig, isPlaying]);
 
-  // Apply gizmo mode & fine snap
+  // Apply gizmo mode, space & fine snap
   useEffect(() => {
     const evt = new CustomEvent('korabox:gizmo', {
-      detail: { mode: gizmoMode, snap: snapEnabled, snapStep, rotateSnapDeg },
+      detail: { mode: gizmoMode, space: transformSpace, snap: snapEnabled, snapStep, rotateSnapDeg },
     });
     window.dispatchEvent(evt);
-  }, [gizmoMode, snapEnabled, snapStep, rotateSnapDeg]);
+  }, [gizmoMode, transformSpace, snapEnabled, snapStep, rotateSnapDeg]);
 
   useEffect(() => {
     const updateTouch = () => {
@@ -2035,6 +2814,21 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       {/* Isolated WebGL canvas mount container */}
       <div ref={mountRef} className="w-full h-full" />
 
+      {!isPlaying && multiSelectMode && (
+        <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-full bg-[#0284c7] border border-sky-300/60 text-[11px] font-semibold text-white shadow-lg flex items-center gap-1.5 whitespace-nowrap">
+          <span>{t('studio.multiPick')}</span>
+          {(selectedIds?.length ?? 0) > 0 && (
+            <span className="font-mono-num bg-white/20 px-1.5 rounded-full">{selectedIds?.length}</span>
+          )}
+        </div>
+      )}
+
+      {!isPlaying && dragHud && (
+        <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-md bg-[#0f131b]/95 border border-[#00a2ff]/60 text-[11px] font-mono-num font-semibold text-sky-200 shadow-lg whitespace-nowrap">
+          {dragHud}
+        </div>
+      )}
+
       {contextLost && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#111317]/95 text-center p-6">
           <div className="max-w-sm space-y-2">
@@ -2046,9 +2840,13 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         </div>
       )}
 
-      {/* Play Mode: Roblox-style quick zoom buttons (works great on both touch & trackpad) */}
+      {/* Play Mode: Roblox-style quick zoom buttons (positioned away from leaderboard/HUD) */}
       {isPlaying && (
-        <div className="absolute right-3 top-14 z-10 flex flex-col gap-1.5">
+        <div
+          className={`absolute right-3 z-20 flex flex-col gap-1.5 mr-[env(safe-area-inset-right,0px)] ${
+            isTouchDevice ? 'bottom-28 pb-[env(safe-area-inset-bottom,0px)]' : 'bottom-4'
+          }`}
+        >
           <button
             type="button"
             onClick={() => {
@@ -2056,8 +2854,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
               const minZ = camCfg?.allowFirstPersonZoom !== false ? Math.min(0.5, camCfg?.minZoom ?? 0.5) : Math.max(1.2, camCfg?.minZoom ?? 2);
               runtimeStateRef.current.targetCameraDist = Math.max(minZ, runtimeStateRef.current.targetCameraDist - 2.4);
             }}
-            className="w-9 h-9 rounded-md bg-[#181b22]/80 hover:bg-[#222733] border border-[#2c3342] text-slate-200 flex items-center justify-center cursor-pointer shadow"
+            className="w-9 h-9 rounded-md bg-[#181b22]/85 hover:bg-[#222733] border border-[#2c3342] text-slate-200 flex items-center justify-center cursor-pointer shadow-lg"
             title="ซูมเข้า (กด I หรือหมุนเมาส์)"
+            aria-label="ซูมเข้า"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
@@ -2067,8 +2866,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
               const maxZ = cameraCfgRef.current?.maxZoom ?? 32;
               runtimeStateRef.current.targetCameraDist = Math.min(maxZ, runtimeStateRef.current.targetCameraDist + 2.4);
             }}
-            className="w-9 h-9 rounded-md bg-[#181b22]/80 hover:bg-[#222733] border border-[#2c3342] text-slate-200 flex items-center justify-center cursor-pointer shadow"
+            className="w-9 h-9 rounded-md bg-[#181b22]/85 hover:bg-[#222733] border border-[#2c3342] text-slate-200 flex items-center justify-center cursor-pointer shadow-lg"
             title="ซูมออก (กด O หรือหมุนเมาส์)"
+            aria-label="ซูมออก"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
@@ -2077,8 +2877,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
       {/* Play Mode: Roblox-style analog drag thumbstick + circular Jump button */}
       {isPlaying && isTouchDevice && (
-        <div className="absolute inset-x-5 bottom-8 z-10 flex items-end justify-between pointer-events-none">
-          <VirtualThumbstick size={116} onChange={setTouchDir} />
+        <div className="absolute inset-x-4 bottom-5 pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] z-20 flex items-end justify-between pointer-events-none">
+          <VirtualThumbstick size={104} onChange={setTouchDir} />
           <button
             type="button"
             onPointerDown={(e) => {
@@ -2092,9 +2892,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
             onPointerCancel={() => {
               runtimeStateRef.current.touchMove.jump = false;
             }}
-            className="pointer-events-auto touch-none select-none w-16 h-16 rounded-full bg-[#181b22]/60 active:bg-blue-600/80 border border-white/35 text-white text-xs font-semibold shadow-lg active:scale-95 transition-transform"
+            className="pointer-events-auto touch-none select-none w-15 h-15 rounded-full bg-[#181b22]/85 active:bg-blue-600 border border-white/35 text-white text-xs font-semibold shadow-lg active:scale-95 transition-transform"
           >
-            กระโดด
+            {t('play.jump')}
           </button>
         </div>
       )}
@@ -2105,7 +2905,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           <button
             type="button"
             onClick={() => setShowStudioJoystick((p) => !p)}
-            className={`absolute top-3 right-3 z-30 flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-lg cursor-pointer ${
+            className={`absolute top-2.5 right-2.5 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold shadow-lg cursor-pointer ${
               showStudioJoystick
                 ? 'bg-blue-600/35 border-blue-400/60 text-blue-100 shadow-blue-500/20'
                 : 'bg-[#181b22]/95 border-[#282e3a] text-slate-300'
@@ -2117,10 +2917,10 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           </button>
 
           {showStudioJoystick && (
-            <div className="absolute inset-x-4 bottom-20 sm:bottom-12 z-30 flex items-end justify-between pointer-events-none pb-[env(safe-area-inset-bottom,20px)]">
-              <div className="flex flex-col items-center gap-1.5 pointer-events-auto">
-                <VirtualThumbstick size={112} label="เดินกล้อง" onChange={setStudioMoveDir} />
-                <span className="text-[10px] font-bold bg-[#14171d]/95 text-sky-200 px-2.5 py-0.5 rounded-full border border-sky-500/50 shadow-xl backdrop-blur-md">
+            <div className="absolute inset-x-3 bottom-3 z-30 flex items-end justify-between pointer-events-none pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)]">
+              <div className="flex flex-col items-center gap-1 pointer-events-auto">
+                <VirtualThumbstick size={96} label="เดินกล้อง" onChange={setStudioMoveDir} />
+                <span className="text-[10px] font-bold bg-[#14171d]/95 text-sky-200 px-2 py-0.5 rounded-full border border-sky-500/50 shadow-xl backdrop-blur-md">
                   จอยเดิน
                 </span>
               </div>

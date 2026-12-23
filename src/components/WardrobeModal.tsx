@@ -705,11 +705,11 @@ export function WardrobeModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4 safe-pt safe-pb"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-6xl max-h-[92vh] md:h-[92vh] md:max-h-[860px] bg-[#14171d] border border-[#2c3342] rounded-xl overflow-y-auto md:overflow-hidden shadow-2xl flex flex-col"
+        className="w-full max-w-6xl max-h-[94dvh] md:h-[92dvh] md:max-h-[860px] bg-[#14171d] border border-[#2c3342] rounded-xl overflow-y-auto md:overflow-hidden shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -737,8 +737,8 @@ export function WardrobeModal({
         {/* Body */}
         <div className="flex-1 min-h-0 flex flex-col md:flex-row">
           {/* Left: 3D Avatar Preview */}
-          <div className="w-full md:w-76 shrink-0 border-b md:border-b-0 md:border-r border-[#282e3a] bg-[#0f141e] flex flex-col">
-            <div ref={mountRef} className="relative h-52 md:flex-1 min-h-[200px]">
+          <div className="w-full md:w-72 shrink-0 border-b md:border-b-0 md:border-r border-[#282e3a] bg-[#0f141e] flex flex-col">
+            <div ref={mountRef} className="relative h-44 sm:h-52 md:flex-1 md:min-h-[200px]">
               <div className="pointer-events-none absolute top-2.5 left-2.5 rounded bg-[#14171d]/85 border border-[#282e3a] px-2 py-0.5 text-[10px] text-slate-300">
                 ลากหมุนดู 360°
               </div>

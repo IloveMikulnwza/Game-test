@@ -398,7 +398,7 @@ export function ChatDrawer({
   }
 
   return (
-    <div className="w-80 max-w-[calc(100vw-2rem)] h-76 flex flex-col bg-[#14171d]/92 border border-[#2c3342] rounded-lg overflow-hidden shadow-xl">
+    <div className="w-[min(19.5rem,calc(100dvw-1.5rem))] h-[min(19rem,calc(100dvh-6.25rem))] flex flex-col bg-[#14171d]/92 border border-[#2c3342] rounded-lg overflow-hidden shadow-xl">
       <div className="flex items-center justify-between px-3 py-2 border-b border-[#282e3a] bg-[#181b22]">
         <div className="flex items-center gap-2 min-w-0">
           <MessageSquare className="w-3.5 h-3.5 text-blue-400 shrink-0" />

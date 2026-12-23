@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
@@ -157,6 +159,8 @@ interface UserOutOfGameSettings {
   showSpeechBubbles: boolean;
   showOtherPlayers: boolean;
   defaultScriptLanguage: 'js' | 'kscript' | 'hybrid';
+  language?: 'th' | 'en' | 'ja' | 'ko' | 'zh' | 'vi' | 'id' | 'es';
+  languageMode?: 'auto' | 'manual';
   equippedOutfit?: ServerOutfitConfig;
 }
 
@@ -216,12 +220,17 @@ const DEFAULT_USER_SETTINGS: UserOutOfGameSettings = {
   defaultScriptLanguage: 'js',
 };
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+// The bundled server runs from dist/, which is served publicly: keep data outside it.
+const APP_ROOT = path.basename(__dirname) === 'dist' ? path.dirname(__dirname) : __dirname;
+// A mounted volume (Railway sets RAILWAY_VOLUME_MOUNT_PATH) keeps accounts across deploys.
+const DATA_DIR = path.resolve(
+  process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(APP_ROOT, 'data')
+);
 const USERS_FILE = path.resolve(DATA_DIR, 'users.json');
 const OUTFITS_FILE = path.resolve(DATA_DIR, 'outfits.json');
 const PUBLISHED_GAMES_FILE = path.resolve(DATA_DIR, 'published-games.json');
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_SECRET = process.env.SESSION_SECRET || loadOrCreateSessionSecret();
+const TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 function assertSafeDataPath(target: string): string {
   const resolved = path.resolve(target);
@@ -229,6 +238,21 @@ function assertSafeDataPath(target: string): string {
     throw new Error('Unsafe storage path');
   }
   return resolved;
+}
+
+// Stored next to the accounts so a restart or update does not sign everyone out.
+function loadOrCreateSessionSecret(): string {
+  const file = assertSafeDataPath(path.join(DATA_DIR, 'session-secret'));
+  try {
+    const saved = fs.readFileSync(file, 'utf8').trim();
+    if (saved) return saved;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  const secret = crypto.randomBytes(32).toString('hex');
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(file, secret, { encoding: 'utf8', mode: 0o600 });
+  return secret;
 }
 
 function loadUsers(): StoredUserRecord[] {
@@ -460,6 +484,8 @@ function saveJsonArray(filePath: string, rows: unknown[]) {
 const outfitsDb: CommunityOutfitRecord[] = loadJsonArray<CommunityOutfitRecord>(OUTFITS_FILE);
 const publishedGamesDb: PublishedGameRecord[] = loadJsonArray<PublishedGameRecord>(PUBLISHED_GAMES_FILE);
 
+const VALID_APP_LANGS = new Set(['th', 'en', 'ja', 'ko', 'zh', 'vi', 'id', 'es']);
+
 function sanitizeUserSettings(raw: unknown, base: UserOutOfGameSettings = DEFAULT_USER_SETTINGS): UserOutOfGameSettings {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const langRaw = obj.defaultScriptLanguage;
@@ -467,6 +493,12 @@ function sanitizeUserSettings(raw: unknown, base: UserOutOfGameSettings = DEFAUL
     langRaw === 'kscript' || langRaw === 'hybrid' || langRaw === 'js'
       ? langRaw
       : base.defaultScriptLanguage;
+  const appLangRaw = typeof obj.language === 'string' ? obj.language.toLowerCase() : '';
+  const language = VALID_APP_LANGS.has(appLangRaw)
+    ? (appLangRaw as UserOutOfGameSettings['language'])
+    : base.language;
+  const languageMode: 'auto' | 'manual' | undefined =
+    obj.languageMode === 'auto' || obj.languageMode === 'manual' ? obj.languageMode : base.languageMode;
   const equippedOutfit =
     obj.equippedOutfit && typeof obj.equippedOutfit === 'object'
       ? sanitizeOutfitServer(obj.equippedOutfit)
@@ -477,6 +509,8 @@ function sanitizeUserSettings(raw: unknown, base: UserOutOfGameSettings = DEFAUL
     showSpeechBubbles: typeof obj.showSpeechBubbles === 'boolean' ? obj.showSpeechBubbles : base.showSpeechBubbles,
     showOtherPlayers: typeof obj.showOtherPlayers === 'boolean' ? obj.showOtherPlayers : base.showOtherPlayers,
     defaultScriptLanguage,
+    ...(language ? { language } : {}),
+    ...(languageMode ? { languageMode } : {}),
     ...(equippedOutfit ? { equippedOutfit } : {}),
   };
 }
@@ -702,6 +736,55 @@ async function startServer() {
     res.json({ ok: true, rooms: rooms.size, users: usersDb.length, aiReady: Boolean(studioAiClient) });
   });
 
+  app.get('/api/locale', (req, res) => {
+    const countryHeader =
+      req.headers['cf-ipcountry'] ||
+      req.headers['x-appengine-country'] ||
+      req.headers['x-vercel-ip-country'] ||
+      req.headers['x-country-code'] ||
+      req.headers['x-geo-country'] ||
+      '';
+    const rawCountry = String(countryHeader).trim().toUpperCase();
+    const countryCode = /^[A-Z]{2}$/.test(rawCountry) && rawCountry !== 'XX' && rawCountry !== 'ZZ' ? rawCountry : null;
+    const countryMap: Record<string, 'th' | 'en' | 'ja' | 'ko' | 'zh' | 'vi' | 'id' | 'es'> = {
+      TH: 'th',
+      JP: 'ja',
+      KR: 'ko',
+      CN: 'zh',
+      TW: 'zh',
+      HK: 'zh',
+      MO: 'zh',
+      VN: 'vi',
+      ID: 'id',
+      ES: 'es',
+      MX: 'es',
+      AR: 'es',
+      CO: 'es',
+      CL: 'es',
+      PE: 'es',
+      US: 'en',
+      GB: 'en',
+      AU: 'en',
+      CA: 'en',
+      NZ: 'en',
+      SG: 'en',
+      MY: 'en',
+      PH: 'en',
+      IN: 'en',
+    };
+    let detectedLanguage: 'th' | 'en' | 'ja' | 'ko' | 'zh' | 'vi' | 'id' | 'es' | null =
+      countryCode ? countryMap[countryCode] || 'en' : null;
+    if (!detectedLanguage) {
+      const acceptLang = String(req.headers['accept-language'] || '').toLowerCase();
+      const firstTag = acceptLang.split(',')[0]?.split(';')[0]?.trim() || '';
+      const baseTag = firstTag.split('-')[0];
+      if (VALID_APP_LANGS.has(baseTag)) {
+        detectedLanguage = baseTag as 'th' | 'en' | 'ja' | 'ko' | 'zh' | 'vi' | 'id' | 'es';
+      }
+    }
+    res.json({ countryCode, detectedLanguage });
+  });
+
   app.get('/api/rooms', (_req, res) => {
     const list: Array<{ id: string; count: number; maxPlayers: number }> = [];
     for (const [id, room] of rooms.entries()) {
@@ -710,6 +793,73 @@ async function startServer() {
       }
     }
     res.json({ rooms: list });
+  });
+
+  // Safe public player directory & live room search for Find Friends (never exposes hashes/secrets)
+  app.get('/api/players/search', (req, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const excludeId = String(req.query.excludeId || '').trim();
+    const results: Array<{
+      userId: string;
+      username: string;
+      score: number;
+      kills: number;
+      deaths: number;
+      level: number;
+      ping: number;
+      status: 'online' | 'offline' | 'ingame';
+      roomId?: string;
+      outfit?: ServerOutfitConfig;
+    }> = [];
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+
+    // 1) Active live players across all rooms
+    for (const [roomId, room] of rooms.entries()) {
+      for (const client of room.clients.values()) {
+        if (!client.id || client.id === excludeId) continue;
+        const nameLower = client.name.toLowerCase();
+        if (q && !nameLower.includes(q) && !client.id.toLowerCase().includes(q)) continue;
+        seenIds.add(client.id);
+        seenNames.add(nameLower);
+        results.push({
+          userId: client.id,
+          username: client.name,
+          score: 100,
+          kills: 0,
+          deaths: 0,
+          level: 1,
+          ping: 24,
+          status: 'ingame',
+          roomId,
+          outfit: client.outfit || DEFAULT_OUTFIT_SERVER,
+        });
+      }
+    }
+
+    // 2) Registered platform accounts
+    for (let i = usersDb.length - 1; i >= 0; i -= 1) {
+      const u = usersDb[i];
+      if (!u.id || u.id === excludeId) continue;
+      if (seenIds.has(u.id) || seenNames.has(u.usernameLower)) continue;
+      if (q && !u.usernameLower.includes(q) && !u.id.toLowerCase().includes(q)) continue;
+      seenIds.add(u.id);
+      seenNames.add(u.usernameLower);
+      results.push({
+        userId: u.id,
+        username: u.username,
+        score: 0,
+        kills: 0,
+        deaths: 0,
+        level: 1,
+        ping: 0,
+        status: 'offline',
+        outfit: u.settings?.equippedOutfit || DEFAULT_OUTFIT_SERVER,
+      });
+      if (results.length >= 36) break;
+    }
+
+    res.json({ players: results.slice(0, 36) });
   });
 
   // Account routes with unique username check, salted scrypt password hashing, and in-memory Bearer token
@@ -799,7 +949,8 @@ async function startServer() {
       res.status(401).json({ error: 'ไม่ได้เข้าสู่ระบบหรือเซสชันหมดอายุ' });
       return;
     }
-    res.json({ user: toPublicUser(record) });
+    // A fresh token on every visit keeps active players signed in.
+    res.json({ token: signAuthToken(record.id), user: toPublicUser(record) });
   });
 
   app.patch('/api/auth/settings', authRateLimiter, (req, res) => {
@@ -1254,8 +1405,8 @@ Always output valid JSON matching the requested schema.`;
 
   function resolveStaticDistDir(): string | null {
     const candidates = [
+      path.resolve(APP_ROOT, 'dist'),
       path.resolve(__dirname, 'dist'),
-      __dirname,
     ];
     for (const dir of candidates) {
       if (fs.existsSync(path.join(dir, 'index.html')) && fs.existsSync(path.join(dir, 'assets'))) {
@@ -1264,6 +1415,243 @@ Always output valid JSON matching the requested schema.`;
     }
     return null;
   }
+
+  // Safe server-side proxy for user-connected external coding agents (no client API keys, strict URL/IP validation)
+  const codeAgentBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  function getAllowedCodeAgentHosts(): string[] {
+    return String(process.env.CUSTOM_CODE_AGENT_ALLOWED_HOSTS || '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
+  }
+
+  function isBlockedIpAddress(rawIp: string): boolean {
+    const ip = rawIp.trim().toLowerCase();
+    if (!ip) return true;
+    // Strip IPv6 brackets or zone id
+    const clean = ip.replace(/^\[|\]$/g, '').split('%')[0];
+    // Handle IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1)
+    if (clean.startsWith('::ffff:')) {
+      return isBlockedIpAddress(clean.slice(7));
+    }
+    const family = net.isIP(clean);
+    if (family === 4) {
+      const parts = clean.split('.').map(Number);
+      if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) return true;
+      const [a, b] = parts;
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true; // Link-local & cloud metadata
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+      if (a >= 224) return true; // Multicast & reserved
+      return false;
+    }
+    if (family === 6) {
+      if (clean === '::' || clean === '::1') return true;
+      if (clean.startsWith('fc') || clean.startsWith('fd')) return true; // ULA
+      if (clean.startsWith('fe8') || clean.startsWith('fe9') || clean.startsWith('fea') || clean.startsWith('feb')) {
+        return true; // Link-local
+      }
+      if (clean.startsWith('ff')) return true; // Multicast
+      return false;
+    }
+    return true;
+  }
+
+  async function validateExternalAgentUrl(rawUrl: string): Promise<{ ok: true; url: URL } | { ok: false; error: string }> {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      return { ok: false, error: 'รูปแบบ URL ของเอเจนท์ไม่ถูกต้อง' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: 'ไม่อนุญาตให้ใส่ชื่อผู้ใช้หรือรหัสผ่านใน URL' };
+    }
+    const host = parsed.hostname.toLowerCase();
+    const allowlist = getAllowedCodeAgentHosts();
+    if (allowlist.length > 0 && !allowlist.includes(host)) {
+      return {
+        ok: false,
+        error: 'โฮสต์นี้ไม่อยู่ในรายการที่อนุญาต (CUSTOM_CODE_AGENT_ALLOWED_HOSTS)',
+      };
+    }
+    const isHttpAllowed = parsed.protocol === 'http:' && allowlist.includes(host);
+    if (parsed.protocol !== 'https:' && !isHttpAllowed) {
+      return { ok: false, error: 'รองรับเฉพาะ URL แบบ https:// เพื่อความปลอดภัยในการเชื่อมต่อ' };
+    }
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+      return { ok: false, error: 'ไม่อนุญาตให้เชื่อมต่อที่อยู่ภายในหรือ localhost ผ่านเซิร์ฟเวอร์' };
+    }
+    if (net.isIP(host) !== 0) {
+      if (isBlockedIpAddress(host)) {
+        return { ok: false, error: 'ไม่อนุญาตให้เชื่อมต่อ IP ภายในหรือ IP ต้องห้าม' };
+      }
+      return { ok: true, url: parsed };
+    }
+    try {
+      const records = await dns.lookup(host, { all: true });
+      if (!records.length || records.some((r) => isBlockedIpAddress(r.address))) {
+        return { ok: false, error: 'โดเมนนี้ชี้ไปยัง IP ภายในหรือไม่อนุญาตให้เชื่อมต่อ' };
+      }
+    } catch {
+      return { ok: false, error: 'ไม่สามารถค้นหาที่อยู่เซิร์ฟเวอร์ของ URL นี้ได้' };
+    }
+    return { ok: true, url: parsed };
+  }
+
+  function extractCodeBlockFromAgentText(rawText: string): { code: string; explanation: string } {
+    const trimmed = rawText.trim();
+    const fence = trimmed.match(/```(?:js|javascript|lua|kscript)?\s*\n([\s\S]*?)```/i);
+    if (fence) {
+      const code = fence[1].trim();
+      const explanation = trimmed.replace(fence[0], '').trim().slice(0, 400);
+      return { code, explanation };
+    }
+    return { code: trimmed, explanation: '' };
+  }
+
+  app.get('/api/code-agent/status', (_req, res) => {
+    const allowlist = getAllowedCodeAgentHosts();
+    res.json({
+      hasServerToken: Boolean(process.env.CUSTOM_CODE_AGENT_TOKEN),
+      allowlistCount: allowlist.length,
+    });
+  });
+
+  app.post('/api/code-agent/proxy', async (req, res) => {
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const bucket = codeAgentBuckets.get(key);
+    if (!bucket || now > bucket.resetAt) {
+      codeAgentBuckets.set(key, { count: 1, resetAt: now + 60_000 });
+    } else {
+      bucket.count += 1;
+      if (bucket.count > 20) {
+        res.status(429).json({ error: 'เรียกเอเจนท์ภายนอกถี่เกินไป กรุณารอสักครู่' });
+        return;
+      }
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const endpointUrl = String(body.endpointUrl || '').trim().slice(0, 300);
+    const protocol = body.protocol === 'openai_compat' ? 'openai_compat' : 'custom_json';
+    const model = String(body.model || '').trim().slice(0, 80);
+    const prompt = String(body.prompt || '').trim().slice(0, 600);
+    const language = body.language === 'kscript' ? 'kscript' : 'js';
+    const contextPrompt = String(body.contextPrompt || '').trim().slice(0, 4000);
+
+    if (!endpointUrl || !prompt) {
+      res.status(400).json({ error: 'กรุณาระบุ URL เอเจนท์และคำสั่งโค้ด' });
+      return;
+    }
+
+    const checkedUrl = await validateExternalAgentUrl(endpointUrl);
+    if (!checkedUrl.ok) {
+      res.status(400).json({ error: checkedUrl.error });
+      return;
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    const serverToken = String(process.env.CUSTOM_CODE_AGENT_TOKEN || '').trim();
+    if (serverToken) {
+      headers.Authorization = `Bearer ${serverToken}`;
+    }
+
+    const payload =
+      protocol === 'openai_compat'
+        ? {
+            model: model || 'default',
+            temperature: 0.2,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'You are a strict coding-only assistant for KoraBox 3D Sandbox. Use ONLY Events, Player, Humanoid, World, Inventory, Chat, Log APIs. Never output window, document, fetch, WebSocket, eval, Function, localStorage, or infinite loops. Return working code.',
+              },
+              { role: 'user', content: contextPrompt || prompt },
+            ],
+          }
+        : {
+            prompt,
+            language,
+            contextPrompt,
+            source: 'korabox-code-editor',
+          };
+
+    try {
+      const upstream = await fetch(checkedUrl.url.toString(), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        redirect: 'error',
+        signal: AbortSignal.timeout(12_000),
+      });
+
+      const rawText = (await upstream.text()).slice(0, 131_072);
+      if (!upstream.ok) {
+        res.status(502).json({
+          error: `เอเจนท์ภายนอกตอบกลับสถานะ ${upstream.status}`,
+        });
+        return;
+      }
+
+      let code = '';
+      let explanation = '';
+      try {
+        const data = JSON.parse(rawText) as Record<string, unknown>;
+        if (protocol === 'openai_compat' && Array.isArray(data.choices) && data.choices[0]) {
+          const first = data.choices[0] as { message?: { content?: unknown }; text?: unknown };
+          const content = String(first.message?.content ?? first.text ?? '');
+          const extracted = extractCodeBlockFromAgentText(content);
+          code = extracted.code;
+          explanation = extracted.explanation;
+        } else {
+          const rawCode = String(data.code ?? data.script ?? data.output ?? data.reply ?? '');
+          const extracted = extractCodeBlockFromAgentText(rawCode);
+          code = extracted.code;
+          explanation = String(data.explanation ?? extracted.explanation ?? '').slice(0, 400);
+        }
+      } catch {
+        const extracted = extractCodeBlockFromAgentText(rawText);
+        code = extracted.code;
+        explanation = extracted.explanation;
+      }
+
+      if (!code.trim()) {
+        res.status(502).json({ error: 'เอเจนท์ภายนอกไม่ได้ส่งโค้ดกลับมา' });
+        return;
+      }
+
+      // Server-side safety guard before returning code to browser
+      const blocked = /\b(window|document|globalThis|fetch|XMLHttpRequest|WebSocket|localStorage|sessionStorage|indexedDB|eval|Function|importScripts|require|process)\s*[.([]|\bcookie\b|\bwhile\s*\(\s*(true|1)\s*\)|\bfor\s*\(\s*;\s*;\s*\)|<\s*script\b/i.test(
+        code
+      );
+      if (blocked) {
+        res.status(400).json({
+          error: 'ตัวกรองบนเซิร์ฟเวอร์บล็อกโค้ดจากเอเจนท์ภายนอกเนื่องจากมีคำสั่งนอก Sandbox',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        code: code.slice(0, 24_000),
+        explanation: explanation || 'รับโค้ดจากเอเจนท์ภายนอกและผ่านตัวกรองความปลอดภัยแล้ว',
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error && err.name === 'TimeoutError'
+          ? 'หมดเวลาการรอเอเจนท์ภายนอก (12 วินาที)'
+          : 'ไม่สามารถเชื่อมต่อเอเจนท์ภายนอกได้ กรุณาตรวจสอบ URL และสถานะเซิร์ฟเวอร์ของเอเจนท์';
+      res.status(502).json({ error: message });
+    }
+  });
 
   const downloadBuckets = new Map<string, { count: number; resetAt: number }>();
   function downloadRateLimiter(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -1773,13 +2161,17 @@ server.listen(PORT, '127.0.0.1', () => {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        watch: null,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const directIndex = path.resolve(__dirname, 'index.html');
-    const distPath = fs.existsSync(directIndex) ? __dirname : path.resolve(__dirname, 'dist');
+    // Only ever serve the build output; the app root holds source and user data.
+    const distPath = path.resolve(APP_ROOT, 'dist');
     const indexPath = path.join(distPath, 'index.html');
     if (fs.existsSync(indexPath)) {
       app.use(express.static(distPath));

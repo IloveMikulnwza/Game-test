@@ -3,9 +3,12 @@ import {
   CheckCircle2,
   Database,
   Download,
+  Globe,
   LogOut,
+  MapPin,
   Settings,
   ShieldCheck,
+  Sparkles,
   Trash2,
   User,
   X,
@@ -14,15 +17,18 @@ import {
 import {
   deriveGraphicsProfile,
   type AccountSettings,
+  type AppLanguage,
   type AuthUser,
   type ScriptLanguage,
 } from '../engine/types.ts';
+import { useI18n } from '../i18n/I18nContext.tsx';
 import { clearGameCache, getGameCacheStats, type GameCacheStats } from '../storage/gameCache.ts';
 import { DownloadCenterButtons } from './DownloadCenterButtons.tsx';
+import { NumericSlider } from './NumericSlider.tsx';
 
 interface AccountSettingsModalProps {
   open: boolean;
-  initialTab?: 'account' | 'settings' | 'install';
+  initialTab?: 'account' | 'settings' | 'language' | 'install';
   user: AuthUser | null;
   authToken: string | null;
   settings: AccountSettings;
@@ -45,7 +51,17 @@ export function AccountSettingsModal({
   onDownloadGameBundle,
   onToast,
 }: AccountSettingsModalProps) {
-  const [tab, setTab] = useState<'account' | 'settings' | 'install'>(initialTab);
+  const {
+    language,
+    languageMode,
+    detectedCountry,
+    detectedLanguage,
+    options: languageOptions,
+    t,
+    setLanguage,
+    setAutoLanguage,
+  } = useI18n();
+  const [tab, setTab] = useState<'account' | 'settings' | 'language' | 'install'>(initialTab);
   const [mode, setMode] = useState<'register' | 'login'>('register');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -150,13 +166,13 @@ export function AccountSettingsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4">
-      <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[#2c3342] bg-[#14171f] text-slate-100">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-2 sm:p-4 safe-pt safe-pb">
+      <div className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[#2c3342] bg-[#14171f] text-slate-100">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#252b38] px-5 py-3.5">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Settings className="h-4 w-4 text-blue-400" />
-            บัญชีและการตั้งค่านอกเกม
+            {t('settings.modalTitle')}
           </div>
           <button
             type="button"
@@ -168,33 +184,42 @@ export function AccountSettingsModal({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-[#252b38] bg-[#11131a] px-3 pt-2 text-xs">
+        <div className="flex border-b border-[#252b38] bg-[#11131a] px-3 pt-2 text-xs overflow-x-auto">
           <button
             type="button"
             onClick={() => setTab('account')}
-            className={`flex items-center gap-1.5 border-b-2 px-3 pb-2 font-medium ${
+            className={`flex items-center gap-1.5 border-b-2 px-3 pb-2 font-medium whitespace-nowrap shrink-0 cursor-pointer ${
               tab === 'account' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <User className="h-3.5 w-3.5" /> บัญชีผู้ใช้
+            <User className="h-3.5 w-3.5" /> {t('settings.tabAccount')}
           </button>
           <button
             type="button"
             onClick={() => setTab('settings')}
-            className={`flex items-center gap-1.5 border-b-2 px-3 pb-2 font-medium ${
+            className={`flex items-center gap-1.5 border-b-2 px-3 pb-2 font-medium whitespace-nowrap shrink-0 cursor-pointer ${
               tab === 'settings' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Settings className="h-3.5 w-3.5" /> ตั้งค่าและกราฟิก
+            <Settings className="h-3.5 w-3.5" /> {t('settings.tabSettings')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('language')}
+            className={`flex items-center gap-1.5 border-b-2 px-3 pb-2 font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              tab === 'language' ? 'border-[#00a2ff] text-[#00a2ff]' : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Globe className="h-3.5 w-3.5" /> {t('settings.tabLanguage')}
           </button>
           <button
             type="button"
             onClick={() => setTab('install')}
-            className={`flex items-center gap-1.5 border-b-2 px-3 pb-2 font-medium ${
+            className={`flex items-center gap-1.5 border-b-2 px-3 pb-2 font-medium whitespace-nowrap shrink-0 cursor-pointer ${
               tab === 'install' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Download className="h-3.5 w-3.5" /> ติดตั้ง PC / มือถือ
+            <Download className="h-3.5 w-3.5" /> {t('settings.tabInstall')}
           </button>
         </div>
 
@@ -323,50 +348,46 @@ export function AccountSettingsModal({
           {tab === 'settings' && (
             <div className="space-y-4">
               <div className="rounded-lg border border-[#252b38] bg-[#10131a] p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-200">คุณภาพกราฟิก (ระยะมอง / แสง / ความละเอียด)</span>
-                  <span className="text-blue-400">
-                    ระดับ {profile.level}/10 · {profile.tierLabel}
-                  </span>
-                </div>
-                <input
-                  type="range"
+                <NumericSlider
+                  label={t('settings.graphicsLabel')}
+                  value={settings.graphicsLevel}
                   min={1}
                   max={10}
                   step={1}
-                  value={settings.graphicsLevel}
-                  onChange={(e) =>
-                    persistSettingPatch({ ...settings, graphicsLevel: Number(e.target.value) })
+                  decimals={0}
+                  unit="/10"
+                  labelClassName="text-xs font-medium text-slate-200"
+                  accentClass="accent-blue-500"
+                  onChange={(v) =>
+                    persistSettingPatch({ ...settings, graphicsLevel: Math.round(v) })
                   }
-                  className="w-full accent-blue-500"
                 />
                 <div className="flex justify-between text-[11px] text-slate-400">
-                  <span>ระยะมอง {profile.viewDistance}m</span>
-                  <span>ความละเอียด {Math.round(profile.pixelScale * 100)}%</span>
+                  <span className="text-blue-400">{profile.tierLabel}</span>
+                  <span>{profile.viewDistance}m · {Math.round(profile.pixelScale * 100)}%</span>
                 </div>
               </div>
 
               <div className="rounded-lg border border-[#252b38] bg-[#10131a] p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-200">ความเร็วการหันมุมกล้อง</span>
-                  <span className="text-blue-400">{settings.cameraSensitivity.toFixed(2)}x</span>
-                </div>
-                <input
-                  type="range"
+                <NumericSlider
+                  label={t('settings.cameraSensLabel')}
+                  value={settings.cameraSensitivity}
                   min={0.2}
                   max={2.5}
                   step={0.05}
-                  value={settings.cameraSensitivity}
-                  onChange={(e) =>
-                    persistSettingPatch({ ...settings, cameraSensitivity: Number(e.target.value) })
+                  decimals={2}
+                  unit="x"
+                  labelClassName="text-xs font-medium text-slate-200"
+                  accentClass="accent-blue-500"
+                  onChange={(v) =>
+                    persistSettingPatch({ ...settings, cameraSensitivity: v })
                   }
-                  className="w-full accent-blue-500"
                 />
               </div>
 
               <div className="rounded-lg border border-[#252b38] bg-[#10131a] p-4 space-y-3 text-xs">
                 <label className="flex items-center justify-between">
-                  <span className="text-slate-200">แสดงกรอบแชตลอยเหนือหัวผู้เล่น</span>
+                  <span className="text-slate-200">{t('settings.speechBubbles')}</span>
                   <input
                     type="checkbox"
                     checked={settings.showSpeechBubbles}
@@ -377,7 +398,7 @@ export function AccountSettingsModal({
                   />
                 </label>
                 <label className="flex items-center justify-between">
-                  <span className="text-slate-200">แสดงผู้เล่นคนอื่นข้ามแพลตฟอร์ม (PC + มือถือ)</span>
+                  <span className="text-slate-200">{t('settings.crossPlatformPlayers')}</span>
                   <input
                     type="checkbox"
                     checked={settings.showOtherPlayers}
@@ -388,7 +409,7 @@ export function AccountSettingsModal({
                   />
                 </label>
                 <label className="flex items-center justify-between gap-3">
-                  <span className="text-slate-200">ภาษาโค้ดเริ่มต้นเมื่อสร้างเกมใหม่</span>
+                  <span className="text-slate-200">{t('settings.defaultScriptLang')}</span>
                   <select
                     value={settings.defaultScriptLanguage}
                     onChange={(e) =>
@@ -400,8 +421,8 @@ export function AccountSettingsModal({
                     className="rounded border border-[#2c3342] bg-[#0e1117] px-2 py-1 text-xs text-slate-100"
                   >
                     <option value="js">JavaScript Sandbox</option>
-                    <option value="kscript">KoraScript (คล้าย Lua)</option>
-                    <option value="hybrid">Hybrid (โหนด + โค้ด)</option>
+                    <option value="kscript">KoraScript (Lua-style)</option>
+                    <option value="hybrid">Hybrid (Nodes + Code)</option>
                   </select>
                 </label>
               </div>
@@ -410,10 +431,10 @@ export function AccountSettingsModal({
                 <div className="text-xs">
                   <div className="flex items-center gap-1.5 font-medium text-slate-200">
                     <Database className="h-3.5 w-3.5 text-blue-400" />
-                    แคชข้อมูลเกมบนเครื่อง
+                    {t('settings.cacheTitle')}
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-400">
-                    แคชไว้ {cacheStats.count} เกม ({(cacheStats.totalBytes / 1024).toFixed(1)} KB)
+                    {cacheStats.count} ({(cacheStats.totalBytes / 1024).toFixed(1)} KB)
                   </div>
                 </div>
                 <button
@@ -421,8 +442,103 @@ export function AccountSettingsModal({
                   onClick={handleClearCache}
                   className="flex items-center gap-1 rounded-md border border-[#3a4254] bg-[#1d2230] px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-[#2a3142]"
                 >
-                  <Trash2 className="h-3 w-3" /> ล้างแคช
+                  <Trash2 className="h-3 w-3" /> {t('settings.clearCache')}
                 </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'language' && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-[#202633] bg-[#0d0f14] p-4 space-y-1.5">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <Globe className="h-4 w-4 text-[#00a2ff]" />
+                  <span>{t('settings.langSectionTitle')}</span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {t('settings.langSectionDesc')}
+                </p>
+              </div>
+
+              {/* Country Auto-Detection Card */}
+              <div className="rounded-xl border border-[#202633] bg-[#10131a] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                    <MapPin className="h-3.5 w-3.5 text-[#ff2a3c] shrink-0" />
+                    <span>{t('settings.langAutoTitle')}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400">{t('settings.langAutoDesc')}</div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                    <span className="text-slate-400">{t('settings.langDetectedCountry')}:</span>
+                    <span className="px-2 py-0.5 rounded bg-[#181d27] border border-[#283142] text-[#00a2ff] font-mono-num font-semibold">
+                      {detectedCountry || 'AUTO'} → {languageOptions.find((o) => o.code === detectedLanguage)?.nativeName || detectedLanguage.toUpperCase()}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoLanguage();
+                    persistSettingPatch({
+                      ...settings,
+                      language: detectedLanguage,
+                      languageMode: 'auto',
+                    });
+                    onToast(`${t('settings.langChangedToast')} (${detectedCountry || 'AUTO'})`);
+                  }}
+                  className={`shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                    languageMode === 'auto'
+                      ? 'bg-[#00a2ff]/20 border-[#00a2ff] text-white'
+                      : 'bg-[#181d27] border-[#2c3444] text-slate-300 hover:border-[#00a2ff]/60'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#00a2ff]" />
+                  <span>{t('settings.langUseAuto')}</span>
+                </button>
+              </div>
+
+              {/* Language Picker Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {languageOptions.map((opt) => {
+                  const active = language === opt.code;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => {
+                        setLanguage(opt.code as AppLanguage);
+                        persistSettingPatch({
+                          ...settings,
+                          language: opt.code as AppLanguage,
+                          languageMode: 'manual',
+                        });
+                        onToast(`${opt.nativeName} · ${t('settings.langChangedToast')}`);
+                      }}
+                      className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all cursor-pointer ${
+                        active
+                          ? 'bg-gradient-to-r from-[#00a2ff]/20 to-[#ff2a3c]/12 border-[#00a2ff] text-white shadow-sm'
+                          : 'bg-[#10131a] border-[#202633] text-slate-200 hover:border-[#333d52] hover:bg-[#141923]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center text-[11px] font-bold font-mono-num shrink-0 ${
+                            active
+                              ? 'bg-[#00a2ff] text-white'
+                              : 'bg-[#181d27] text-slate-300 border border-[#262f40]'
+                          }`}
+                        >
+                          {opt.shortBadge}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold truncate">{opt.nativeName}</div>
+                          <div className="text-[10px] text-slate-400 truncate">{opt.regionLabel}</div>
+                        </div>
+                      </div>
+                      {active && <CheckCircle2 className="h-4 w-4 text-[#00a2ff] shrink-0" />}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}

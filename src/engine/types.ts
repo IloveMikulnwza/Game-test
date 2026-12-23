@@ -5,12 +5,49 @@ export type SceneObjectType =
   | 'sphere'
   | 'cylinder'
   | 'wedge'
+  | 'corner_wedge'
+  | 'cone'
+  | 'torus'
+  | 'arch'
+  | 'stairs'
   | 'spawn'
   | 'trigger'
   | 'collectible'
   | 'prop_tree'
   | 'light'
   | 'model';
+
+export type PrimitiveShapeType =
+  | 'block'
+  | 'sphere'
+  | 'cylinder'
+  | 'wedge'
+  | 'corner_wedge'
+  | 'cone'
+  | 'torus'
+  | 'arch'
+  | 'stairs';
+
+export interface CsgPartSnapshot {
+  type: PrimitiveShapeType;
+  position: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  color: string;
+  roughness: number;
+  metalness: number;
+  opacity: number;
+  negate?: boolean;
+  bevelRadius?: number;
+}
+
+export interface CsgRecipe {
+  operation: 'union' | 'intersect';
+  parts: CsgPartSnapshot[];
+}
+
+export type AppLanguage = 'th' | 'en' | 'ja' | 'ko' | 'zh' | 'vi' | 'id' | 'es';
+export type LanguageMode = 'auto' | 'manual';
 
 export type ScriptLanguage = 'js' | 'kscript' | 'hybrid';
 export type ClientPlatform = 'pc' | 'mobile';
@@ -35,7 +72,31 @@ export interface HumanoidConfig {
   bones: BoneDef[];
 }
 
-export type AnimationEasing = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'bounce';
+export type AnimationEasing =
+  | 'linear'
+  | 'easeIn'
+  | 'easeOut'
+  | 'easeInOut'
+  | 'bounce'
+  | 'constant'
+  | 'elastic'
+  | 'back'
+  | 'bezier';
+
+export interface AnimationEventMarker {
+  id: string;
+  time: number; // seconds
+  name: string;
+  data?: string;
+}
+
+export interface AnimationCameraKeyframe {
+  time: number; // seconds
+  position: Vec3;
+  target: Vec3;
+  fov: number;
+  easing?: AnimationEasing;
+}
 
 export interface AnimationKeyframe {
   time: number; // seconds
@@ -44,6 +105,7 @@ export interface AnimationKeyframe {
   positionOffset?: Vec3;
   scale?: Vec3;
   easing?: AnimationEasing;
+  bezier?: [number, number, number, number]; // [x1, y1, x2, y2] for 'bezier' easing
 }
 
 export interface AnimationClip {
@@ -51,7 +113,10 @@ export interface AnimationClip {
   name: string;
   duration: number; // seconds
   loop: boolean;
+  fps?: number; // e.g. 24, 30, 60 (default 60)
   keyframes: AnimationKeyframe[];
+  events?: AnimationEventMarker[];
+  cameraKeyframes?: AnimationCameraKeyframe[];
 }
 
 export interface SceneObjectMaterial {
@@ -85,6 +150,8 @@ export interface SceneObject {
   humanoid?: HumanoidConfig;
   negate?: boolean;
   cutTargetIds?: string[];
+  bevelRadius?: number;
+  csgRecipe?: CsgRecipe;
   surfacePreset?: string;
   textureId?: string;
   textureRepeat?: [number, number];
@@ -228,7 +295,11 @@ export type LogicNodeKind =
   | 'action_bounce'
   | 'action_respawn'
   | 'action_set_color'
+  | 'action_play_animation'
+  | 'action_health'
   | 'action_emit_event'
+  | 'action_run_script'
+  | 'action_delay'
   | 'logic_if_equals'
   | 'logic_counter';
 
@@ -581,6 +652,8 @@ export interface AccountSettings {
   showSpeechBubbles: boolean;
   showOtherPlayers: boolean;
   defaultScriptLanguage: ScriptLanguage;
+  language?: AppLanguage;
+  languageMode?: LanguageMode;
   equippedOutfit?: AvatarOutfitConfig;
 }
 

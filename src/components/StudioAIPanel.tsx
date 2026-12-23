@@ -459,9 +459,9 @@ export function StudioAIPanel({
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col lg:flex-row bg-[#10131a]">
+    <div className="flex-1 min-h-0 min-w-0 overflow-hidden flex flex-col lg:flex-row bg-[#10131a]">
       {/* Left Sidebar: Capabilities, Context, Quick Prompts */}
-      <aside className="w-full lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-[#282e3a] bg-[#141821] p-3.5 flex flex-col gap-3 overflow-y-auto max-h-60 lg:max-h-none">
+      <aside className="w-full lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-[#282e3a] bg-[#141821] p-3 flex flex-col gap-2.5 overflow-y-auto max-h-[26dvh] lg:max-h-none">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-violet-500 to-cyan-500 flex items-center justify-center text-white">

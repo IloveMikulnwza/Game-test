@@ -307,8 +307,8 @@ export function SaveCloudModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-      <div className="w-full max-w-2xl bg-[#181b22] border border-[#282e3a] rounded-lg overflow-hidden shadow-2xl flex flex-col max-h-[88vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2 sm:p-4 safe-pt safe-pb">
+      <div className="w-full max-w-2xl bg-[#181b22] border border-[#282e3a] rounded-lg overflow-hidden shadow-2xl flex flex-col max-h-[90dvh]">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#282e3a]">
           <div>

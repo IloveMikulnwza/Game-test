@@ -2,27 +2,66 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg-canvas: #111317;
-  --bg-panel: #181b22;
-  --bg-elevated: #20242d;
-  --border-subtle: #282e3a;
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --accent-primary: #3b82f6;
+  --bg-canvas: #07080b;
+  --bg-panel: #0d0f14;
+  --bg-elevated: #141821;
+  --border-subtle: #232836;
+  --text-primary: #f8fafc;
+  --text-secondary: #9aa4b8;
+  --accent-primary: #00a2ff;
+  --accent-secondary: #ff2a3c;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
 }
 
 html,
 body,
 #root {
-  min-height: 100%;
+  height: 100%;
+  min-height: 100dvh;
   width: 100%;
+  max-width: 100dvw;
   margin: 0;
   padding: 0;
   overflow-x: hidden;
-  overflow-y: auto;
+  -webkit-text-size-adjust: 100%;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: 'Plus Jakarta Sans', 'Noto Sans Thai', system-ui, -apple-system, sans-serif;
+}
+
+button,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+.safe-top-left {
+  top: max(0.5rem, env(safe-area-inset-top, 0px));
+  left: max(0.5rem, env(safe-area-inset-left, 0px));
+}
+
+.safe-top-right {
+  top: max(0.5rem, env(safe-area-inset-top, 0px));
+  right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
+.safe-bottom {
+  bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+.safe-px {
+  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+}
+
+.safe-pt {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-pb {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .font-mono-num {
@@ -71,6 +110,30 @@ body,
   flex-shrink: 0;
 }
 
+/* Brand signature blue / crimson split hairline echoing the K and KS diamond logos */
+.brand-split-bar {
+  background: linear-gradient(90deg, #00a2ff 0%, #00a2ff 50%, #ff2a3c 50%, #ff2a3c 100%);
+}
+
+/* Harmonize core studio slate surfaces with the logo obsidian-black palette */
+.bg-\[\#111317\] {
+  background-color: #07080b;
+}
+.bg-\[\#14171d\] {
+  background-color: #0a0c10;
+}
+.bg-\[\#181b22\] {
+  background-color: #0d0f14;
+}
+.bg-\[\#20242d\] {
+  background-color: #141821;
+}
+.border-\[\#282e3a\],
+.border-\[\#2c3342\],
+.border-\[\#252b38\] {
+  border-color: #202633;
+}
+
 /* Subtle custom scrollbars for studio panels */
 ::-webkit-scrollbar {
   width: 7px;
@@ -82,10 +145,10 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2f3644;
+  background: #232a3a;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #414b5e;
+  background: linear-gradient(180deg, #00a2ff, #ff2a3c);
 }

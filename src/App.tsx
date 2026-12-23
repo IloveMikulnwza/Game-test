@@ -1,22 +1,32 @@
 import {
+  AlignCenterHorizontal,
   Anchor,
+  ArrowDownToLine,
+  Blend,
   Bot,
   Box,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Circle,
   Clapperboard,
   Code2,
+  Combine,
+  Cone,
   Copy,
   Crosshair,
   Cylinder,
+  Donut,
   Flag,
+  FlipHorizontal2,
   FolderTree,
   Gauge,
   Gem,
+  Globe,
   Grid,
   Heart,
   Home,
+  Landmark,
   Lightbulb,
   Lock,
   Maximize2,
@@ -35,6 +45,7 @@ import {
   Sliders,
   SlidersHorizontal,
   Sparkles,
+  Split,
   Sun,
   Terminal,
   Trash2,
@@ -56,12 +67,14 @@ import { AssetsPanel } from './components/AssetsPanel.tsx';
 import { ChatDrawer } from './components/ChatDrawer.tsx';
 import { CodeEditor } from './components/CodeEditor.tsx';
 import { EngineViewport, type EngineViewportHandle } from './components/EngineViewport.tsx';
+const KORABOX_STUDIO_LOGO = './assets/aistudio/1798017416392_cbd91e6c.jpg';
 import { ExplorerPanel } from './components/ExplorerPanel.tsx';
 import { FullscreenButton } from './components/FullscreenButton.tsx';
 import { GameLobby } from './components/GameLobby.tsx';
 import { InspectorPanel } from './components/InspectorPanel.tsx';
 import { LoadingOverlay, type LoadingStages } from './components/LoadingOverlay.tsx';
 import { NodeEditor } from './components/NodeEditor.tsx';
+import { NumericSlider } from './components/NumericSlider.tsx';
 import { SaveCloudModal } from './components/SaveCloudModal.tsx';
 import { StudioAIPanel } from './components/StudioAIPanel.tsx';
 import { StudioToolbox } from './components/StudioToolbox.tsx';
@@ -72,9 +85,8 @@ import { FriendsModal } from './components/FriendsModal.tsx';
 import { PlayerProfileModal } from './components/PlayerProfileModal.tsx';
 import { ResizableFloatingWindow } from './components/ResizableFloatingWindow.tsx';
 
-
 import { buildSignedPackage, createId, deepClone, validateProjectPackage } from './engine/coreKernel.ts';
-import { isCsgSupportedObject } from './engine/csgUtils.ts';
+import { createCsgCombinedObject, isCsgSupportedObject, separateCsgObject } from './engine/csgUtils.ts';
 import {
   loadLocalEquippedOutfit,
   sanitizeOutfitClient,
@@ -90,12 +102,14 @@ import {
 import {
   deriveGraphicsProfile,
   type AccountSettings,
+  type AppLanguage,
   type AppViewMode,
   type AuthUser,
   type AvatarOutfitConfig,
   type ChatMessage,
   type GizmoMode,
   type InventoryItem,
+  type LanguageMode,
   type OutputLogEntry,
   type PlayerTransformPacket,
   type ProjectPackage,
@@ -108,17 +122,30 @@ import {
   type FriendRecord,
   type FriendRequest,
   type RemotePlayerState,
+  type Vec3,
 } from './engine/types.ts';
+import { I18nProvider } from './i18n/I18nContext.tsx';
+import {
+  detectLocalCountryAndLanguage,
+  LANGUAGE_OPTIONS,
+  localizeGameTitle,
+  mapCountryToLanguage,
+  translate,
+  type TranslationKey,
+} from './i18n/translations.ts';
 import { cacheGamePayload, getCachedGame } from './storage/gameCache.ts';
 import {
   getLocalCreatorIdentity,
   isProjectOwnedBy,
+  loadAuthToken,
   loadCameraSensitivity,
+  saveAuthToken,
   saveCameraSensitivity,
 } from './storage/identity.ts';
 import {
   decodeProjectFromShareHash,
   encodeProjectForShareHash,
+  exportProjectToFile,
   exportStandaloneHtmlBundle,
   listLocalProjects,
   loadProjectLocal,
@@ -206,6 +233,23 @@ function createDefaultObject(type: SceneObjectType, count: number): SceneObject 
     base.material.color = '#10b981';
   } else if (type === 'wedge') {
     base.material.color = '#94a3b8';
+  } else if (type === 'corner_wedge') {
+    base.scale = [3, 2, 3];
+    base.material.color = '#64748b';
+  } else if (type === 'cone') {
+    base.scale = [2.5, 3, 2.5];
+    base.material.color = '#f59e0b';
+  } else if (type === 'torus') {
+    base.scale = [3.2, 3.2, 1.4];
+    base.material.color = '#06b6d4';
+  } else if (type === 'arch') {
+    base.position = [offset, 2.5, 0];
+    base.scale = [6, 5, 2];
+    base.material.color = '#64748b';
+  } else if (type === 'stairs') {
+    base.position = [offset, 1.2, 0];
+    base.scale = [4.5, 2.4, 3.2];
+    base.material.color = '#475569';
   }
 
   return base;
@@ -224,17 +268,113 @@ export default function App() {
   const [ribbonTab, setRibbonTab] = useState<StudioRibbonTab>('home');
   const [leftDockTab, setLeftDockTab] = useState<'explorer' | 'toolbox' | 'assets'>('explorer');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
+  const [transformSpace, setTransformSpace] = useState<'world' | 'local'>('world');
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [snapStep, setSnapStep] = useState<number>(0.5);
   const [rotateSnapDeg, setRotateSnapDeg] = useState<number>(15);
   const [showLeftDock, setShowLeftDock] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [showOutput, setShowOutput] = useState(false);
+
+  // Edge-resizable docked panels (persisted in localStorage)
+  const [leftDockWidth, setLeftDockWidth] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('korabox_left_dock_w'));
+      return Number.isFinite(v) && v >= 180 && v <= 520 ? v : 244;
+    } catch {
+      return 244;
+    }
+  });
+  const [rightDockWidth, setRightDockWidth] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('korabox_right_dock_w'));
+      return Number.isFinite(v) && v >= 200 && v <= 540 ? v : 272;
+    } catch {
+      return 272;
+    }
+  });
+  const [leftDockHeightPct, setLeftDockHeightPct] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('korabox_left_dock_h'));
+      return Number.isFinite(v) && v >= 16 && v <= 50 ? v : 26;
+    } catch {
+      return 26;
+    }
+  });
+  const [rightDockHeightPct, setRightDockHeightPct] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('korabox_right_dock_h'));
+      return Number.isFinite(v) && v >= 16 && v <= 50 ? v : 26;
+    } catch {
+      return 26;
+    }
+  });
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [resizingDock, setResizingDock] = useState<'left-x' | 'right-x' | 'left-y' | 'right-y' | null>(null);
+  const dockResizeStartRef = useRef<{ pos: number; size: number }>({ pos: 0, size: 0 });
+
+  useEffect(() => {
+    const onResize = () => setIsDesktopViewport(window.innerWidth >= 768);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!resizingDock) return;
+    const onMove = (e: PointerEvent) => {
+      const { pos, size } = dockResizeStartRef.current;
+      if (resizingDock === 'left-x') {
+        const next = Math.max(180, Math.min(Math.min(520, window.innerWidth * 0.45), size + (e.clientX - pos)));
+        setLeftDockWidth(Math.round(next));
+      } else if (resizingDock === 'right-x') {
+        const next = Math.max(200, Math.min(Math.min(540, window.innerWidth * 0.48), size - (e.clientX - pos)));
+        setRightDockWidth(Math.round(next));
+      } else if (resizingDock === 'left-y') {
+        const deltaPct = ((e.clientY - pos) / Math.max(300, window.innerHeight)) * 100;
+        setLeftDockHeightPct(Math.round(Math.max(16, Math.min(50, size + deltaPct))));
+      } else if (resizingDock === 'right-y') {
+        const deltaPct = ((e.clientY - pos) / Math.max(300, window.innerHeight)) * 100;
+        setRightDockHeightPct(Math.round(Math.max(16, Math.min(50, size - deltaPct))));
+      }
+    };
+    const onUp = () => {
+      setResizingDock(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [resizingDock]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('korabox_left_dock_w', String(leftDockWidth));
+      localStorage.setItem('korabox_right_dock_w', String(rightDockWidth));
+      localStorage.setItem('korabox_left_dock_h', String(leftDockHeightPct));
+      localStorage.setItem('korabox_right_dock_h', String(rightDockHeightPct));
+    } catch {
+      // ignore storage errors
+    }
+  }, [leftDockWidth, rightDockWidth, leftDockHeightPct, rightDockHeightPct]);
   const [commandInput, setCommandInput] = useState('');
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [showQuickSettings, setShowQuickSettings] = useState(false);
-  const [chatOpen, setChatOpen] = useState(true);
+  const [chatOpen, setChatOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [renderStats, setRenderStats] = useState<RenderStats>(INITIAL_STATS);
   const [outputLogs, setOutputLogs] = useState<OutputLogEntry[]>([]);
@@ -244,17 +384,46 @@ export default function App() {
   const [dirtySaveState, setDirtySaveState] = useState<'saved' | 'saving'>('saved');
   const [cameraSensitivity, setCameraSensitivity] = useState<number>(() => loadCameraSensitivity());
 
-  // Account & Out-of-Game Settings (authToken kept strictly in React state / memory ONLY)
+  // Account & Out-of-Game Settings (the signed session token is saved so sign-in survives reloads)
+  const localGeo = useMemo(() => detectLocalCountryAndLanguage(), []);
+  const [detectedCountry, setDetectedCountry] = useState<string | null>(localGeo.countryCode);
+  const [languageMode, setLanguageMode] = useState<LanguageMode>(() => {
+    try {
+      return localStorage.getItem('korabox_lang_mode') === 'manual' ? 'manual' : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [language, setLanguage] = useState<AppLanguage>(() => {
+    try {
+      const savedMode = localStorage.getItem('korabox_lang_mode');
+      const savedLang = localStorage.getItem('korabox_lang') as AppLanguage | null;
+      if (
+        savedMode === 'manual' &&
+        savedLang &&
+        LANGUAGE_OPTIONS.some((o) => o.code === savedLang)
+      ) {
+        return savedLang;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return localGeo.language;
+  });
+  const t = useCallback((key: TranslationKey) => translate(language, key), [language]);
+
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
-  const [accountModalTab, setAccountModalTab] = useState<'account' | 'settings' | 'install'>('account');
+  const [accountModalTab, setAccountModalTab] = useState<'account' | 'settings' | 'language' | 'install'>('account');
   const [accountSettings, setAccountSettings] = useState<AccountSettings>(() => ({
     graphicsLevel: 6,
     cameraSensitivity: loadCameraSensitivity(),
     showSpeechBubbles: true,
     showOtherPlayers: true,
     defaultScriptLanguage: 'hybrid',
+    language,
+    languageMode,
   }));
   const [playerHealth, setPlayerHealth] = useState<number>(100);
   const [cacheStatusText, setCacheStatusText] = useState<string>('');
@@ -267,7 +436,9 @@ export default function App() {
   const [webShareUrl, setWebShareUrl] = useState<string | null>(null);
 
   // Leaderboard & Friends State
-  const [showLeaderboard, setShowLeaderboard] = useState(true);
+  const [showLeaderboard, setShowLeaderboard] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
+  );
   const [showFriendsModal, setShowFriendsModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [selectedProfilePlayer, setSelectedProfilePlayer] = useState<LeaderboardEntry | null>(null);
@@ -307,6 +478,7 @@ export default function App() {
 
   // Real connected multiplayer players in the current game room session
   const [activeServerPlayers, setActiveServerPlayers] = useState<RemotePlayerState[]>([]);
+  const [localClientId, setLocalClientId] = useState<string | null>(null);
 
   const leaderboardEntries = useMemo<LeaderboardEntry[]>(() => {
     // Current user in this game session
@@ -326,9 +498,9 @@ export default function App() {
       },
     ];
 
-    // Only real remote players connected to this active server session!
+    // Only real remote players connected to this active server session (dedupe self socket id)
     for (const p of activeServerPlayers) {
-      if (p.id && p.id !== localUserId) {
+      if (p.id && p.id !== localUserId && p.id !== localClientId) {
         entries.push({
           userId: p.id,
           username: p.name || `Player_${p.id.slice(0, 4)}`,
@@ -344,7 +516,7 @@ export default function App() {
     }
 
     return entries;
-  }, [localUserId, localUsername, equippedOutfit, activeServerPlayers, inventory]);
+  }, [localUserId, localUsername, equippedOutfit, activeServerPlayers, localClientId, inventory]);
 
 
   const handleAddFriend = (targetUserId: string, targetUsername: string, outfit?: AvatarOutfitConfig) => {
@@ -361,16 +533,28 @@ export default function App() {
     showToast('Removed friend.');
   };
 
-  const handleSendFriendRequest = (targetUserId: string, targetUsername: string) => {
+  const handleSendFriendRequest = (
+    targetUserId: string,
+    targetUsername: string,
+    targetOutfit?: AvatarOutfitConfig
+  ) => {
     showToast(`Friend request sent to ${targetUsername}!`);
     setTimeout(() => {
       setFriends((prev) => {
         if (prev.some((f) => f.userId === targetUserId)) return prev;
         const targetPlayer = leaderboardEntries.find((p) => p.userId === targetUserId);
-        return [...prev, { userId: targetUserId, username: targetUsername, status: 'online', outfit: targetPlayer?.outfit }];
+        return [
+          ...prev,
+          {
+            userId: targetUserId,
+            username: targetUsername,
+            status: 'online',
+            outfit: targetOutfit || targetPlayer?.outfit,
+          },
+        ];
       });
       showToast(`${targetUsername} accepted your friend request!`);
-    }, 3000);
+    }, 1200);
   };
 
   const handleAcceptRequest = (requestId: string) => {
@@ -509,14 +693,136 @@ export default function App() {
     setAccountSettings((prev) => ({ ...prev, cameraSensitivity: saved }));
   }, []);
 
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/locale')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { countryCode?: string | null; detectedLanguage?: AppLanguage } | null) => {
+        if (cancelled || !data) return;
+        if (data.countryCode) setDetectedCountry(data.countryCode);
+        if (languageMode === 'auto') {
+          const resolved =
+            data.detectedLanguage ||
+            (data.countryCode ? mapCountryToLanguage(data.countryCode) : localGeo.language);
+          if (resolved) {
+            setLanguage(resolved);
+            try {
+              localStorage.setItem('korabox_lang', resolved);
+            } catch {
+              // ignore storage errors
+            }
+          }
+        }
+      })
+      .catch(() => {
+        // Offline / local fallback already initialized from timezone/browser locale
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [languageMode, localGeo.language]);
+
+  const persistLanguageSettings = useCallback(
+    (nextLang: AppLanguage, nextMode: LanguageMode) => {
+      setLanguage(nextLang);
+      setLanguageMode(nextMode);
+      try {
+        localStorage.setItem('korabox_lang', nextLang);
+        localStorage.setItem('korabox_lang_mode', nextMode);
+      } catch {
+        // ignore storage errors
+      }
+      setAccountSettings((prev) => {
+        const updated: AccountSettings = {
+          ...prev,
+          language: nextLang,
+          languageMode: nextMode,
+        };
+        if (authToken) {
+          fetch('/api/auth/settings', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify(updated),
+          }).catch(() => {});
+        }
+        return updated;
+      });
+    },
+    [authToken]
+  );
+
+  const handleSelectLanguage = useCallback(
+    (nextLang: AppLanguage) => {
+      persistLanguageSettings(nextLang, 'manual');
+      showToast(translate(nextLang, 'settings.langChangedToast'));
+    },
+    [persistLanguageSettings, showToast]
+  );
+
+  const handleEnableAutoLanguage = useCallback(() => {
+    const autoLang = detectedCountry
+      ? mapCountryToLanguage(detectedCountry)
+      : localGeo.language;
+    persistLanguageSettings(autoLang, 'auto');
+    showToast(translate(autoLang, 'settings.langChangedToast'));
+  }, [detectedCountry, localGeo.language, persistLanguageSettings, showToast]);
+
   const handleUpdateAccountSettings = useCallback((next: AccountSettings) => {
     setAccountSettings(next);
     const savedSens = saveCameraSensitivity(next.cameraSensitivity);
     setCameraSensitivity(savedSens);
     setProject((p) => ({ ...p, graphicsLevel: next.graphicsLevel }));
+    if (next.languageMode) {
+      setLanguageMode(next.languageMode);
+      try {
+        localStorage.setItem('korabox_lang_mode', next.languageMode);
+      } catch {}
+    }
+    if (next.language && LANGUAGE_OPTIONS.some((o) => o.code === next.language)) {
+      setLanguage(next.language);
+      try {
+        localStorage.setItem('korabox_lang', next.language);
+      } catch {}
+    }
   }, []);
 
-  const openAccountModal = useCallback((tab: 'account' | 'settings' | 'install') => {
+  const handleAuthChange = useCallback((user: AuthUser | null, token: string | null) => {
+    setAuthUser(user);
+    setAuthToken(token);
+    saveAuthToken(token);
+    if (user?.settings?.equippedOutfit) {
+      const clean = saveLocalEquippedOutfit(sanitizeOutfitClient(user.settings.equippedOutfit));
+      setEquippedOutfit(clean);
+    }
+  }, []);
+
+  // Sign back in with the saved session after a reload or an update.
+  useEffect(() => {
+    const saved = loadAuthToken();
+    if (!saved) return;
+    fetch('/api/auth/me', { headers: { Authorization: `Bearer ${saved}` } })
+      .then(async (res) => {
+        // Ignore the answer if someone signed in or out while we were waiting.
+        if (loadAuthToken() !== saved) return;
+        if (res.status === 401) saveAuthToken(null);
+        if (!res.ok) return;
+        const data = (await res.json()) as { token: string; user: AuthUser };
+        handleAuthChange(data.user, data.token);
+        if (data.user.settings) handleUpdateAccountSettings(data.user.settings);
+      })
+      .catch(() => {
+        // Offline: keep the saved session for next time.
+      });
+  }, [handleAuthChange, handleUpdateAccountSettings]);
+
+  const openAccountModal = useCallback((tab: 'account' | 'settings' | 'language' | 'install') => {
     setAccountModalTab(tab);
     setAccountModalOpen(true);
   }, []);
@@ -631,12 +937,15 @@ export default function App() {
       setCacheStatusText('กำลังตรวจแคชระบบเกม...');
       setProject(verified);
       setSelectedId(null);
+      setSelectedIds([]);
       setInventory([]);
       setActiveSlot(0);
       setPlayerHealth(verified.systems.health?.maxHealth ?? 100);
       setShowQuickSettings(false);
       setWardrobeOpen(false);
-      setChatOpen(true);
+      setChatOpen(typeof window !== 'undefined' ? window.innerWidth >= 768 : true);
+      setShowLeaderboard(typeof window !== 'undefined' ? window.innerWidth >= 1024 : false);
+      setLocalClientId(null);
       setPendingChatAnnounce(null);
       setLoadingStages({
         dataVerified: false,
@@ -682,6 +991,7 @@ export default function App() {
       hasEditedInSessionRef.current = false;
       setProject(target);
       setSelectedId(null);
+      setSelectedIds([]);
       setUndoStack([]);
       setRedoStack([]);
       if (initialSection === 'configure') {
@@ -924,6 +1234,7 @@ export default function App() {
       const obj = createDefaultObject(type, projectRef.current.objects.length);
       mutateObjects((prev) => [...prev, obj]);
       setSelectedId(obj.id);
+      setSelectedIds([obj.id]);
       if (mode !== 'scene') setMode('scene');
     },
     [mutateObjects, mode]
@@ -934,11 +1245,23 @@ export default function App() {
       if (items.length === 0) return;
       mutateObjects((prev) => [...prev, ...items]);
       setSelectedId(items[0].id);
+      setSelectedIds(items.map((i) => i.id));
       if (mode !== 'scene') setMode('scene');
       showToast(`วาง "${items[0].name}" ลงฉากแล้ว (${items.length} ชิ้น)`);
     },
     [mutateObjects, mode, showToast]
   );
+
+  const handleSelectMany = useCallback((ids: string[], primaryId: string | null) => {
+    const clean = Array.from(new Set(ids));
+    setSelectedIds(clean);
+    setSelectedId(primaryId ?? (clean.length > 0 ? clean[clean.length - 1] : null));
+  }, []);
+
+  const handleSelectSingle = useCallback((id: string | null) => {
+    setSelectedId(id);
+    setSelectedIds(id ? [id] : []);
+  }, []);
 
   const handleUpdateObject = useCallback(
     (id: string, patch: Partial<SceneObject>) => {
@@ -947,12 +1270,54 @@ export default function App() {
     [mutateObjects]
   );
 
+  const handleUpdateBatch = useCallback(
+    (ids: string[], patch: Partial<SceneObject> | ((obj: SceneObject) => Partial<SceneObject>)) => {
+      if (ids.length === 0) return;
+      const set = new Set(ids);
+      mutateObjects((prev) =>
+        prev.map((o) => {
+          if (!set.has(o.id)) return o;
+          const p = typeof patch === 'function' ? patch(o) : patch;
+          return { ...o, ...p };
+        })
+      );
+    },
+    [mutateObjects]
+  );
+
+  const handleCommitTransformsBatch = useCallback(
+    (updates: Array<{ id: string; position: Vec3; rotation: Vec3; scale: Vec3 }>) => {
+      if (updates.length === 0) return;
+      const map = new Map(updates.map((u) => [u.id, u]));
+      mutateObjects((prev) =>
+        prev.map((o) => {
+          const u = map.get(o.id);
+          return u ? { ...o, position: u.position, rotation: u.rotation, scale: u.scale } : o;
+        })
+      );
+    },
+    [mutateObjects]
+  );
+
   const handleDeleteObject = useCallback(
     (id: string) => {
       mutateObjects((prev) => prev.filter((o) => o.id !== id));
       setSelectedId((prev) => (prev === id ? null : prev));
+      setSelectedIds((prev) => prev.filter((x) => x !== id));
     },
     [mutateObjects]
+  );
+
+  const handleDeleteBatch = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      const set = new Set(ids);
+      mutateObjects((prev) => prev.filter((o) => !set.has(o.id)));
+      setSelectedId((prev) => (prev && set.has(prev) ? null : prev));
+      setSelectedIds([]);
+      showToast(`ลบวัตถุ ${ids.length} ชิ้นแล้ว`);
+    },
+    [mutateObjects, showToast]
   );
 
   const handleDuplicateObject = useCallback(
@@ -966,9 +1331,154 @@ export default function App() {
         position: [src.position[0] + 2, src.position[1], src.position[2]],
       };
       mutateObjects((prev) => [...prev, copy]);
-      setSelectedId(copy.id);
+      handleSelectSingle(copy.id);
     },
-    [mutateObjects]
+    [mutateObjects, handleSelectSingle]
+  );
+
+  const handleDuplicateSelectedBatch = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      const set = new Set(ids);
+      const sources = projectRef.current.objects.filter((o) => set.has(o.id));
+      if (sources.length === 0) return;
+      const copies: SceneObject[] = sources.map((src) => ({
+        ...deepClone(src),
+        id: createId(src.type),
+        name: `${src.name}_copy`,
+        position: [src.position[0] + 2, src.position[1], src.position[2]],
+      }));
+      mutateObjects((prev) => [...prev, ...copies]);
+      const copyIds = copies.map((c) => c.id);
+      handleSelectMany(copyIds, copyIds[copyIds.length - 1] ?? null);
+      showToast(`ทำสำเนา ${copies.length} ชิ้นแล้ว`);
+    },
+    [mutateObjects, handleSelectMany, showToast]
+  );
+
+  const handleDropToGround = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      const set = new Set(ids);
+      mutateObjects((prev) =>
+        prev.map((o) => {
+          if (!set.has(o.id) || o.locked) return o;
+          const nextY =
+            o.type === 'spawn' || o.type === 'prop_tree'
+              ? 0
+              : Number((Math.max(0.05, o.scale[1]) * 0.5).toFixed(2));
+          return { ...o, position: [o.position[0], nextY, o.position[2]] };
+        })
+      );
+      showToast(`วางวัตถุลงพื้นแล้ว (${ids.length} ชิ้น)`);
+    },
+    [mutateObjects, showToast]
+  );
+
+  const handleCombineCsg = useCallback(
+    (operation: 'union' | 'intersect', sourceList: SceneObject[]) => {
+      const eligible = sourceList.filter((o) => isCsgSupportedObject(o) && !o.locked);
+      if (eligible.length < 2) {
+        showToast('กรุณาเลือกอย่างน้อย 2 พาร์ทเพื่อรวมโมเดล (Union / Intersect)');
+        return;
+      }
+      const combined = createCsgCombinedObject(eligible, operation, createId(operation));
+      if (!combined) {
+        showToast('ไม่สามารถรวม CSG ได้ (ต้องมีพาร์ทหลักที่ไม่เป็น Negate อย่างน้อย 1 ชิ้น)');
+        return;
+      }
+      const removeIds = new Set(eligible.map((o) => o.id));
+      mutateObjects((prev) => [...prev.filter((o) => !removeIds.has(o.id)), combined]);
+      handleSelectSingle(combined.id);
+      showToast(
+        `${operation === 'intersect' ? 'Intersect' : 'Union'} สำเร็จ (${eligible.length} ชิ้น -> ${combined.name})`
+      );
+    },
+    [mutateObjects, handleSelectSingle, showToast]
+  );
+
+  const handleSeparateCsg = useCallback(
+    (id: string) => {
+      const target = projectRef.current.objects.find((o) => o.id === id);
+      if (!target || !target.csgRecipe) return;
+      const parts = separateCsgObject(target, createId);
+      if (!parts || parts.length === 0) return;
+      mutateObjects((prev) => {
+        const idx = prev.findIndex((o) => o.id === id);
+        if (idx < 0) return [...prev, ...parts];
+        return [...prev.slice(0, idx), ...parts, ...prev.slice(idx + 1)];
+      });
+      const newIds = parts.map((p) => p.id);
+      handleSelectMany(newIds, newIds[0] ?? null);
+      showToast(`แยกชิ้นส่วน CSG ออกเป็น ${parts.length} ชิ้นแล้ว`);
+    },
+    [mutateObjects, handleSelectMany, showToast]
+  );
+
+  const handleAlignCenterXZ = useCallback(
+    (sourceList: SceneObject[]) => {
+      const elig = sourceList.filter((o) => !o.locked);
+      if (elig.length < 2) return;
+      const cx = elig.reduce((acc, o) => acc + o.position[0], 0) / elig.length;
+      const cz = elig.reduce((acc, o) => acc + o.position[2], 0) / elig.length;
+      const set = new Set(elig.map((o) => o.id));
+      mutateObjects((prev) =>
+        prev.map((o) =>
+          set.has(o.id)
+            ? { ...o, position: [Number(cx.toFixed(2)), o.position[1], Number(cz.toFixed(2))] }
+            : o
+        )
+      );
+      showToast(`จัดกึ่งกลางแนว XZ (${elig.length} ชิ้น)`);
+    },
+    [mutateObjects, showToast]
+  );
+
+  const handleMatchBaseY = useCallback(
+    (sourceList: SceneObject[]) => {
+      const elig = sourceList.filter((o) => !o.locked);
+      if (elig.length < 2) return;
+      const bottomOf = (o: SceneObject) =>
+        o.type === 'spawn' || o.type === 'prop_tree' || o.csgRecipe
+          ? o.position[1]
+          : o.position[1] - Math.max(0.05, o.scale[1]) * 0.5;
+      const minBottom = Math.min(...elig.map(bottomOf));
+      const set = new Set(elig.map((o) => o.id));
+      mutateObjects((prev) =>
+        prev.map((o) => {
+          if (!set.has(o.id)) return o;
+          const halfH =
+            o.type === 'spawn' || o.type === 'prop_tree' || o.csgRecipe
+              ? 0
+              : Math.max(0.05, o.scale[1]) * 0.5;
+          return { ...o, position: [o.position[0], Number((minBottom + halfH).toFixed(2)), o.position[2]] };
+        })
+      );
+      showToast(`เรียงฐานวัตถุให้เสมอกัน (${elig.length} ชิ้น)`);
+    },
+    [mutateObjects, showToast]
+  );
+
+  const handleFlipX = useCallback(
+    (sourceList: SceneObject[]) => {
+      const elig = sourceList.filter((o) => !o.locked);
+      if (elig.length === 0) return;
+      const cx = elig.reduce((acc, o) => acc + o.position[0], 0) / elig.length;
+      const set = new Set(elig.map((o) => o.id));
+      mutateObjects((prev) =>
+        prev.map((o) =>
+          set.has(o.id)
+            ? {
+                ...o,
+                position: [Number((2 * cx - o.position[0]).toFixed(2)), o.position[1], o.position[2]],
+                rotation: [o.rotation[0], Number((-o.rotation[1]).toFixed(4)), o.rotation[2]],
+              }
+            : o
+        )
+      );
+      showToast(`กลับด้านแนวแกน X (${elig.length} ชิ้น)`);
+    },
+    [mutateObjects, showToast]
   );
 
   // Studio keyboard shortcuts in Editor Mode
@@ -985,13 +1495,38 @@ export default function App() {
         else handleUndo();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && selectedId) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && mode === 'scene') {
         e.preventDefault();
-        handleDuplicateObject(selectedId);
+        const selectable = projectRef.current.objects.filter((o) => !o.locked && o.visible).map((o) => o.id);
+        handleSelectMany(selectable, selectable[selectable.length - 1] ?? null);
         return;
       }
-      if (e.key === 'Delete' && selectedId && mode === 'scene') {
-        handleDeleteObject(selectedId);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+        const activeIds = selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
+        if (activeIds.length > 0) {
+          e.preventDefault();
+          if (activeIds.length > 1) handleDuplicateSelectedBatch(activeIds);
+          else handleDuplicateObject(activeIds[0]);
+        }
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l' && mode === 'scene') {
+        e.preventDefault();
+        setTransformSpace((prev) => {
+          const next = prev === 'world' ? 'local' : 'world';
+          showToast(`Transform Space: ${next === 'local' ? 'Local' : 'World'}`);
+          return next;
+        });
+        return;
+      }
+      if (e.key === 'Escape' && mode === 'scene') {
+        handleSelectMany([], null);
+        return;
+      }
+      if (e.key === 'Delete' && mode === 'scene') {
+        const activeIds = selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
+        if (activeIds.length > 1) handleDeleteBatch(activeIds);
+        else if (activeIds.length === 1) handleDeleteObject(activeIds[0]);
       } else if (e.key.toLowerCase() === 'w' && mode === 'scene') {
         setGizmoMode('translate');
       } else if (e.key.toLowerCase() === 'e' && mode === 'scene') {
@@ -1004,12 +1539,30 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedId, mode, handleUndo, handleRedo, handleDuplicateObject, handleDeleteObject]);
+  }, [
+    selectedId,
+    selectedIds,
+    mode,
+    handleUndo,
+    handleRedo,
+    handleDuplicateObject,
+    handleDuplicateSelectedBatch,
+    handleDeleteObject,
+    handleDeleteBatch,
+    handleSelectMany,
+    showToast,
+  ]);
 
   const selectedObject = useMemo(
     () => project.objects.find((o) => o.id === selectedId) ?? null,
     [project.objects, selectedId]
   );
+
+  const selectedObjects = useMemo(() => {
+    const ids = selectedIds.length > 0 ? selectedIds : selectedId ? [selectedId] : [];
+    const set = new Set(ids);
+    return project.objects.filter((o) => set.has(o.id));
+  }, [project.objects, selectedId, selectedIds]);
 
   const graphicsProfile = useMemo(
     () => deriveGraphicsProfile(project.graphicsLevel),
@@ -1031,8 +1584,14 @@ export default function App() {
 
   const handleTriggerTouch = useCallback(
     (tag: string, objectId: string) => {
-      pushLog({ level: 'event', source: 'Trigger', message: `แตะแท็ก "${tag}" (${objectId})` });
-      sandboxRef.current?.emit('touchTrigger', { tag, objectId });
+      const obj = projectRef.current.objects.find((o) => o.id === objectId);
+      const partName = obj?.name || '';
+      pushLog({
+        level: 'event',
+        source: 'Trigger',
+        message: `แตะแท็ก "${tag}"${partName ? ` · พาร์ท "${partName}"` : ''} (${objectId})`,
+      });
+      sandboxRef.current?.emit('touchTrigger', { tag, objectId, partName });
     },
     [pushLog]
   );
@@ -1097,6 +1656,7 @@ export default function App() {
       hasEditedInSessionRef.current = true;
       setProject(next);
       setSelectedId(null);
+      setSelectedIds([]);
       setUndoStack([]);
       setRedoStack([]);
       setMode('scene');
@@ -1245,40 +1805,90 @@ export default function App() {
     }
   };
 
-  // ---------- 1) LOBBY VIEW (Default Landing) ----------
-  if (appView === 'lobby') {
-    return (
-      <>
-        <GameLobby
-          creator={effectiveCreator}
-          authUser={authUser}
-          starterGames={starterGames}
-          localProjects={localProjects}
-          isOwned={isOwnedByMe}
-          onPlayStarter={(game) => enterPlayMode(game)}
-          onPlayLocal={handlePlayLocal}
-          onPlayPublishedWeb={handlePlayPublishedWeb}
-          onEditLocal={handleEditLocal}
-          onConfigureLocal={handleConfigureLocal}
-          onCreateNew={() => handleNewFromTemplate('blank')}
-          onOpenStorage={() => setShowSaveModal(true)}
-          onOpenWardrobe={() => setWardrobeOpen(true)}
-          onOpenAccount={() => openAccountModal('account')}
-          onOpenSettings={() => openAccountModal('settings')}
-          onOpenFriends={() => setShowFriendsModal(true)}
+  // Friends and profile belong to the main menu only.
+  const socialModals = (
+    <>
+      <FriendsModal
+        isOpen={showFriendsModal}
+        onClose={() => setShowFriendsModal(false)}
+        currentUserId={localUserId}
+        currentUsername={localUsername}
+        friends={friends}
+        requests={friendRequests}
+        allPlayers={leaderboardEntries}
+        onAcceptRequest={handleAcceptRequest}
+        onDeclineRequest={handleDeclineRequest}
+        onRemoveFriend={handleRemoveFriend}
+        onSendFriendRequest={handleSendFriendRequest}
+        onViewProfile={(entry) => {
+          setSelectedProfilePlayer(entry);
+          setShowProfileModal(true);
+        }}
+      />
+
+      <PlayerProfileModal
+        isOpen={showProfileModal}
+        onClose={() => {
+          setShowProfileModal(false);
+          setSelectedProfilePlayer(null);
+        }}
+        player={selectedProfilePlayer}
+        currentUserId={localUserId}
+        isFriend={friends.some((f) => f.userId === selectedProfilePlayer?.userId)}
+        onAddFriend={(userId, username, outfit) => handleAddFriend(userId, username, outfit)}
+        onRemoveFriend={handleRemoveFriend}
+        onCustomizeAvatar={() => setWardrobeOpen(true)}
+      />
+    </>
+  );
+
+  const detectedLanguage = detectedCountry
+    ? mapCountryToLanguage(detectedCountry)
+    : localGeo.language;
+
+  const renderActiveView = () => {
+    // ---------- 1) LOBBY VIEW (Default Landing) ----------
+    if (appView === 'lobby') {
+      return (
+        <>
+          <GameLobby
+            creator={effectiveCreator}
+            authUser={authUser}
+            starterGames={starterGames}
+            localProjects={localProjects}
+            friends={friends}
+            friendRequests={friendRequests}
+            equippedOutfit={equippedOutfit}
+            isOwned={isOwnedByMe}
+            onPlayStarter={(game) => enterPlayMode(game)}
+            onPlayLocal={handlePlayLocal}
+            onPlayPublishedWeb={handlePlayPublishedWeb}
+            onEditLocal={handleEditLocal}
+            onConfigureLocal={handleConfigureLocal}
+            onCreateNew={() => handleNewFromTemplate('blank')}
+            onOpenStorage={() => setShowSaveModal(true)}
+            onOpenWardrobe={() => setWardrobeOpen(true)}
+            onOpenAccount={() => openAccountModal('account')}
+            onOpenSettings={() => openAccountModal('settings')}
+            onOpenLanguage={() => openAccountModal('language')}
+            onOpenFriends={() => setShowFriendsModal(true)}
           onOpenProfile={() => {
             const me: LeaderboardEntry = {
               userId: localUserId,
               username: localUsername,
-              score: 1250,
-              kills: 14,
-              deaths: 3,
-              level: 12,
-              ping: 24,
+              score: 0,
+              kills: 0,
+              deaths: 0,
+              level: 1,
+              ping: 0,
               outfit: equippedOutfit,
-              status: 'ingame',
+              status: 'online',
             };
             setSelectedProfilePlayer(me);
+            setShowProfileModal(true);
+          }}
+          onViewFriendProfile={(entry) => {
+            setSelectedProfilePlayer(entry);
             setShowProfileModal(true);
           }}
           onToast={showToast}
@@ -1302,14 +1912,7 @@ export default function App() {
           authToken={authToken}
           settings={accountSettings}
           onClose={() => setAccountModalOpen(false)}
-          onAuthChange={(user, token) => {
-            setAuthUser(user);
-            setAuthToken(token);
-            if (user?.settings?.equippedOutfit) {
-              const clean = saveLocalEquippedOutfit(sanitizeOutfitClient(user.settings.equippedOutfit));
-              setEquippedOutfit(clean);
-            }
-          }}
+          onAuthChange={handleAuthChange}
           onUpdateSettings={handleUpdateAccountSettings}
           onDownloadGameBundle={
             isOwnedCurrent
@@ -1327,6 +1930,7 @@ export default function App() {
             currentOutfit={equippedOutfit}
             authToken={authToken}
             currentUsername={authUser?.username || null}
+            studioObjects={project.objects}
             onEquipOutfit={handleEquipOutfit}
             onClose={() => setWardrobeOpen(false)}
             onRequireLogin={() => {
@@ -1336,6 +1940,8 @@ export default function App() {
             onToast={showToast}
           />
         )}
+
+        {socialModals}
 
         {toast && (
           <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-md bg-[#181b22] border border-blue-500/50 text-xs text-slate-100 shadow-lg pointer-events-none whitespace-nowrap max-w-[90vw] truncate">
@@ -1386,77 +1992,49 @@ export default function App() {
           onStatsUpdate={setRenderStats}
         />
 
-        {/* Top-Right Social & Leaderboard Bar */}
-        <div className="absolute top-3 right-3 z-30 flex items-center gap-2 pointer-events-auto">
-          <button
-            type="button"
-            onClick={() => setShowLeaderboard((p) => !p)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer shadow-lg transition-colors ${
-              showLeaderboard
-                ? 'bg-amber-600/30 border-amber-500/60 text-amber-200'
-                : 'bg-[#181b22]/95 border-[#282e3a] hover:border-slate-500 text-slate-200'
-            }`}
-            title="Toggle Leaderboard (Tab)"
-          >
-            <span className="text-amber-400">🏆</span>
-            <span className="hidden sm:inline">Leaderboard</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowFriendsModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-xs font-semibold text-slate-200 cursor-pointer shadow-lg transition-colors"
-            title="Friends & Search"
-          >
-            <span className="text-indigo-400">👥</span>
-            <span className="hidden sm:inline">Friends</span>
-            {friendRequests.length > 0 && (
-              <span className="px-1.5 py-0.2 bg-red-600 text-white rounded-full text-[10px] font-bold">
-                {friendRequests.length}
-              </span>
+        {/* Unified Top-Right HUD Stack: HP + Controls Hint + Leaderboard toggle + collapsible panel (zero overlap) */}
+        <div className="absolute safe-top-right z-20 flex flex-col items-end gap-2 max-w-[48dvw] sm:max-w-none pointer-events-none">
+          <div className="flex items-center justify-end gap-1.5 flex-wrap pointer-events-auto">
+            {healthEnabled && (
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-[11px] font-mono-num">
+                <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400/40" />
+                <span className="text-slate-100">{playerHealth}</span>
+                <span className="text-slate-500">/{maxHp}</span>
+              </div>
             )}
-          </button>
+            <div className="hidden xl:flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-[11px] text-slate-300 font-mono-num">
+              <span>{renderStats.fps} FPS</span>
+              <span aria-hidden="true">·</span>
+              <span>{t('play.controlsHint')}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowLeaderboard((p) => !p)}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold cursor-pointer shadow-lg transition-colors whitespace-nowrap ${
+                showLeaderboard
+                  ? 'bg-amber-600/30 border-amber-500/60 text-amber-200'
+                  : 'bg-[#181b22]/95 border-[#282e3a] hover:border-slate-500 text-slate-200'
+              }`}
+              title="Leaderboard (Tab)"
+              aria-label="Leaderboard"
+            >
+              <span className="text-amber-400">🏆</span>
+              <span className="hidden sm:inline">Leaderboard</span>
+              <span className="text-[10px] font-mono-num opacity-80">{leaderboardEntries.length}</span>
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              const me: LeaderboardEntry = {
-                userId: localUserId,
-                username: localUsername,
-                score: 1250,
-                kills: 14,
-                deaths: 3,
-                level: 12,
-                ping: 24,
-                outfit: equippedOutfit,
-                status: 'ingame',
-              };
-              setSelectedProfilePlayer(me);
-              setShowProfileModal(true);
-            }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-xs font-semibold text-slate-200 cursor-pointer shadow-lg transition-colors"
-            title="My Profile ID"
-          >
-            <span className="text-emerald-400">👤</span>
-            <span className="hidden sm:inline">Profile</span>
-          </button>
+          <LeaderboardWidget
+            isOpen={showLeaderboard}
+            onClose={() => setShowLeaderboard(false)}
+            entries={leaderboardEntries}
+            currentUserId={localUserId}
+          />
         </div>
-
-        {/* Roblox-style Leaderboard Widget */}
-        <LeaderboardWidget
-          isOpen={showLeaderboard}
-          onClose={() => setShowLeaderboard(false)}
-          entries={leaderboardEntries}
-          currentUserId={localUserId}
-          onSelectPlayer={(entry) => {
-            setSelectedProfilePlayer(entry);
-            setShowProfileModal(true);
-          }}
-        />
 
         {/* Top-left Play Menu + ChatDrawer */}
 
-        <div className="absolute top-3 left-3 z-20 flex flex-col items-start gap-2 pointer-events-auto">
+        <div className="absolute safe-top-left z-20 flex flex-col items-start gap-2 max-w-[52dvw] sm:max-w-none pointer-events-auto">
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
@@ -1465,10 +2043,10 @@ export default function App() {
                 setAppView('lobby');
               }}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-xs text-slate-100 cursor-pointer whitespace-nowrap"
-              title="กลับหน้าเลือกเกม"
+              title={t('play.backLobby')}
             >
               <Home className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">หน้าเลือกเกม</span>
+              <span className="hidden sm:inline">{t('play.backLobby')}</span>
             </button>
 
             {isOwnedCurrent ? (
@@ -1476,18 +2054,18 @@ export default function App() {
                 type="button"
                 onClick={() => enterEditorMode(project, 'build')}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-xs text-slate-200 cursor-pointer whitespace-nowrap"
-                title="เปิดแก้ไขเกมของคุณในสตูดิโอ"
+                title={t('play.editGame')}
               >
                 <Wrench className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">แก้ไขเกม</span>
+                <span className="hidden sm:inline">{t('play.editGame')}</span>
               </button>
             ) : (
               <span
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/85 border border-[#282e3a] text-xs text-slate-400 select-none whitespace-nowrap"
-                title="ไม่สามารถแก้ไขหรือคัดลอกเกมที่ไม่ใช่ของคุณได้"
+                title={t('play.playOnly')}
               >
                 <Lock className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">เล่นเท่านั้น</span>
+                <span className="hidden sm:inline">{t('play.playOnly')}</span>
               </span>
             )}
 
@@ -1499,10 +2077,10 @@ export default function App() {
                   ? 'bg-blue-600/25 border-blue-500/60 text-blue-200'
                   : 'bg-[#181b22]/95 border-[#282e3a] hover:border-slate-500 text-slate-200'
               }`}
-              title="ตั้งค่ากราฟิกและความเร็วหันกล้อง"
+              title={t('play.settings')}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">ตั้งค่า</span>
+              <span className="hidden sm:inline">{t('play.settings')}</span>
             </button>
 
             <button
@@ -1542,7 +2120,7 @@ export default function App() {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
                   <Gauge className="w-3.5 h-3.5 text-sky-400" />
-                  <span>ตั้งค่าการแสดงผลและการควบคุม</span>
+                  <span>{t('play.quickSettingsTitle')}</span>
                 </div>
                 <button
                   type="button"
@@ -1554,19 +2132,14 @@ export default function App() {
               </div>
 
               <div className="space-y-1.5">
-                <div className="flex justify-between text-[11px] text-slate-300 font-mono-num">
-                  <span>คุณภาพรวม ({graphicsProfile.tierLabel})</span>
-                  <span>{graphicsProfile.level}/10</span>
-                </div>
-                <input
-                  type="range"
+                <NumericSlider
+                  label={`คุณภาพรวม (${graphicsProfile.tierLabel})`}
+                  value={graphicsProfile.level}
                   min={1}
                   max={10}
                   step={1}
-                  value={graphicsProfile.level}
-                  onChange={(e) => handleChangeGraphicsLevel(Number(e.target.value))}
-                  className="w-full accent-blue-500 h-2 cursor-pointer"
-                  aria-label="หลอดปรับคุณภาพรวม"
+                  unit="/10"
+                  onChange={(v) => handleChangeGraphicsLevel(Math.round(v))}
                 />
                 <div className="grid grid-cols-3 gap-2 pt-1 text-[10px]">
                   <div>
@@ -1587,24 +2160,105 @@ export default function App() {
               </div>
 
               <div className="pt-2.5 border-t border-[#282e3a] space-y-1.5">
-                <div className="flex justify-between text-[11px] text-slate-300 font-mono-num">
-                  <span>ความเร็วการหันกล้อง</span>
-                  <span className="text-blue-300">{cameraSensitivity.toFixed(2)}x</span>
-                </div>
-                <input
-                  type="range"
+                <NumericSlider
+                  label="ความเร็วการหันกล้อง"
+                  value={cameraSensitivity}
                   min={0.2}
                   max={2.5}
                   step={0.05}
-                  value={cameraSensitivity}
-                  onChange={(e) => handleChangeCameraSensitivity(Number(e.target.value))}
-                  className="w-full accent-blue-500 h-2 cursor-pointer"
-                  aria-label="ความเร็วการหันกล้อง"
+                  decimals={2}
+                  unit="x"
+                  onChange={(v) => handleChangeCameraSensitivity(v)}
                 />
                 <div className="flex justify-between text-[10px] text-slate-500 font-mono-num">
                   <span>ช้า (0.2x)</span>
                   <span>ปกติ (1.0x)</span>
                   <span>เร็ว (2.5x)</span>
+                </div>
+              </div>
+
+              <div className="pt-2.5 border-t border-[#282e3a] space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+                    <Globe className="w-3.5 h-3.5 text-sky-400" />
+                    <span>{t('play.languageLabel')}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleEnableAutoLanguage}
+                    className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer border ${
+                      languageMode === 'auto'
+                        ? 'bg-sky-600/25 border-sky-500/60 text-sky-200'
+                        : 'bg-[#1a1f29] border-[#282e3a] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Auto {detectedCountry ? `(${detectedCountry})` : ''}
+                  </button>
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {LANGUAGE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => handleSelectLanguage(opt.code)}
+                      className={`px-1.5 py-1 rounded text-[10px] font-medium cursor-pointer border truncate ${
+                        language === opt.code
+                          ? 'bg-blue-600/30 border-blue-500 text-white'
+                          : 'bg-[#111317] border-[#282e3a] text-slate-300 hover:border-slate-500'
+                      }`}
+                      title={opt.nativeName}
+                    >
+                      {opt.shortBadge} · {opt.nativeName}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-2.5 border-t border-[#282e3a] space-y-2">
+                <div className="text-[11px] font-semibold text-slate-200">
+                  Export / Deploy — ชวนเพื่อนเล่นเกมนี้
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const shareUrl =
+                        webShareUrl ||
+                        `${window.location.origin}/?play=${encodeURIComponent(project.id)}`;
+                      try {
+                        if (navigator.clipboard?.writeText) {
+                          await navigator.clipboard.writeText(shareUrl);
+                        } else {
+                          const ta = document.createElement('textarea');
+                          ta.value = shareUrl;
+                          ta.style.position = 'fixed';
+                          ta.style.opacity = '0';
+                          document.body.appendChild(ta);
+                          ta.select();
+                          document.execCommand('copy');
+                          document.body.removeChild(ta);
+                        }
+                        showToast('คัดลอกลิงก์ชวนเพื่อนเล่นเกมนี้แล้ว');
+                      } catch {
+                        showToast(`ลิงก์ห้องเกม: ${shareUrl}`);
+                      }
+                    }}
+                    className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>คัดลอกลิงก์ชวนเพื่อน</span>
+                  </button>
+                  {isOwnedCurrent && (
+                    <button
+                      type="button"
+                      disabled={publishingWeb}
+                      onClick={handlePublishToWeb}
+                      className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-[11px] font-semibold text-white cursor-pointer"
+                      title="อัปเดตด่านล่าสุดขึ้นเว็บก่อนแชร์ให้เพื่อน"
+                    >
+                      <span>{publishingWeb ? 'กำลังอัป...' : 'Deploy'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -1623,6 +2277,7 @@ export default function App() {
             onChatMessageEvent={handleChatEvent}
             onConfirmedMessage={handleConfirmedMessage}
             onConnectionReady={handleChatReady}
+            onClientIdReady={setLocalClientId}
             onRemotePlayersInit={(players) => {
               setActiveServerPlayers(players);
               viewportRef.current?.setRemotePlayers(players);
@@ -1648,29 +2303,9 @@ export default function App() {
           />
         </div>
 
-        {/* Top-right Controls Hint & HP Readout */}
-        <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
-          {healthEnabled && (
-            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-[11px] font-mono-num">
-              <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400/40" />
-              <span className="text-slate-100">{playerHealth}</span>
-              <span className="text-slate-500">/{maxHp}</span>
-            </div>
-          )}
-          <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-[11px] text-slate-300 font-mono-num">
-            <span>{renderStats.fps} FPS</span>
-            <span aria-hidden="true">·</span>
-            <span>WASD เดิน</span>
-            <span aria-hidden="true">·</span>
-            <span>Shift วิ่ง</span>
-            <span aria-hidden="true">·</span>
-            <span>Space กระโดด</span>
-          </div>
-        </div>
-
         {/* Dynamic Inventory Hotbar: hidden when empty, shows ONLY held items */}
         {project.systems.inventory.enabled && inventory.length > 0 && (
-          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#181b22]/95 border border-[#282e3a] max-w-[94vw] overflow-x-auto">
+          <div className="absolute safe-bottom left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#181b22]/95 border border-[#282e3a] max-w-[calc(100dvw-1rem)] overflow-x-auto">
             {inventory.map((item, idx) => {
               const isActive = idx === activeSlot;
               return (
@@ -1724,7 +2359,7 @@ export default function App() {
         {/* Staged Loading Overlay */}
         {showLoadingOverlay && (
           <LoadingOverlay
-            gameName={project.name}
+            gameName={localizeGameTitle(project.id, project.name, language)}
             thumbnail={project.thumbnail}
             stages={loadingStages}
             cacheStatusText={cacheStatusText}
@@ -1736,35 +2371,41 @@ export default function App() {
 
   // ---------- 3) ROBLOX STUDIO-STYLE EDITOR VIEW (Owned Games Only) ----------
   return (
-    <div className="min-h-dvh lg:h-dvh w-full flex flex-col bg-[#111317] text-[#f1f5f9] lg:overflow-hidden">
-      {/* Top Studio Tab Header */}
-      <header className="h-11 shrink-0 flex items-center justify-between gap-4 px-3 bg-[#181b22] border-b border-[#282e3a] select-none">
+    <div className="h-dvh w-full max-w-dvw flex flex-col bg-[#07080b] text-[#f8fafc] overflow-hidden safe-pt safe-pb">
+      {/* Top Studio Tab Header (KS = Studio Logo) */}
+      <header className="h-10 sm:h-11 shrink-0 flex items-center justify-between gap-2 sm:gap-4 safe-px bg-[#0d0f14] border-b border-[#202633] select-none overflow-hidden">
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setAppView('lobby')}
-            className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#20242d] hover:bg-[#2a303c] text-xs text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
-            title="กลับหน้าเลือกเกม"
+            className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#141821] hover:bg-[#1e2432] border border-[#202633] text-xs text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+            title={t('play.backLobby')}
           >
-            <Home className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">หน้าเลือกเกม</span>
+            <Home className="w-3.5 h-3.5 text-[#00a2ff]" />
+            <span className="hidden sm:inline">{t('play.backLobby')}</span>
           </button>
-          <span className="text-xs font-semibold tracking-tight text-slate-100 whitespace-nowrap">
-            KoraBox Studio
+          <img
+            src={KORABOX_STUDIO_LOGO}
+            alt="KoraBox Studio"
+            className="w-6 h-6 rounded-md object-cover bg-white border border-[#ff2a3c]/60 shrink-0"
+          />
+          <span className="text-xs font-bold tracking-tight whitespace-nowrap">
+            <span className="text-white">KoraBox </span>
+            <span className="text-[#ff2a3c]">Studio</span>
           </span>
         </div>
 
-        {/* Split Mode Switcher: "สร้าง/แก้ไข" vs "ปรับแต่งประสบการณ์" */}
+        {/* Split Mode Switcher: Create/Edit vs Experience Settings */}
         <nav className="flex items-center gap-1 overflow-x-auto h-full">
           <span className="hidden xl:inline text-[10px] font-semibold uppercase tracking-wider text-slate-500 px-2">
-            สร้าง/แก้ไข:
+            {t('studio.modeCreate')}
           </span>
           {[
-            { id: 'home' as const, label: 'หน้าหลัก' },
-            { id: 'model' as const, label: 'โมเดล' },
-            { id: 'logic' as const, label: 'ลอจิก & โค้ด' },
-            { id: 'animation' as const, label: 'อนิเมชั่น (Eclipse)' },
-            { id: 'ai' as const, label: 'เอไอ' },
+            { id: 'home' as const, label: t('studio.homeTab') },
+            { id: 'model' as const, label: t('studio.modelTab') },
+            { id: 'logic' as const, label: t('studio.logicTab') },
+            { id: 'animation' as const, label: t('studio.animTab') },
+            { id: 'ai' as const, label: t('studio.aiTab') },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -1773,31 +2414,31 @@ export default function App() {
               className={`h-full px-3 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
                 ribbonTab === tab.id
                   ? tab.id === 'ai'
-                    ? 'border-violet-400 text-violet-200 bg-violet-500/15'
-                    : 'border-blue-500 text-slate-100 bg-[#20242d]/60'
+                    ? 'border-[#ff2a3c] text-white bg-[#ff2a3c]/15'
+                    : 'border-[#00a2ff] text-white bg-[#00a2ff]/12'
                   : tab.id === 'ai'
-                  ? 'border-transparent text-violet-300/85 hover:text-violet-200'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
+                  ? 'border-transparent text-[#ff6b78] hover:text-white'
+                  : 'border-transparent text-slate-400 hover:text-white'
               }`}
             >
-              {tab.id === 'ai' && <Bot className="w-3.5 h-3.5 text-violet-300" />}
+              {tab.id === 'ai' && <Bot className="w-3.5 h-3.5 text-[#ff2a3c]" />}
               <span>{tab.label}</span>
             </button>
           ))}
 
-          <div className="w-px h-5 bg-[#282e3a] mx-1.5 shrink-0" />
+          <div className="w-px h-5 bg-[#202633] mx-1.5 shrink-0" />
 
           <button
             type="button"
             onClick={() => handleRibbonSwitch('systems')}
             className={`h-full px-3 flex items-center gap-1.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               ribbonTab === 'systems'
-                ? 'border-emerald-400 text-emerald-300 bg-emerald-500/10'
-                : 'border-transparent text-emerald-400/80 hover:text-emerald-300'
+                ? 'border-[#ff2a3c] text-white bg-[#ff2a3c]/15'
+                : 'border-transparent text-[#ff6b78] hover:text-white'
             }`}
           >
             <Sliders className="w-3.5 h-3.5" />
-            <span>ปรับแต่งประสบการณ์</span>
+            <span>{t('studio.systemsTab')}</span>
           </button>
         </nav>
 
@@ -1806,19 +2447,31 @@ export default function App() {
             type="button"
             onClick={() => setWardrobeOpen(true)}
             className="hidden sm:flex items-center gap-1 px-2 py-1.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-xs text-amber-200 whitespace-nowrap cursor-pointer"
-            title="ห้องแต่งตัว"
+            title={t('studio.wardrobe')}
           >
             <Shirt className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">ห้องแต่งตัว</span>
+            <span className="hidden lg:inline">{t('studio.wardrobe')}</span>
           </button>
           <button
             type="button"
             onClick={() => openAccountModal('account')}
             className="hidden sm:flex items-center gap-1.5 px-2 py-1.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-xs text-slate-200 whitespace-nowrap cursor-pointer"
-            title="บัญชีผู้ใช้"
+            title={t('nav.account')}
           >
             <User className="w-3.5 h-3.5 text-sky-400" />
-            <span className="max-w-[72px] truncate">{authUser ? authUser.username : 'บัญชี'}</span>
+            <span className="max-w-[72px] truncate">{authUser ? authUser.username : t('nav.account')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openAccountModal('language')}
+            className="flex items-center gap-1 px-2 py-1.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-xs text-sky-300 cursor-pointer"
+            title={t('settings.tabLanguage')}
+            aria-label={t('settings.tabLanguage')}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline text-[10px] font-bold">
+              {LANGUAGE_OPTIONS.find((o) => o.code === language)?.shortBadge || 'TH'}
+            </span>
           </button>
           <FullscreenButton
             onToast={showToast}
@@ -1828,8 +2481,8 @@ export default function App() {
             type="button"
             onClick={() => openAccountModal('settings')}
             className="p-1.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-slate-200 cursor-pointer"
-            title="ตั้งค่านอกเกม"
-            aria-label="ตั้งค่านอกเกม"
+            title={t('nav.settings')}
+            aria-label={t('nav.settings')}
           >
             <Settings className="w-3.5 h-3.5" />
           </button>
@@ -1837,24 +2490,25 @@ export default function App() {
             type="button"
             onClick={() => setShowSaveModal(true)}
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-xs font-medium text-slate-200 whitespace-nowrap cursor-pointer"
-            title={dirtySaveState === 'saved' ? 'บันทึกลงเครื่องแล้ว' : 'กำลังบันทึก...'}
+            title={dirtySaveState === 'saved' ? 'Saved' : 'Saving...'}
           >
             <Save className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">บันทึก / คลาวด์</span>
+            <span className="hidden sm:inline">{t('studio.saveCloud')}</span>
           </button>
           <button
             type="button"
             onClick={() => enterPlayMode(project)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 whitespace-nowrap cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-bold text-white bg-gradient-to-r from-[#00a2ff] to-[#ff2a3c] hover:brightness-110 whitespace-nowrap cursor-pointer shadow-sm"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
-            <span>ทดลองเล่น</span>
+            <span>{t('studio.testPlay')}</span>
           </button>
         </div>
       </header>
+      <div className="h-[2px] w-full brand-split-bar shrink-0" />
 
       {/* Roblox Studio Ribbon Command Bar */}
-      <div className="h-14 shrink-0 flex items-center gap-3 px-3 bg-[#14171d] border-b border-[#282e3a] overflow-x-auto select-none">
+      <div className="h-12 sm:h-14 shrink-0 flex items-center gap-2 sm:gap-3 safe-px bg-[#0a0c10] border-b border-[#202633] overflow-x-auto select-none">
         {ribbonTab === 'home' && (
           <>
             {/* History Group */}
@@ -1864,29 +2518,29 @@ export default function App() {
                 disabled={undoStack.length === 0}
                 onClick={handleUndo}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded hover:bg-[#20242d] text-slate-300 disabled:opacity-30 cursor-pointer"
-                title="ย้อนกลับ (Ctrl+Z)"
+                title="Undo (Ctrl+Z)"
               >
                 <Undo2 className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">ย้อน</span>
+                <span className="text-[10px] mt-0.5">{t('studio.undo')}</span>
               </button>
               <button
                 type="button"
                 disabled={redoStack.length === 0}
                 onClick={handleRedo}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded hover:bg-[#20242d] text-slate-300 disabled:opacity-30 cursor-pointer"
-                title="ทำซ้ำ (Ctrl+Shift+Z)"
+                title="Redo (Ctrl+Shift+Z)"
               >
                 <Redo2 className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">ทำซ้ำ</span>
+                <span className="text-[10px] mt-0.5">{t('studio.redo')}</span>
               </button>
             </div>
 
             {/* Transform Tools Group */}
             <div className="flex items-center gap-1 pr-3 border-r border-[#282e3a] shrink-0">
               {[
-                { id: 'translate' as const, label: 'ย้าย', icon: Move },
-                { id: 'rotate' as const, label: 'หมุน', icon: RotateCw },
-                { id: 'scale' as const, label: 'ขนาด', icon: Maximize2 },
+                { id: 'translate' as const, label: t('studio.move'), icon: Move },
+                { id: 'rotate' as const, label: t('studio.rotate'), icon: RotateCw },
+                { id: 'scale' as const, label: t('studio.scale'), icon: Maximize2 },
               ].map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -1909,6 +2563,29 @@ export default function App() {
               >
                 <Grid className="w-4 h-4" />
                 <span className="text-[10px] mt-0.5">{snapEnabled ? `${snapStep}m` : 'Snap'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMultiSelectMode((prev) => {
+                    const next = !prev;
+                    showToast(
+                      next
+                        ? 'เปิดโหมดเลือกหลายชิ้นแล้ว (แตะวัตถุทีละชิ้นเพื่อเพิ่ม/ลด)'
+                        : 'ปิดโหมดเลือกหลายชิ้นแล้ว'
+                    );
+                    return next;
+                  });
+                }}
+                className={`flex flex-col items-center justify-center w-14 h-11 rounded cursor-pointer transition-colors ${
+                  multiSelectMode
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-300 hover:bg-[#20242d]'
+                }`}
+                title={t('studio.multiPick')}
+              >
+                <CheckSquare className="w-4 h-4" />
+                <span className="text-[10px] mt-0.5">{t('studio.multiPick')}</span>
               </button>
             </div>
 
@@ -1941,27 +2618,48 @@ export default function App() {
                 disabled={!selectedId}
                 onClick={() => selectedId && viewportRef.current?.focusObject(selectedId)}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-slate-300 hover:bg-[#20242d] disabled:opacity-30 cursor-pointer"
+                title="Focus (F)"
               >
                 <Crosshair className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">โฟกัส</span>
+                <span className="text-[10px] mt-0.5">{t('studio.focus')}</span>
               </button>
               <button
                 type="button"
-                disabled={!selectedId}
-                onClick={() => selectedId && handleDuplicateObject(selectedId)}
+                disabled={selectedObjects.length === 0}
+                onClick={() => {
+                  const ids = selectedObjects.map((o) => o.id);
+                  if (ids.length > 1) handleDuplicateSelectedBatch(ids);
+                  else if (ids.length === 1) handleDuplicateObject(ids[0]);
+                }}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-slate-300 hover:bg-[#20242d] disabled:opacity-30 cursor-pointer"
+                title="Duplicate (Ctrl+D)"
               >
                 <Copy className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">สำเนา</span>
+                <span className="text-[10px] mt-0.5">{t('studio.duplicate')}</span>
               </button>
               <button
                 type="button"
-                disabled={!selectedId}
-                onClick={() => selectedId && handleDeleteObject(selectedId)}
+                disabled={selectedObjects.length === 0}
+                onClick={() => handleDropToGround(selectedObjects.map((o) => o.id))}
+                className="flex flex-col items-center justify-center w-12 h-11 rounded text-sky-300 hover:bg-sky-500/15 disabled:opacity-30 cursor-pointer"
+                title={t('studio.dropGround')}
+              >
+                <ArrowDownToLine className="w-4 h-4" />
+                <span className="text-[10px] mt-0.5">{t('studio.dropGround')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedObjects.length === 0}
+                onClick={() => {
+                  const ids = selectedObjects.map((o) => o.id);
+                  if (ids.length > 1) handleDeleteBatch(ids);
+                  else if (ids.length === 1) handleDeleteObject(ids[0]);
+                }}
                 className="flex flex-col items-center justify-center w-12 h-11 rounded text-slate-300 hover:bg-red-500/15 hover:text-red-400 disabled:opacity-30 cursor-pointer"
+                title="Delete"
               >
                 <Trash2 className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">ลบ</span>
+                <span className="text-[10px] mt-0.5">{t('studio.delete')}</span>
               </button>
             </div>
           </>
@@ -1969,87 +2667,283 @@ export default function App() {
 
         {ribbonTab === 'model' && (
           <>
-            <div className="flex items-center gap-1 pr-3 border-r border-[#282e3a] shrink-0">
+            {/* Expanded Roblox Studio Primitive Parts + Gameplay Objects */}
+            <div className="flex items-center gap-0.5 pr-2.5 border-r border-[#282e3a] shrink-0">
               {[
-                { type: 'block' as const, label: 'บล็อก', icon: Box },
-                { type: 'sphere' as const, label: 'ทรงกลม', icon: Circle },
-                { type: 'cylinder' as const, label: 'กระบอก', icon: Cylinder },
-                { type: 'wedge' as const, label: 'ทางลาด', icon: Triangle },
-                { type: 'prop_tree' as const, label: 'ต้นไม้', icon: Trees },
-                { type: 'light' as const, label: 'ไฟจุด', icon: Lightbulb },
-                { type: 'spawn' as const, label: 'จุดเกิด', icon: Flag },
+                { type: 'block' as const, label: 'Block', icon: Box },
+                { type: 'sphere' as const, label: 'Sphere', icon: Circle },
+                { type: 'cylinder' as const, label: 'Cylinder', icon: Cylinder },
+                { type: 'wedge' as const, label: 'Wedge', icon: Triangle },
+                { type: 'corner_wedge' as const, label: 'Corner', icon: Triangle },
+                { type: 'cone' as const, label: 'Cone', icon: Cone },
+                { type: 'torus' as const, label: 'Torus', icon: Donut },
+                { type: 'arch' as const, label: 'Arch', icon: Landmark },
+                { type: 'stairs' as const, label: 'Stairs', icon: ArrowDownToLine },
+                { type: 'prop_tree' as const, label: 'Tree', icon: Trees },
+                { type: 'light' as const, label: 'Light', icon: Lightbulb },
+                { type: 'spawn' as const, label: 'Spawn', icon: Flag },
                 { type: 'trigger' as const, label: 'Trigger', icon: Sparkles },
-                { type: 'collectible' as const, label: 'ของเก็บ', icon: Gem },
+                { type: 'collectible' as const, label: 'Coin', icon: Gem },
               ].map(({ type, label, icon: Icon }) => (
                 <button
                   key={type}
                   type="button"
                   onClick={() => handleAddObject(type)}
-                  className="flex flex-col items-center justify-center w-13 h-11 rounded text-slate-300 hover:bg-[#20242d] cursor-pointer"
+                  className="flex flex-col items-center justify-center w-11 h-11 rounded text-slate-300 hover:bg-[#20242d] cursor-pointer"
+                  title={label}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span className="text-[10px] mt-0.5">{label}</span>
+                  <Icon className="w-3.5 h-3.5" />
+                  <span className="text-[9px] mt-0.5 truncate max-w-[42px]">{label}</span>
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-1 pr-3 border-r border-[#282e3a] shrink-0">
+
+            {/* Selection + Local/World Transform Space */}
+            <div className="flex items-center gap-1 pr-2.5 border-r border-[#282e3a] shrink-0">
               <button
                 type="button"
-                disabled={!selectedObject || !isCsgSupportedObject(selectedObject)}
+                onClick={() => {
+                  setMultiSelectMode((prev) => {
+                    const next = !prev;
+                    showToast(
+                      next
+                        ? 'เปิดโหมดเลือกหลายชิ้นแล้ว (แตะวัตถุทีละชิ้นเพื่อเพิ่ม/ลด)'
+                        : 'ปิดโหมดเลือกหลายชิ้นแล้ว'
+                    );
+                    return next;
+                  });
+                }}
+                className={`flex flex-col items-center justify-center w-13 h-11 rounded cursor-pointer transition-colors ${
+                  multiSelectMode
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-300 hover:bg-[#20242d]'
+                }`}
+                title={t('studio.multiPick')}
+              >
+                <CheckSquare className="w-4 h-4" />
+                <span className="text-[9px] mt-0.5">{t('studio.multiPick')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const selectable = project.objects.filter((o) => !o.locked && o.visible).map((o) => o.id);
+                  handleSelectMany(selectable, selectable[selectable.length - 1] ?? null);
+                  showToast(`${selectable.length}`);
+                }}
+                className="flex flex-col items-center justify-center w-12 h-11 rounded text-sky-300 hover:bg-sky-500/15 cursor-pointer"
+                title="Select All (Ctrl+A)"
+              >
+                <CheckSquare className="w-4 h-4" />
+                <span className="text-[9px] mt-0.5">{t('studio.selectAll')}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() =>
-                  selectedObject &&
-                  isCsgSupportedObject(selectedObject) &&
-                  handleUpdateObject(selectedObject.id, { negate: !selectedObject.negate })
+                  setTransformSpace((prev) => {
+                    const next = prev === 'world' ? 'local' : 'world';
+                    showToast(`Transform Space: ${next === 'local' ? 'Local' : 'World'}`);
+                    return next;
+                  })
                 }
-                className={`flex flex-col items-center justify-center w-14 h-11 rounded disabled:opacity-30 cursor-pointer ${
-                  selectedObject?.negate
+                className={`flex flex-col items-center justify-center w-12 h-11 rounded cursor-pointer transition-colors ${
+                  transformSpace === 'local'
+                    ? 'bg-amber-600/25 text-amber-300 border border-amber-500/40'
+                    : 'text-slate-300 hover:bg-[#20242d]'
+                }`}
+                title="World / Local Space (Ctrl+L)"
+              >
+                <Globe className="w-4 h-4" />
+                <span className="text-[9px] mt-0.5">
+                  {transformSpace === 'local' ? t('studio.spaceLocal') : t('studio.spaceWorld')}
+                </span>
+              </button>
+            </div>
+
+            {/* Solid Modeling CSG Group (Union / Intersect / Negate / Separate) */}
+            <div className="flex items-center gap-1 pr-2.5 border-r border-[#282e3a] shrink-0">
+              <button
+                type="button"
+                disabled={selectedObjects.filter((o) => isCsgSupportedObject(o) && !o.locked).length < 2}
+                onClick={() => handleCombineCsg('union', selectedObjects)}
+                className="flex flex-col items-center justify-center w-12 h-11 rounded text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-30 cursor-pointer"
+                title="รวมพาร์ท 2+ ชิ้นเป็นโมเดลเดียว (Union)"
+              >
+                <Combine className="w-4 h-4" />
+                <span className="text-[9px] mt-0.5">{t('studio.union')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedObjects.filter((o) => isCsgSupportedObject(o) && !o.locked).length < 2}
+                onClick={() => handleCombineCsg('intersect', selectedObjects)}
+                className="flex flex-col items-center justify-center w-12 h-11 rounded text-cyan-300 hover:bg-cyan-500/15 disabled:opacity-30 cursor-pointer"
+                title="เก็บเฉพาะส่วนที่ซ้อนทับกัน (Intersect)"
+              >
+                <Blend className="w-4 h-4" />
+                <span className="text-[9px] mt-0.5">{t('studio.intersect')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedObjects.filter((o) => isCsgSupportedObject(o)).length === 0}
+                onClick={() => {
+                  const elig = selectedObjects.filter((o) => isCsgSupportedObject(o));
+                  if (elig.length === 0) return;
+                  const nextNeg = !elig.every((o) => o.negate);
+                  handleUpdateBatch(
+                    elig.map((o) => o.id),
+                    { negate: nextNeg }
+                  );
+                }}
+                className={`flex flex-col items-center justify-center w-12 h-11 rounded disabled:opacity-30 cursor-pointer ${
+                  selectedObjects.some((o) => o.negate)
                     ? 'bg-rose-600/25 text-rose-300 border border-rose-500/40'
                     : 'text-slate-300 hover:bg-[#20242d]'
                 }`}
                 title="ตั้งพาร์ทเป็น Negate เพื่อกัดตัดพาร์ทอื่นที่ซ้อนอยู่"
               >
                 <Scissors className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">Negate</span>
+                <span className="text-[9px] mt-0.5">{t('studio.negate')}</span>
               </button>
               <button
                 type="button"
-                disabled={!selectedObject}
-                onClick={() =>
-                  selectedObject && handleUpdateObject(selectedObject.id, { anchored: !selectedObject.anchored })
-                }
-                className={`flex flex-col items-center justify-center w-14 h-11 rounded disabled:opacity-30 cursor-pointer ${
-                  selectedObject?.anchored ? 'bg-blue-600/20 text-blue-300' : 'text-slate-300 hover:bg-[#20242d]'
+                disabled={!selectedObject?.csgRecipe}
+                onClick={() => selectedObject && handleSeparateCsg(selectedObject.id)}
+                className="flex flex-col items-center justify-center w-12 h-11 rounded text-amber-300 hover:bg-amber-500/15 disabled:opacity-30 cursor-pointer"
+                title="แยก Union / Intersect กลับเป็นพาร์ทแยกชิ้น"
+              >
+                <Split className="w-4 h-4" />
+                <span className="text-[9px] mt-0.5">{t('studio.separate')}</span>
+              </button>
+            </div>
+
+            {/* Alignment + Quick Colors + Physics Toggles */}
+            <div className="flex items-center gap-1 pr-2.5 border-r border-[#282e3a] shrink-0">
+              <button
+                type="button"
+                disabled={selectedObjects.filter((o) => !o.locked).length < 2}
+                onClick={() => handleAlignCenterXZ(selectedObjects)}
+                className="flex flex-col items-center justify-center w-12 h-11 rounded text-slate-300 hover:bg-[#20242d] disabled:opacity-30 cursor-pointer"
+                title={t('studio.alignCenter')}
+              >
+                <AlignCenterHorizontal className="w-4 h-4" />
+                <span className="text-[9px] mt-0.5">{t('studio.alignCenter')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedObjects.filter((o) => !o.locked).length < 2}
+                onClick={() => handleMatchBaseY(selectedObjects)}
+                className="flex flex-col items-center justify-center w-12 h-11 rounded text-slate-300 hover:bg-[#20242d] disabled:opacity-30 cursor-pointer"
+                title={t('studio.matchGround')}
+              >
+                <ArrowDownToLine className="w-4 h-4" />
+                <span className="text-[9px] mt-0.5">{t('studio.matchGround')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedObjects.filter((o) => !o.locked).length === 0}
+                onClick={() => handleFlipX(selectedObjects)}
+                className="flex flex-col items-center justify-center w-11 h-11 rounded text-slate-300 hover:bg-[#20242d] disabled:opacity-30 cursor-pointer"
+                title={t('studio.flipX')}
+              >
+                <FlipHorizontal2 className="w-4 h-4" />
+                <span className="text-[9px] mt-0.5">{t('studio.flipX')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedObjects.length === 0}
+                onClick={() => handleDropToGround(selectedObjects.map((o) => o.id))}
+                className="flex flex-col items-center justify-center w-11 h-11 rounded text-slate-300 hover:bg-[#20242d] disabled:opacity-30 cursor-pointer"
+                title="Drop to Ground (Y=0)"
+              >
+                <ArrowDownToLine className="w-4 h-4 text-sky-300" />
+                <span className="text-[9px] mt-0.5">{t('studio.dropGround')}</span>
+              </button>
+
+              {/* Quick Paint Color Swatches */}
+              <div className="grid grid-cols-4 gap-1 px-1.5 py-1 rounded bg-[#111317] border border-[#242a36]">
+                {[
+                  '#ef4444',
+                  '#f59e0b',
+                  '#10b981',
+                  '#06b6d4',
+                  '#3b82f6',
+                  '#8b5cf6',
+                  '#f8fafc',
+                  '#334155',
+                ].map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    disabled={selectedObjects.length === 0}
+                    onClick={() =>
+                      handleUpdateBatch(
+                        selectedObjects.map((o) => o.id),
+                        (o) => ({ material: { ...o.material, color: hex } })
+                      )
+                    }
+                    className="w-3.5 h-3.5 rounded-sm border border-white/25 hover:scale-110 transition-transform disabled:opacity-30 cursor-pointer"
+                    style={{ backgroundColor: hex }}
+                    title={`Color ${hex}`}
+                  />
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={selectedObjects.length === 0}
+                onClick={() => {
+                  const ids = selectedObjects.map((o) => o.id);
+                  const nextVal = !selectedObjects.every((o) => o.anchored);
+                  handleUpdateBatch(ids, { anchored: nextVal });
+                }}
+                className={`flex flex-col items-center justify-center w-11 h-11 rounded disabled:opacity-30 cursor-pointer ${
+                  selectedObjects.length > 0 && selectedObjects.every((o) => o.anchored)
+                    ? 'bg-blue-600/20 text-blue-300'
+                    : 'text-slate-300 hover:bg-[#20242d]'
                 }`}
               >
                 <Anchor className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">Anchor</span>
+                <span className="text-[9px] mt-0.5">{t('studio.anchor')}</span>
               </button>
               <button
                 type="button"
-                disabled={!selectedObject}
-                onClick={() =>
-                  selectedObject && handleUpdateObject(selectedObject.id, { collidable: !selectedObject.collidable })
-                }
-                className={`flex flex-col items-center justify-center w-14 h-11 rounded disabled:opacity-30 cursor-pointer ${
-                  selectedObject?.collidable ? 'bg-emerald-600/20 text-emerald-300' : 'text-slate-300 hover:bg-[#20242d]'
+                disabled={selectedObjects.length === 0}
+                onClick={() => {
+                  const ids = selectedObjects.map((o) => o.id);
+                  const nextVal = !selectedObjects.every((o) => o.collidable);
+                  handleUpdateBatch(ids, { collidable: nextVal });
+                }}
+                className={`flex flex-col items-center justify-center w-11 h-11 rounded disabled:opacity-30 cursor-pointer ${
+                  selectedObjects.length > 0 && selectedObjects.every((o) => o.collidable)
+                    ? 'bg-emerald-600/20 text-emerald-300'
+                    : 'text-slate-300 hover:bg-[#20242d]'
                 }`}
               >
                 <Shield className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">Collide</span>
+                <span className="text-[9px] mt-0.5">{t('studio.collide')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleRibbonSwitch('systems')}
-                className="flex flex-col items-center justify-center w-16 h-11 rounded text-amber-300 hover:bg-amber-500/15 cursor-pointer"
-                title="ปรับแต่งโลก ท้องฟ้า สีแสง และบรรยากาศ"
+                className="flex flex-col items-center justify-center w-13 h-11 rounded text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+                title={t('studio.worldLight')}
               >
                 <Sun className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">โลก & แสง</span>
+                <span className="text-[9px] mt-0.5">{t('studio.worldLight')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  const shapes = new Set(['block', 'sphere', 'cylinder', 'wedge']);
+                  const shapes = new Set([
+                    'block',
+                    'sphere',
+                    'cylinder',
+                    'wedge',
+                    'corner_wedge',
+                    'cone',
+                    'torus',
+                    'arch',
+                    'stairs',
+                  ]);
                   const sourceObjs =
                     selectedObject && shapes.has(selectedObject.type)
                       ? [selectedObject]
@@ -2078,11 +2972,11 @@ export default function App() {
                   });
                   showToast(`บันทึก "${modelName}" เข้าคลังชุด 3D แล้ว`);
                 }}
-                className="flex flex-col items-center justify-center w-16 h-11 rounded text-cyan-300 hover:bg-cyan-500/15 cursor-pointer"
-                title="บันทึกชิ้นส่วนที่เลือก (หรือโมเดลในฉาก) ไปจัดวางเป็นชุด 3D ในห้องแต่งตัว"
+                className="flex flex-col items-center justify-center w-14 h-11 rounded text-cyan-300 hover:bg-cyan-500/15 cursor-pointer"
+                title={t('studio.sendOutfit')}
               >
                 <Shirt className="w-4 h-4" />
-                <span className="text-[10px] mt-0.5">ส่งเป็นชุด 3D</span>
+                <span className="text-[9px] mt-0.5">{t('studio.sendOutfit')}</span>
               </button>
             </div>
             <div className="flex items-center gap-2 shrink-0 text-[10px] text-slate-400">
@@ -2183,10 +3077,10 @@ export default function App() {
                     ? 'bg-blue-600/20 text-blue-300'
                     : 'hover:bg-[#20242d] text-slate-400'
                 }`}
-                title="นำเข้าภาพ/เสียง/โมเดล และเทกเจอร์"
+                title={t('studio.assets')}
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline">นำเข้า & เทกเจอร์</span>
+                <span className="hidden lg:inline">{t('studio.assets')}</span>
               </button>
               <button
                 type="button"
@@ -2199,10 +3093,10 @@ export default function App() {
                     ? 'bg-blue-600/20 text-blue-300'
                     : 'hover:bg-[#20242d] text-slate-400'
                 }`}
-                title="Toolbox"
+                title={t('studio.toolbox')}
               >
                 <Package className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline">Toolbox</span>
+                <span className="hidden lg:inline">{t('studio.toolbox')}</span>
               </button>
               <button
                 type="button"
@@ -2215,10 +3109,10 @@ export default function App() {
                     ? 'bg-blue-600/20 text-blue-300'
                     : 'hover:bg-[#20242d] text-slate-400'
                 }`}
-                title="Explorer"
+                title={t('studio.explorer')}
               >
                 <FolderTree className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline">Explorer</span>
+                <span className="hidden lg:inline">{t('studio.explorer')}</span>
               </button>
               <button
                 type="button"
@@ -2247,87 +3141,136 @@ export default function App() {
       </div>
 
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col md:flex-row min-h-0 relative overflow-y-auto lg:overflow-hidden">
+      <main className="flex-1 flex flex-col md:flex-row min-h-0 min-w-0 relative overflow-hidden">
         {mode === 'scene' && (
           <>
             {showLeftDock && (
-              <div className="flex flex-col w-full md:w-auto max-h-72 md:max-h-none overflow-y-auto md:overflow-visible md:h-full shrink-0 border-b md:border-b-0 border-[#282e3a]">
-                {leftDockTab === 'explorer' ? (
-                  <ExplorerPanel
-                    objects={project.objects}
-                    selectedId={selectedId}
-                    onSelect={setSelectedId}
-                    onAddObject={handleAddObject}
-                    onToggleVisible={(id) => {
-                      const obj = project.objects.find((o) => o.id === id);
-                      if (obj) handleUpdateObject(id, { visible: !obj.visible });
-                    }}
-                    onToggleLock={(id) => {
-                      const obj = project.objects.find((o) => o.id === id);
-                      if (obj) handleUpdateObject(id, { locked: !obj.locked });
-                    }}
-                    onDuplicate={handleDuplicateObject}
-                    onDelete={handleDeleteObject}
-                  />
-                ) : leftDockTab === 'assets' ? (
-                  <AssetsPanel
-                    selectedObject={selectedObject}
-                    customJumpAudioId={project.systems.audio?.customJumpAudioId}
-                    ambientAudioId={project.systems.audio?.ambientAudioId}
-                    onApplyTextureToSelected={(patch) => {
-                      if (selectedObject) handleUpdateObject(selectedObject.id, patch);
-                    }}
-                    onInsertObjects={handleInsertObjects}
-                    onAssignJumpAudio={(customJumpAudioId) =>
-                      markProjectEdited((p) => ({
-                        ...p,
-                        systems: {
-                          ...p.systems,
-                          audio: {
-                            enabled: p.systems.audio?.enabled ?? true,
-                            footstepsEnabled: p.systems.audio?.footstepsEnabled ?? true,
-                            jumpSoundEnabled: p.systems.audio?.jumpSoundEnabled ?? true,
-                            volume: p.systems.audio?.volume ?? 0.65,
-                            ambientAudioId: p.systems.audio?.ambientAudioId,
-                            customJumpAudioId,
+              <>
+                <div
+                  style={
+                    isDesktopViewport
+                      ? { width: `${leftDockWidth}px` }
+                      : { height: `${leftDockHeightPct}dvh` }
+                  }
+                  className="flex flex-col w-full md:h-full overflow-y-auto md:overflow-hidden shrink-0 border-b md:border-b-0 md:border-r border-[#282e3a]"
+                >
+                  {leftDockTab === 'explorer' ? (
+                    <ExplorerPanel
+                      objects={project.objects}
+                      selectedId={selectedId}
+                      selectedIds={selectedIds}
+                      multiSelectMode={multiSelectMode}
+                      onToggleMultiSelectMode={() => {
+                        setMultiSelectMode((prev) => {
+                          const next = !prev;
+                          showToast(
+                            next
+                              ? 'เปิดโหมดเลือกหลายชิ้นแล้ว (แตะเพื่อเพิ่ม/ลดทีละชิ้น)'
+                              : 'ปิดโหมดเลือกหลายชิ้นแล้ว'
+                          );
+                          return next;
+                        });
+                      }}
+                      onSelect={handleSelectSingle}
+                      onSelectMany={handleSelectMany}
+                      onAddObject={handleAddObject}
+                      onToggleVisible={(id) => {
+                        const obj = project.objects.find((o) => o.id === id);
+                        if (obj) handleUpdateObject(id, { visible: !obj.visible });
+                      }}
+                      onToggleLock={(id) => {
+                        const obj = project.objects.find((o) => o.id === id);
+                        if (obj) handleUpdateObject(id, { locked: !obj.locked });
+                      }}
+                      onDuplicate={handleDuplicateObject}
+                      onDelete={handleDeleteObject}
+                    />
+                  ) : leftDockTab === 'assets' ? (
+                    <AssetsPanel
+                      selectedObject={selectedObject}
+                      customJumpAudioId={project.systems.audio?.customJumpAudioId}
+                      ambientAudioId={project.systems.audio?.ambientAudioId}
+                      onApplyTextureToSelected={(patch) => {
+                        if (selectedObject) handleUpdateObject(selectedObject.id, patch);
+                      }}
+                      onInsertObjects={handleInsertObjects}
+                      onAssignJumpAudio={(customJumpAudioId) =>
+                        markProjectEdited((p) => ({
+                          ...p,
+                          systems: {
+                            ...p.systems,
+                            audio: {
+                              enabled: p.systems.audio?.enabled ?? true,
+                              footstepsEnabled: p.systems.audio?.footstepsEnabled ?? true,
+                              jumpSoundEnabled: p.systems.audio?.jumpSoundEnabled ?? true,
+                              volume: p.systems.audio?.volume ?? 0.65,
+                              ambientAudioId: p.systems.audio?.ambientAudioId,
+                              customJumpAudioId,
+                            },
                           },
-                        },
-                        updatedAt: Date.now(),
-                      }))
-                    }
-                    onAssignAmbientAudio={(ambientAudioId) =>
-                      markProjectEdited((p) => ({
-                        ...p,
-                        systems: {
-                          ...p.systems,
-                          audio: {
-                            enabled: p.systems.audio?.enabled ?? true,
-                            footstepsEnabled: p.systems.audio?.footstepsEnabled ?? true,
-                            jumpSoundEnabled: p.systems.audio?.jumpSoundEnabled ?? true,
-                            volume: p.systems.audio?.volume ?? 0.65,
-                            customJumpAudioId: p.systems.audio?.customJumpAudioId,
-                            ambientAudioId,
+                          updatedAt: Date.now(),
+                        }))
+                      }
+                      onAssignAmbientAudio={(ambientAudioId) =>
+                        markProjectEdited((p) => ({
+                          ...p,
+                          systems: {
+                            ...p.systems,
+                            audio: {
+                              enabled: p.systems.audio?.enabled ?? true,
+                              footstepsEnabled: p.systems.audio?.footstepsEnabled ?? true,
+                              jumpSoundEnabled: p.systems.audio?.jumpSoundEnabled ?? true,
+                              volume: p.systems.audio?.volume ?? 0.65,
+                              customJumpAudioId: p.systems.audio?.customJumpAudioId,
+                              ambientAudioId,
+                            },
                           },
-                        },
-                        updatedAt: Date.now(),
-                      }))
+                          updatedAt: Date.now(),
+                        }))
+                      }
+                      onToast={showToast}
+                    />
+                  ) : (
+                    <StudioToolbox onInsertObjects={handleInsertObjects} />
+                  )}
+                </div>
+                {/* Drag-resize divider for Left Dock (vertical bar on landscape, horizontal bar on portrait) */}
+                <div
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    if (isDesktopViewport) {
+                      setResizingDock('left-x');
+                      dockResizeStartRef.current = { pos: e.clientX, size: leftDockWidth };
+                    } else {
+                      setResizingDock('left-y');
+                      dockResizeStartRef.current = { pos: e.clientY, size: leftDockHeightPct };
                     }
-                    onToast={showToast}
-                  />
-                ) : (
-                  <StudioToolbox onInsertObjects={handleInsertObjects} />
-                )}
-              </div>
+                  }}
+                  title="ลากขอบเพื่อปรับขนาดแผงซ้าย"
+                  className={`shrink-0 z-20 touch-none transition-colors ${
+                    isDesktopViewport
+                      ? 'w-1.5 h-full cursor-col-resize hover:bg-sky-500/45 -ml-0.5'
+                      : 'h-1.5 w-full cursor-row-resize hover:bg-sky-500/45 -mt-0.5'
+                  } ${
+                    resizingDock === 'left-x' || resizingDock === 'left-y'
+                      ? 'bg-sky-500/70'
+                      : 'bg-transparent'
+                  }`}
+                />
+              </>
             )}
 
-            <div className="flex-1 relative min-w-0 min-h-[340px] sm:min-h-[420px] md:min-h-0 h-full">
+            <div className="flex-1 relative min-w-0 min-h-0">
               <EngineViewport
                 ref={viewportRef}
                 objects={project.objects}
                 animations={project.animations || []}
                 selectedId={selectedId}
+                selectedIds={selectedIds}
+                multiSelectMode={multiSelectMode}
                 isPlaying={false}
                 gizmoMode={gizmoMode}
+                transformSpace={transformSpace}
                 snapEnabled={snapEnabled}
                 snapStep={snapStep}
                 rotateSnapDeg={rotateSnapDeg}
@@ -2336,10 +3279,12 @@ export default function App() {
                 cameraSensitivity={cameraSensitivity}
                 physicsConfig={project.systems.physics}
                 cameraConfig={project.systems.camera}
-                onSelectObject={setSelectedId}
+                onSelectObject={handleSelectSingle}
+                onSelectObjects={handleSelectMany}
                 onCommitTransform={(id, position, rotation, scale) =>
                   handleUpdateObject(id, { position, rotation, scale })
                 }
+                onCommitTransformsBatch={handleCommitTransformsBatch}
                 onTriggerTouch={handleTriggerTouch}
                 onCollectItem={handleCollectItem}
                 onStatsUpdate={setRenderStats}
@@ -2347,17 +3292,56 @@ export default function App() {
             </div>
 
             {showInspector && (
-              <div className="flex w-full md:w-auto max-h-80 md:max-h-none overflow-y-auto md:overflow-visible md:h-full border-t md:border-t-0 border-[#282e3a]">
-                <InspectorPanel
-                  selectedObject={selectedObject}
-                  allObjects={project.objects}
-                  onUpdate={handleUpdateObject}
-                  onDuplicate={handleDuplicateObject}
-                  onDuplicateBatch={handleInsertObjects}
-                  onDelete={handleDeleteObject}
-                  onFocus={(id) => viewportRef.current?.focusObject(id)}
+              <>
+                {/* Drag-resize divider for Right Dock */}
+                <div
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    if (isDesktopViewport) {
+                      setResizingDock('right-x');
+                      dockResizeStartRef.current = { pos: e.clientX, size: rightDockWidth };
+                    } else {
+                      setResizingDock('right-y');
+                      dockResizeStartRef.current = { pos: e.clientY, size: rightDockHeightPct };
+                    }
+                  }}
+                  title="ลากขอบเพื่อปรับขนาดแผงขวา"
+                  className={`shrink-0 z-20 touch-none transition-colors ${
+                    isDesktopViewport
+                      ? 'w-1.5 h-full cursor-col-resize hover:bg-sky-500/45 -mr-0.5'
+                      : 'h-1.5 w-full cursor-row-resize hover:bg-sky-500/45 -mb-0.5'
+                  } ${
+                    resizingDock === 'right-x' || resizingDock === 'right-y'
+                      ? 'bg-sky-500/70'
+                      : 'bg-transparent'
+                  }`}
                 />
-              </div>
+                <div
+                  style={
+                    isDesktopViewport
+                      ? { width: `${rightDockWidth}px` }
+                      : { height: `${rightDockHeightPct}dvh` }
+                  }
+                  className="flex w-full md:h-full overflow-y-auto md:overflow-hidden shrink-0 border-t md:border-t-0 md:border-l border-[#282e3a]"
+                >
+                  <InspectorPanel
+                    selectedObject={selectedObject}
+                    selectedObjects={selectedObjects}
+                    allObjects={project.objects}
+                    onUpdate={handleUpdateObject}
+                    onUpdateBatch={handleUpdateBatch}
+                    onDuplicate={handleDuplicateObject}
+                    onDuplicateBatch={handleInsertObjects}
+                    onDuplicateSelectedBatch={handleDuplicateSelectedBatch}
+                    onDelete={handleDeleteObject}
+                    onDeleteBatch={handleDeleteBatch}
+                    onDropToGround={handleDropToGround}
+                    onSeparateCsg={handleSeparateCsg}
+                    onClearSelection={() => handleSelectMany([], null)}
+                    onFocus={(id) => viewportRef.current?.focusObject(id)}
+                  />
+                </div>
+              </>
             )}
           </>
         )}
@@ -2366,6 +3350,9 @@ export default function App() {
           <NodeEditor
             nodes={project.nodes}
             edges={project.edges}
+            objects={project.objects}
+            scripts={project.scripts}
+            animations={project.animations || []}
             onChange={(nodes, edges) =>
               markProjectEdited((p) => ({ ...p, nodes, edges, updatedAt: Date.now() }))
             }
@@ -2376,6 +3363,9 @@ export default function App() {
           <CodeEditor
             scripts={project.scripts}
             scriptLanguage={project.scriptLanguage || 'hybrid'}
+            projectObjects={project.objects}
+            projectAnimations={project.animations || []}
+            projectNodes={project.nodes}
             onChangeLanguage={(scriptLanguage) =>
               markProjectEdited((p) => ({ ...p, scriptLanguage, updatedAt: Date.now() }))
             }
@@ -2423,6 +3413,7 @@ export default function App() {
               if (built.length > 0) {
                 mutateObjects((prev) => [...prev, ...built]);
                 setSelectedId(built[0].id);
+                setSelectedIds(built.map((b) => b.id));
                 showToast(`AI เพิ่มวัตถุ 3D ลงในฉากแล้ว ${built.length} ชิ้น`);
               }
             }}
@@ -2591,6 +3582,10 @@ export default function App() {
               const res = await exportStandaloneHtmlBundle(projectRef.current, customBaseUrl?.trim() || undefined);
               showToast(`ดาวน์โหลด "${res.fileName}" (${(res.bytes / 1024).toFixed(1)} KB) แล้ว`);
             }}
+            onExportJson={() => {
+              const exported = exportProjectToFile(projectRef.current);
+              showToast(`Export "${exported.name}.json" เรียบร้อย`);
+            }}
             onSwitchToBuild={() => handleRibbonSwitch('home')}
             onToast={showToast}
           />
@@ -2680,14 +3675,7 @@ export default function App() {
         authToken={authToken}
         settings={accountSettings}
         onClose={() => setAccountModalOpen(false)}
-          onAuthChange={(user, token) => {
-            setAuthUser(user);
-            setAuthToken(token);
-            if (user?.settings?.equippedOutfit) {
-              const clean = saveLocalEquippedOutfit(sanitizeOutfitClient(user.settings.equippedOutfit));
-              setEquippedOutfit(clean);
-            }
-          }}
+        onAuthChange={handleAuthChange}
         onUpdateSettings={handleUpdateAccountSettings}
         onDownloadGameBundle={
           isOwnedCurrent
@@ -2716,46 +3704,17 @@ export default function App() {
         />
       )}
 
-      <FriendsModal
-        isOpen={showFriendsModal}
-        onClose={() => setShowFriendsModal(false)}
-        friends={friends}
-        requests={friendRequests}
-        allPlayers={leaderboardEntries}
-        onAcceptRequest={handleAcceptRequest}
-        onDeclineRequest={handleDeclineRequest}
-        onRemoveFriend={handleRemoveFriend}
-        onSendFriendRequest={handleSendFriendRequest}
-        onViewProfile={(entry) => {
-          setSelectedProfilePlayer(entry);
-          setShowProfileModal(true);
-        }}
-      />
-
-      <PlayerProfileModal
-        isOpen={showProfileModal}
-        onClose={() => {
-          setShowProfileModal(false);
-          setSelectedProfilePlayer(null);
-        }}
-        player={selectedProfilePlayer}
-        currentUserId={localUserId}
-        isFriend={friends.some((f) => f.userId === selectedProfilePlayer?.userId)}
-        onAddFriend={(userId, username, outfit) => handleAddFriend(userId, username, outfit)}
-        onRemoveFriend={handleRemoveFriend}
-      />
-
       {showAnimationWindow && (
         <ResizableFloatingWindow
-          title="Eclipse Animation Editor"
+          title="Eclipse Animation Studio"
           icon="🎬"
-          initialWidth={760}
-          initialHeight={520}
-          initialX={100}
-          initialY={80}
+          initialWidth={900}
+          initialHeight={580}
+          initialX={64}
+          initialY={64}
           onClose={() => setShowAnimationWindow(false)}
         >
-          <div className="flex-1 overflow-auto bg-[#0d1016] p-2">
+          <div className="flex flex-1 min-h-0 flex-col overflow-hidden bg-[#0c0f16]">
             <AnimationEditor
               objects={project.objects}
               animations={project.animations || []}
@@ -2768,7 +3727,22 @@ export default function App() {
           </div>
         </ResizableFloatingWindow>
       )}
-    </div>
+      </div>
+    );
+  };
+
+  return (
+    <I18nProvider
+      language={language}
+      languageMode={languageMode}
+      detectedCountry={detectedCountry}
+      detectedLanguage={detectedLanguage}
+      onSelectLanguage={handleSelectLanguage}
+      onSelectAuto={handleEnableAutoLanguage}
+    >
+      {renderActiveView()}
+    </I18nProvider>
   );
 }
+
 

@@ -202,7 +202,7 @@ export function AssetsPanel({
   const filtered = filter === 'all' ? assets : assets.filter((a) => a.kind === filter);
 
   return (
-    <aside className="flex flex-col h-full bg-[#181b22] border-r border-[#282e3a] w-64 shrink-0 select-none">
+    <aside className="flex flex-col h-full bg-[#181b22] w-full shrink-0 select-none">
       <div className="px-3.5 py-2.5 border-b border-[#282e3a] flex items-center justify-between">
         <h2 className="text-xs font-semibold text-slate-100">คลังแอสเซต & เทกเจอร์</h2>
         <span className="text-[11px] font-mono-num text-slate-500">{assets.length}</span>

@@ -1,5 +1,7 @@
 import {
   Box,
+  Check,
+  CheckSquare,
   Circle,
   Cylinder,
   Eye,
@@ -17,14 +19,23 @@ import {
   Triangle,
   Unlock,
   Copy,
+  Landmark,
+  Cone,
+  Donut,
+  Layers,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { SceneObject, SceneObjectType } from '../engine/types.ts';
+import { useI18n } from '../i18n/I18nContext.tsx';
 
 interface ExplorerPanelProps {
   objects: SceneObject[];
   selectedId: string | null;
+  selectedIds?: string[];
+  multiSelectMode?: boolean;
+  onToggleMultiSelectMode?: () => void;
   onSelect: (id: string | null) => void;
+  onSelectMany?: (ids: string[], primaryId: string | null) => void;
   onAddObject: (type: SceneObjectType) => void;
   onToggleVisible: (id: string) => void;
   onToggleLock: (id: string) => void;
@@ -33,15 +44,20 @@ interface ExplorerPanelProps {
 }
 
 const ADD_OPTIONS: { type: SceneObjectType; label: string; icon: typeof Box }[] = [
-  { type: 'block', label: 'บล็อก', icon: Box },
-  { type: 'sphere', label: 'ทรงกลม', icon: Circle },
-  { type: 'cylinder', label: 'ทรงกระบอก', icon: Cylinder },
-  { type: 'wedge', label: 'ทางลาด', icon: Triangle },
-  { type: 'spawn', label: 'จุดเกิด', icon: Flag },
+  { type: 'block', label: 'Block', icon: Box },
+  { type: 'sphere', label: 'Sphere', icon: Circle },
+  { type: 'cylinder', label: 'Cylinder', icon: Cylinder },
+  { type: 'wedge', label: 'Wedge', icon: Triangle },
+  { type: 'corner_wedge', label: 'Corner', icon: Triangle },
+  { type: 'cone', label: 'Cone', icon: Cone },
+  { type: 'torus', label: 'Torus', icon: Donut },
+  { type: 'arch', label: 'Arch', icon: Landmark },
+  { type: 'stairs', label: 'Stairs', icon: Layers },
+  { type: 'spawn', label: 'Spawn', icon: Flag },
   { type: 'trigger', label: 'Trigger', icon: Sparkles },
-  { type: 'collectible', label: 'ไอเทมเก็บ', icon: Gem },
-  { type: 'prop_tree', label: 'ต้นไม้', icon: Trees },
-  { type: 'light', label: 'ไฟจุด', icon: Lightbulb },
+  { type: 'collectible', label: 'Item', icon: Gem },
+  { type: 'prop_tree', label: 'Tree', icon: Trees },
+  { type: 'light', label: 'Light', icon: Lightbulb },
 ];
 
 function iconForType(type: SceneObjectType) {
@@ -51,7 +67,16 @@ function iconForType(type: SceneObjectType) {
     case 'cylinder':
       return Cylinder;
     case 'wedge':
+    case 'corner_wedge':
       return Triangle;
+    case 'cone':
+      return Cone;
+    case 'torus':
+      return Donut;
+    case 'arch':
+      return Landmark;
+    case 'stairs':
+      return Layers;
     case 'spawn':
       return Flag;
     case 'trigger':
@@ -72,15 +97,26 @@ function iconForType(type: SceneObjectType) {
 export function ExplorerPanel({
   objects,
   selectedId,
+  selectedIds,
+  multiSelectMode = false,
+  onToggleMultiSelectMode,
   onSelect,
+  onSelectMany,
   onAddObject,
   onToggleVisible,
   onToggleLock,
   onDuplicate,
   onDelete,
 }: ExplorerPanelProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [showAddGrid, setShowAddGrid] = useState(false);
+
+  const selectedSet = useMemo(() => {
+    const s = new Set(selectedIds ?? []);
+    if (selectedId) s.add(selectedId);
+    return s;
+  }, [selectedId, selectedIds]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -91,25 +127,47 @@ export function ExplorerPanel({
   }, [objects, query]);
 
   return (
-    <aside className="flex flex-col h-full bg-[#181b22] border-r border-[#282e3a] w-64 shrink-0 select-none">
-      <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#282e3a]">
-        <div className="flex items-center gap-2 min-w-0">
-          <h2 className="text-xs font-semibold text-slate-100 truncate">Explorer</h2>
+    <aside className="flex flex-col h-full bg-[#181b22] w-full shrink-0 select-none">
+      <div className="flex items-center justify-between gap-1.5 px-3 py-2 border-b border-[#282e3a]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <h2 className="text-xs font-semibold text-slate-100 truncate">{t('studio.explorer')}</h2>
           <span className="text-[11px] text-slate-500 font-mono-num">{objects.length}</span>
+          {selectedSet.size > 1 && (
+            <span className="text-[10px] font-mono-num font-semibold text-sky-300 bg-sky-500/20 px-1.5 py-0.5 rounded shrink-0">
+              {selectedSet.size}
+            </span>
+          )}
         </div>
-        <button
-          type="button"
-          onClick={() => setShowAddGrid((prev) => !prev)}
-          className={`flex items-center gap-1 px-2 py-1 text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            showAddGrid
-              ? 'bg-blue-600 text-white'
-              : 'bg-[#20242d] text-slate-200 hover:bg-[#2a303c]'
-          }`}
-          title="เพิ่มวัตถุลงฉาก"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>เพิ่มวัตถุ</span>
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {onToggleMultiSelectMode && (
+            <button
+              type="button"
+              onClick={onToggleMultiSelectMode}
+              className={`flex items-center gap-1 px-2 py-1 text-[11px] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                multiSelectMode
+                  ? 'bg-sky-600 text-white'
+                  : 'bg-[#20242d] text-slate-300 hover:bg-[#2a303c]'
+              }`}
+              title={t('studio.multiPick')}
+            >
+              <CheckSquare className="w-3 h-3" />
+              <span>{t('studio.multiPick')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowAddGrid((prev) => !prev)}
+            className={`flex items-center gap-1 px-2 py-1 text-xs rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showAddGrid
+                ? 'bg-blue-600 text-white'
+                : 'bg-[#20242d] text-slate-200 hover:bg-[#2a303c]'
+            }`}
+            title="เพิ่มวัตถุลงฉาก"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>เพิ่ม</span>
+          </button>
+        </div>
       </div>
 
       {showAddGrid && (
@@ -152,17 +210,48 @@ export function ExplorerPanel({
         ) : (
           filtered.map((obj) => {
             const Icon = iconForType(obj.type);
-            const active = obj.id === selectedId;
+            const active = selectedSet.has(obj.id);
+            const isPrimary = obj.id === selectedId;
             return (
               <div
                 key={obj.id}
-                onClick={() => onSelect(obj.id)}
+                onClick={(e) => {
+                  const additive = e.shiftKey || e.ctrlKey || e.metaKey || multiSelectMode;
+                  if (additive && onSelectMany) {
+                    const next = new Set(selectedSet);
+                    if (next.has(obj.id)) {
+                      next.delete(obj.id);
+                      const arr = Array.from(next);
+                      onSelectMany(arr, arr.length > 0 ? arr[arr.length - 1] : null);
+                    } else {
+                      next.add(obj.id);
+                      onSelectMany(Array.from(next), obj.id);
+                    }
+                  } else if (onSelectMany) {
+                    onSelectMany([obj.id], obj.id);
+                  } else {
+                    onSelect(obj.id);
+                  }
+                }}
                 className={`group flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer transition-colors ${
                   active
-                    ? 'bg-blue-600/20 text-blue-200'
+                    ? isPrimary
+                      ? 'bg-sky-600/25 text-sky-100 border-l-2 border-sky-400'
+                      : 'bg-blue-600/18 text-blue-200 border-l-2 border-blue-400/60'
                     : 'text-slate-300 hover:bg-[#20242d]'
                 }`}
               >
+                {multiSelectMode && (
+                  <span
+                    className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                      active
+                        ? 'bg-sky-500 border-sky-400 text-white'
+                        : 'border-slate-500 bg-[#111317]'
+                    }`}
+                  >
+                    {active && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  </span>
+                )}
                 <Icon
                   className={`w-3.5 h-3.5 shrink-0 ${
                     obj.negate
@@ -182,6 +271,11 @@ export function ExplorerPanel({
                 {obj.negate && (
                   <span className="text-[9px] font-mono-num font-semibold text-rose-300 bg-rose-500/20 border border-rose-500/35 px-1 rounded shrink-0">
                     NEG
+                  </span>
+                )}
+                {obj.csgRecipe && (
+                  <span className="text-[9px] font-mono-num font-semibold text-cyan-300 bg-cyan-500/20 border border-cyan-500/35 px-1 rounded shrink-0">
+                    {obj.csgRecipe.operation === 'intersect' ? 'ISECT' : 'UNION'}
                   </span>
                 )}
                 <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
@@ -236,8 +330,31 @@ export function ExplorerPanel({
         )}
       </div>
 
-      <div className="px-3.5 py-2 border-t border-[#282e3a] text-[11px] text-slate-500">
-        คลิกวัตถุในฉาก 3 มิติเพื่อเลือกและแก้ไข
+      <div className="px-3 py-2 border-t border-[#282e3a] flex items-center justify-between gap-2 text-[10px] text-slate-500">
+        <span className="truncate">Shift/Ctrl+คลิก เลือกหลายชิ้น</span>
+        {onSelectMany && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const selectable = filtered.filter((o) => !o.locked).map((o) => o.id);
+                onSelectMany(selectable, selectable[selectable.length - 1] ?? null);
+              }}
+              className="text-sky-400 hover:text-sky-300 cursor-pointer"
+            >
+              ทั้งหมด
+            </button>
+            {selectedSet.size > 0 && (
+              <button
+                type="button"
+                onClick={() => onSelectMany([], null)}
+                className="text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                ล้าง
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </aside>
   );

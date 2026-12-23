@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
 interface VirtualThumbstickProps {
   size?: number;
@@ -37,7 +37,7 @@ export function VirtualThumbstick({ size = 112, label, onChange }: VirtualThumbs
     const nx = dx / maxRadius;
     const nz = dy / maxRadius;
     const mag = Math.hypot(nx, nz);
-    if (mag < 0.08) {
+    if (mag < 0.12) {
       onChange(0, 0);
     } else {
       onChange(nx, nz);
@@ -72,6 +72,23 @@ export function VirtualThumbstick({ size = 112, label, onChange }: VirtualThumbs
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
   };
+
+  useEffect(() => {
+    const clearIfLost = () => {
+      if (activePointerRef.current !== null) {
+        activePointerRef.current = null;
+        setActive(false);
+        setKnob({ x: 0, y: 0 });
+        onChange(0, 0);
+      }
+    };
+    window.addEventListener('blur', clearIfLost);
+    document.addEventListener('visibilitychange', clearIfLost);
+    return () => {
+      window.removeEventListener('blur', clearIfLost);
+      document.removeEventListener('visibilitychange', clearIfLost);
+    };
+  }, [onChange]);
 
   return (
     <div className="flex flex-col items-center gap-1 select-none touch-none pointer-events-auto">

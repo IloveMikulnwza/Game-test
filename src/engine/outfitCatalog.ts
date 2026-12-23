@@ -331,15 +331,57 @@ export const STARTER_OUTFITS: CommunityOutfitRecord[] = [
   },
 ];
 
-export function evaluateAnimationEasing(t: number, easing?: AnimationEasing): number {
+function solveCubicBezier(x: number, x1: number, y1: number, x2: number, y2: number): number {
+  const cx1 = Math.max(0, Math.min(1, x1));
+  const cx2 = Math.max(0, Math.min(1, x2));
+  const sampleX = (u: number) =>
+    3 * (1 - u) * (1 - u) * u * cx1 + 3 * (1 - u) * u * u * cx2 + u * u * u;
+  const sampleDX = (u: number) =>
+    3 * (1 - u) * (1 - u) * cx1 + 6 * (1 - u) * u * (cx2 - cx1) + 3 * u * u * (1 - cx2);
+  const sampleY = (u: number) =>
+    3 * (1 - u) * (1 - u) * u * y1 + 3 * (1 - u) * u * u * y2 + u * u * u;
+
+  let u = x;
+  for (let i = 0; i < 6; i += 1) {
+    const err = sampleX(u) - x;
+    const dx = sampleDX(u);
+    if (Math.abs(err) < 1e-4) break;
+    if (Math.abs(dx) < 1e-5) break;
+    u = Math.max(0, Math.min(1, u - err / dx));
+  }
+  return sampleY(u);
+}
+
+export function evaluateAnimationEasing(
+  t: number,
+  easing?: AnimationEasing,
+  bezier?: [number, number, number, number]
+): number {
   const x = Math.max(0, Math.min(1, t));
   switch (easing) {
+    case 'constant':
+      return x >= 1 ? 1 : 0;
     case 'easeIn':
       return x * x * x;
     case 'easeOut':
       return 1 - (1 - x) ** 3;
     case 'easeInOut':
       return x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2;
+    case 'back': {
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      return 1 + c3 * (x - 1) ** 3 + c1 * (x - 1) ** 2;
+    }
+    case 'elastic': {
+      if (x === 0) return 0;
+      if (x === 1) return 1;
+      const c4 = (2 * Math.PI) / 3;
+      return 2 ** (-10 * x) * Math.sin((x * 10 - 0.75) * c4) + 1;
+    }
+    case 'bezier': {
+      const b = bezier || [0.42, 0, 0.58, 1];
+      return solveCubicBezier(x, b[0], b[1], b[2], b[3]);
+    }
     case 'bounce': {
       const n1 = 7.5625;
       const d1 = 2.75;

@@ -10,14 +10,23 @@ import {
 import { isCsgSupportedObject, objectsMayOverlap } from '../engine/csgUtils.ts';
 import { getTexturePreviewDataUrl, TEXTURE_LIBRARY } from '../engine/textureLibrary.ts';
 import type { BoneDef, HumanoidConfig, LightKind, SceneObject, Vec3 } from '../engine/types.ts';
+import { useI18n } from '../i18n/I18nContext.tsx';
+import { NumericSlider } from './NumericSlider.tsx';
 
 interface InspectorPanelProps {
   selectedObject: SceneObject | null;
+  selectedObjects?: SceneObject[];
   allObjects?: SceneObject[];
   onUpdate: (id: string, patch: Partial<SceneObject>) => void;
+  onUpdateBatch?: (ids: string[], patch: Partial<SceneObject> | ((obj: SceneObject) => Partial<SceneObject>)) => void;
   onDuplicate: (id: string) => void;
   onDuplicateBatch?: (items: SceneObject[]) => void;
+  onDuplicateSelectedBatch?: (ids: string[]) => void;
   onDelete: (id: string) => void;
+  onDeleteBatch?: (ids: string[]) => void;
+  onDropToGround?: (ids: string[]) => void;
+  onSeparateCsg?: (id: string) => void;
+  onClearSelection?: () => void;
   onFocus: (id: string) => void;
 }
 
@@ -101,27 +110,205 @@ function Vec3Editor({
 
 export function InspectorPanel({
   selectedObject,
+  selectedObjects = [],
   allObjects = [],
   onUpdate,
+  onUpdateBatch,
   onDuplicate,
   onDuplicateBatch,
+  onDuplicateSelectedBatch,
   onDelete,
+  onDeleteBatch,
+  onDropToGround,
+  onSeparateCsg,
+  onClearSelection,
   onFocus,
 }: InspectorPanelProps) {
+  const { t } = useI18n();
   const [arrayAxis, setArrayAxis] = useState<'x' | 'y' | 'z'>('x');
   const [arrayCount, setArrayCount] = useState<number>(3);
   const [arrayGap, setArrayGap] = useState<number>(0.5);
 
+  if (selectedObjects.length > 1) {
+    const selIds = selectedObjects.map((o) => o.id);
+    const allAnchored = selectedObjects.every((o) => o.anchored);
+    const allCollidable = selectedObjects.every((o) => o.collidable);
+    const allVisible = selectedObjects.every((o) => o.visible);
+    const allLocked = selectedObjects.every((o) => o.locked);
+    const csgEligible = selectedObjects.filter((o) => isCsgSupportedObject(o));
+    const allNegate = csgEligible.length > 0 && csgEligible.every((o) => o.negate);
+
+    return (
+      <aside className="flex flex-col h-full bg-[#181b22] w-full shrink-0">
+        <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#282e3a]">
+          <div className="min-w-0">
+            <h2 className="text-xs font-semibold text-sky-300">
+              เลือกหลายชิ้น ({selectedObjects.length})
+            </h2>
+          </div>
+          {onClearSelection && (
+            <button
+              type="button"
+              onClick={onClearSelection}
+              className="px-2 py-0.5 rounded text-[10px] bg-[#20242d] text-slate-300 hover:bg-[#2a303c] cursor-pointer"
+            >
+              ยกเลิก
+            </button>
+          )}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-4 text-xs">
+          <div className="p-2.5 rounded-lg bg-sky-500/10 border border-sky-500/25 text-[11px] text-sky-200 leading-relaxed">
+            ลากแกน Move / Rotate / Scale ในฉาก 3 มิติเพื่อย้าย หมุน หรือขยายวัตถุทั้งกลุ่มพร้อมกัน
+          </div>
+
+          {/* Batch Transform Actions */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] text-slate-400 font-medium">จัดการกลุ่ม</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {onDropToGround && (
+                <button
+                  type="button"
+                  onClick={() => onDropToGround(selIds)}
+                  className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded bg-[#20242d] hover:bg-blue-600/25 text-slate-200 cursor-pointer text-[11px]"
+                >
+                  <ArrowDownToLine className="w-3.5 h-3.5 text-sky-400" />
+                  <span>วางลงพื้น</span>
+                </button>
+              )}
+              {onDuplicateSelectedBatch && (
+                <button
+                  type="button"
+                  onClick={() => onDuplicateSelectedBatch(selIds)}
+                  className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded bg-[#20242d] hover:bg-emerald-600/25 text-slate-200 cursor-pointer text-[11px]"
+                >
+                  <Copy className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>สำเนาทั้งหมด</span>
+                </button>
+              )}
+              {onUpdateBatch && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateBatch(selIds, { anchored: !allAnchored })}
+                    className={`py-1.5 px-2 rounded text-[11px] cursor-pointer ${
+                      allAnchored ? 'bg-blue-600/25 text-blue-200' : 'bg-[#20242d] text-slate-300 hover:bg-[#2a303c]'
+                    }`}
+                  >
+                    Anchor: {allAnchored ? 'เปิด' : 'ผสม/ปิด'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateBatch(selIds, { collidable: !allCollidable })}
+                    className={`py-1.5 px-2 rounded text-[11px] cursor-pointer ${
+                      allCollidable ? 'bg-emerald-600/25 text-emerald-200' : 'bg-[#20242d] text-slate-300 hover:bg-[#2a303c]'
+                    }`}
+                  >
+                    Collide: {allCollidable ? 'เปิด' : 'ผสม/ปิด'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateBatch(selIds, { visible: !allVisible })}
+                    className={`py-1.5 px-2 rounded text-[11px] cursor-pointer ${
+                      allVisible ? 'bg-[#20242d] text-slate-200' : 'bg-amber-600/25 text-amber-200'
+                    }`}
+                  >
+                    {allVisible ? 'ซ่อนทั้งหมด' : 'แสดงทั้งหมด'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateBatch(selIds, { locked: !allLocked })}
+                    className={`py-1.5 px-2 rounded text-[11px] cursor-pointer ${
+                      allLocked ? 'bg-amber-600/25 text-amber-200' : 'bg-[#20242d] text-slate-200'
+                    }`}
+                  >
+                    {allLocked ? 'ปลดล็อกทั้งหมด' : 'ล็อกทั้งหมด'}
+                  </button>
+                </>
+              )}
+            </div>
+            {onUpdateBatch && csgEligible.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateBatch(
+                    csgEligible.map((o) => o.id),
+                    { negate: !allNegate }
+                  )
+                }
+                className={`w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded text-[11px] cursor-pointer ${
+                  allNegate
+                    ? 'bg-rose-600/25 text-rose-200 border border-rose-500/40'
+                    : 'bg-[#20242d] text-slate-300 hover:bg-rose-600/20'
+                }`}
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                <span>{allNegate ? 'ยกเลิก Negate ทั้งกลุ่ม' : 'ตั้งเป็น Negate ทั้งกลุ่ม'}</span>
+              </button>
+            )}
+          </div>
+
+          {/* Batch Color */}
+          {onUpdateBatch && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] text-slate-400 font-medium">เปลี่ยนสีทั้งกลุ่ม</div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {COLOR_SWATCHES.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    onClick={() =>
+                      onUpdateBatch(selIds, (o) => ({
+                        material: { ...o.material, color: hex },
+                      }))
+                    }
+                    className="h-6 rounded border border-[#2c3342] hover:scale-105 transition-transform cursor-pointer"
+                    style={{ backgroundColor: hex }}
+                    title={hex}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Selected List */}
+          <div className="space-y-1">
+            <div className="text-[11px] text-slate-400 font-medium">รายการที่เลือก</div>
+            <div className="max-h-40 overflow-y-auto rounded bg-[#111317] border border-[#282e3a] divide-y divide-[#222733]">
+              {selectedObjects.map((o) => (
+                <div key={o.id} className="flex items-center justify-between px-2.5 py-1 text-[11px]">
+                  <span className="truncate text-slate-200">{o.name}</span>
+                  <span className="text-[10px] text-slate-500 font-mono-num shrink-0 ml-2">{o.type}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {onDeleteBatch && (
+            <button
+              type="button"
+              onClick={() => onDeleteBatch(selIds)}
+              className="w-full flex items-center justify-center gap-1.5 py-2 rounded bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-500/30 cursor-pointer text-xs font-medium"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>ลบวัตถุที่เลือกทั้งหมด ({selectedObjects.length})</span>
+            </button>
+          )}
+        </div>
+      </aside>
+    );
+  }
+
   if (!selectedObject) {
     return (
-      <aside className="flex flex-col h-full bg-[#181b22] border-l border-[#282e3a] w-72 shrink-0 select-none">
+      <aside className="flex flex-col h-full bg-[#181b22] w-full shrink-0 select-none">
         <div className="px-3.5 py-2.5 border-b border-[#282e3a]">
-          <h2 className="text-xs font-semibold text-slate-100">Properties</h2>
+          <h2 className="text-xs font-semibold text-slate-100">{t('studio.properties')}</h2>
         </div>
         <div className="flex-1 flex flex-col items-center justify-center px-6 text-center gap-2 text-slate-500">
           <div className="text-xs">ยังไม่ได้เลือกวัตถุ</div>
           <p className="text-[11px] leading-relaxed">
-            คลิกวัตถุในฉาก 3 มิติหรือในรายการ Explorer เพื่อดูและแก้ไขคุณสมบัติ สี วัสดุ ฟิสิกส์ และ Humanoid
+            คลิกวัตถุในฉาก 3 มิติหรือ Explorer เพื่อแก้ไข (กด Shift/Ctrl+คลิก เลือกหลายชิ้น)
           </p>
         </div>
       </aside>
@@ -210,10 +397,10 @@ export function InspectorPanel({
   };
 
   return (
-    <aside className="flex flex-col h-full bg-[#181b22] border-l border-[#282e3a] w-72 shrink-0">
+    <aside className="flex flex-col h-full bg-[#181b22] w-full shrink-0">
       <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#282e3a]">
         <div className="min-w-0">
-          <h2 className="text-xs font-semibold text-slate-100">Properties</h2>
+          <h2 className="text-xs font-semibold text-slate-100">{t('studio.properties')}</h2>
         </div>
         <div className="flex items-center gap-1">
           <button
@@ -258,13 +445,37 @@ export function InspectorPanel({
           <div className="grid grid-cols-2 gap-1.5 bg-[#12151c] border border-[#282e3a] rounded px-2.5 py-1.5 text-[11px]">
             <div>
               <div className="text-[10px] text-slate-500">ClassName</div>
-              <div className="text-slate-200 font-mono-num">{selectedObject.type}</div>
+              <div className="text-slate-200 font-mono-num">
+                {selectedObject.csgRecipe ? `CSG (${selectedObject.csgRecipe.operation})` : selectedObject.type}
+              </div>
             </div>
             <div className="min-w-0">
               <div className="text-[10px] text-slate-500">Unique ID</div>
               <div className="text-slate-300 font-mono-num truncate">{selectedObject.id}</div>
             </div>
           </div>
+
+          {selectedObject.csgRecipe && (
+            <div className="rounded-lg border border-cyan-500/35 bg-cyan-500/10 p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-cyan-200 uppercase tracking-wide">
+                  CSG {selectedObject.csgRecipe.operation}
+                </span>
+                <span className="font-mono-num text-cyan-300">
+                  {selectedObject.csgRecipe.parts.length} parts
+                </span>
+              </div>
+              {onSeparateCsg && (
+                <button
+                  type="button"
+                  onClick={() => onSeparateCsg(selectedObject.id)}
+                  className="w-full py-1.5 px-2.5 rounded bg-[#141923] hover:bg-cyan-600/25 border border-cyan-500/40 text-[11px] font-semibold text-cyan-200 cursor-pointer"
+                >
+                  {t('studio.separate')} ({selectedObject.csgRecipe.parts.length})
+                </button>
+              )}
+            </div>
+          )}
 
           {selectedObject.type === 'light' && (
             <div className="space-y-3 rounded border border-amber-500/30 bg-amber-500/10 p-3">
@@ -324,101 +535,66 @@ export function InspectorPanel({
                 />
               </div>
 
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[11px] text-slate-300">
-                  <span>ความสว่าง (Intensity)</span>
-                  <span className="font-mono-num text-amber-200">{(selectedObject.lightIntensity ?? 28).toFixed(1)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={80}
-                  step={0.5}
-                  value={selectedObject.lightIntensity ?? 28}
-                  onChange={(e) =>
-                    onUpdate(selectedObject.id, { lightIntensity: parseFloat(e.target.value) })
-                  }
-                  className="w-full accent-amber-400 cursor-pointer"
-                />
-              </label>
+              <NumericSlider
+                label="ความสว่าง (Intensity)"
+                value={selectedObject.lightIntensity ?? 28}
+                min={0}
+                max={80}
+                step={0.5}
+                decimals={1}
+                accentClass="accent-amber-400"
+                onChange={(v) => onUpdate(selectedObject.id, { lightIntensity: v })}
+              />
 
               {(selectedObject.lightKind || 'point') !== 'directional' && (
                 <>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>ระยะส่อง (Range)</span>
-                      <span className="font-mono-num text-amber-200">{selectedObject.lightRange ?? 32} ม.</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={2}
-                      max={120}
-                      step={1}
-                      value={selectedObject.lightRange ?? 32}
-                      onChange={(e) =>
-                        onUpdate(selectedObject.id, { lightRange: Number(e.target.value) })
-                      }
-                      className="w-full accent-amber-400 cursor-pointer"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="ระยะส่อง (Range)"
+                    value={selectedObject.lightRange ?? 32}
+                    min={2}
+                    max={120}
+                    step={1}
+                    unit="ม."
+                    accentClass="accent-amber-400"
+                    onChange={(v) => onUpdate(selectedObject.id, { lightRange: v })}
+                  />
 
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>การลดทอนแสง (Decay)</span>
-                      <span className="font-mono-num text-amber-200">{(selectedObject.lightDecay ?? 1.5).toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={3}
-                      step={0.1}
-                      value={selectedObject.lightDecay ?? 1.5}
-                      onChange={(e) =>
-                        onUpdate(selectedObject.id, { lightDecay: parseFloat(e.target.value) })
-                      }
-                      className="w-full accent-amber-400 cursor-pointer"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="การลดทอนแสง (Decay)"
+                    value={selectedObject.lightDecay ?? 1.5}
+                    min={0}
+                    max={3}
+                    step={0.1}
+                    decimals={2}
+                    accentClass="accent-amber-400"
+                    onChange={(v) => onUpdate(selectedObject.id, { lightDecay: v })}
+                  />
                 </>
               )}
 
               {(selectedObject.lightKind || 'point') === 'spot' && (
                 <>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>มุมกรวยแสง (Angle)</span>
-                      <span className="font-mono-num text-amber-200">{selectedObject.lightAngle ?? 38}°</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={5}
-                      max={85}
-                      step={1}
-                      value={selectedObject.lightAngle ?? 38}
-                      onChange={(e) =>
-                        onUpdate(selectedObject.id, { lightAngle: Number(e.target.value) })
-                      }
-                      className="w-full accent-amber-400 cursor-pointer"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="มุมกรวยแสง (Angle)"
+                    value={selectedObject.lightAngle ?? 38}
+                    min={5}
+                    max={85}
+                    step={1}
+                    unit="°"
+                    accentClass="accent-amber-400"
+                    onChange={(v) => onUpdate(selectedObject.id, { lightAngle: v })}
+                  />
 
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>ความฟุ้งขอบแสง (Penumbra)</span>
-                      <span className="font-mono-num text-amber-200">{(selectedObject.lightPenumbra ?? 0.35).toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={selectedObject.lightPenumbra ?? 0.35}
-                      onChange={(e) =>
-                        onUpdate(selectedObject.id, { lightPenumbra: parseFloat(e.target.value) })
-                      }
-                      className="w-full accent-amber-400 cursor-pointer"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="ความฟุ้งขอบแสง (Penumbra)"
+                    value={selectedObject.lightPenumbra ?? 0.35}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    decimals={2}
+                    accentClass="accent-amber-400"
+                    onChange={(v) => onUpdate(selectedObject.id, { lightPenumbra: v })}
+                  />
                 </>
               )}
 
@@ -700,31 +876,28 @@ export function InspectorPanel({
           <div className="pt-1 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-slate-400">สีเรืองแสง (Emissive)</span>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="color"
-                  value={selectedObject.material.emissive || '#000000'}
-                  onChange={(e) => updateMat({ emissive: e.target.value })}
-                  className="w-6 h-6 rounded border border-[#282e3a] bg-transparent cursor-pointer"
-                />
-                <span className="text-[10px] font-mono-num text-slate-400">
-                  {(selectedObject.material.emissiveIntensity ?? 0).toFixed(2)}
-                </span>
-              </div>
+              <input
+                type="color"
+                value={selectedObject.material.emissive || '#000000'}
+                onChange={(e) => updateMat({ emissive: e.target.value })}
+                className="w-6 h-6 rounded border border-[#282e3a] bg-transparent cursor-pointer"
+              />
             </div>
-            <input
-              type="range"
+            <NumericSlider
+              label="ความแรงเรืองแสง"
+              value={selectedObject.material.emissiveIntensity ?? 0}
               min={0}
               max={2.5}
               step={0.05}
-              value={selectedObject.material.emissiveIntensity ?? 0}
-              onChange={(e) =>
+              decimals={2}
+              accentClass="accent-amber-400"
+              labelClassName="text-[11px] text-slate-400"
+              onChange={(v) =>
                 updateMat({
                   emissive: selectedObject.material.emissive || selectedObject.material.color,
-                  emissiveIntensity: parseFloat(e.target.value),
+                  emissiveIntensity: v,
                 })
               }
-              className="w-full accent-amber-400 cursor-pointer"
             />
           </div>
 
@@ -825,53 +998,52 @@ export function InspectorPanel({
             ) : null}
           </div>
 
-          <label className="block space-y-1">
-            <div className="flex justify-between text-[11px] text-slate-400">
-              <span>ความด้าน (Roughness)</span>
-              <span className="font-mono-num">{selectedObject.material.roughness.toFixed(2)}</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={selectedObject.material.roughness}
-              onChange={(e) => updateMat({ roughness: parseFloat(e.target.value) })}
-              className="w-full accent-blue-500 cursor-pointer"
-            />
-          </label>
+          <NumericSlider
+            label="ความด้าน (Roughness)"
+            value={selectedObject.material.roughness}
+            min={0}
+            max={1}
+            step={0.05}
+            decimals={2}
+            labelClassName="text-[11px] text-slate-400"
+            onChange={(v) => updateMat({ roughness: v })}
+          />
 
-          <label className="block space-y-1">
-            <div className="flex justify-between text-[11px] text-slate-400">
-              <span>ความเป็นโลหะ (Metalness)</span>
-              <span className="font-mono-num">{selectedObject.material.metalness.toFixed(2)}</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={selectedObject.material.metalness}
-              onChange={(e) => updateMat({ metalness: parseFloat(e.target.value) })}
-              className="w-full accent-blue-500 cursor-pointer"
-            />
-          </label>
+          <NumericSlider
+            label="ความเป็นโลหะ (Metalness)"
+            value={selectedObject.material.metalness}
+            min={0}
+            max={1}
+            step={0.05}
+            decimals={2}
+            labelClassName="text-[11px] text-slate-400"
+            onChange={(v) => updateMat({ metalness: v })}
+          />
 
-          <label className="block space-y-1">
-            <div className="flex justify-between text-[11px] text-slate-400">
-              <span>ความทึบ (Opacity)</span>
-              <span className="font-mono-num">{selectedObject.material.opacity.toFixed(2)}</span>
-            </div>
-            <input
-              type="range"
-              min={0.15}
-              max={1}
-              step={0.05}
-              value={selectedObject.material.opacity}
-              onChange={(e) => updateMat({ opacity: parseFloat(e.target.value) })}
-              className="w-full accent-blue-500 cursor-pointer"
+          <NumericSlider
+            label="ความทึบ (Opacity)"
+            value={selectedObject.material.opacity}
+            min={0.15}
+            max={1}
+            step={0.05}
+            decimals={2}
+            labelClassName="text-[11px] text-slate-400"
+            onChange={(v) => updateMat({ opacity: v })}
+          />
+
+          {selectedObject.type === 'block' && !selectedObject.csgRecipe && (
+            <NumericSlider
+              label="ลบมุมขอบ (Bevel)"
+              value={selectedObject.bevelRadius ?? 0}
+              min={0}
+              max={0.32}
+              step={0.02}
+              decimals={2}
+              accentClass="accent-sky-400"
+              labelClassName="text-[11px] text-slate-400"
+              onChange={(v) => onUpdate(selectedObject.id, { bevelRadius: v > 0.005 ? v : undefined })}
             />
-          </label>
+          )}
 
           <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer pt-1">
             <span>ทอดเงา (CastShadow)</span>

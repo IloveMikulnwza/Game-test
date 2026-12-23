@@ -4,6 +4,7 @@ import type { ProjectPackage } from '../engine/types.ts';
 const OWNER_ID_KEY = 'korabox-creator-id';
 const OWNER_NAME_KEY = 'korabox-creator-name';
 const CAMERA_SENS_KEY = 'korabox-camera-sensitivity';
+const AUTH_TOKEN_KEY = 'korabox-auth-token';
 
 export const OFFICIAL_OWNER_ID = 'korabox_official';
 
@@ -62,6 +63,24 @@ export function cloneProjectAsOwned(source: ProjectPackage, owner: CreatorIdenti
     quality: source.quality,
     graphicsLevel: source.graphicsLevel,
   });
+}
+
+// Only the signed session token is kept, never the password.
+export function loadAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveAuthToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(AUTH_TOKEN_KEY, token);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function loadCameraSensitivity(): number {

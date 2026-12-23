@@ -1,9 +1,13 @@
 import {
+  Landmark,
   Box,
   Circle,
+  Cone,
   Cylinder,
+  Donut,
   Flag,
   Gem,
+  Layers,
   Lightbulb,
   Search,
   Sparkles,
@@ -13,6 +17,7 @@ import {
 import { useMemo, useState } from 'react';
 import { createId } from '../engine/coreKernel.ts';
 import type { SceneObject } from '../engine/types.ts';
+import { useI18n } from '../i18n/I18nContext.tsx';
 
 interface StudioToolboxProps {
   onInsertObjects: (items: SceneObject[]) => void;
@@ -137,6 +142,121 @@ const TOOLBOX_PRESETS: ToolboxPreset[] = [
         rotation: [0, Math.PI, 0],
         scale: [4, 2, 5],
         material: { color: '#64748b', roughness: 0.58, metalness: 0.1, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'part_corner_wedge',
+    label: 'มุมเข้าโค้ง (CornerWedge)',
+    category: 'parts',
+    description: 'ลิ่มเข้ามุมหลังคา 3 มิติสไตล์ Roblox',
+    icon: Triangle,
+    accent: 'text-sky-300',
+    build: () => [
+      {
+        id: createId('cw'),
+        name: 'CornerWedge',
+        type: 'corner_wedge',
+        position: [0, 1, 0],
+        rotation: [0, 0, 0],
+        scale: [3, 2, 3],
+        material: { color: '#64748b', roughness: 0.55, metalness: 0.12, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'part_cone',
+    label: 'ทรงกรวย (Cone)',
+    category: 'parts',
+    description: 'กรวยแหลมสำหรับยอดปราสาท / เสา',
+    icon: Cone,
+    accent: 'text-amber-300',
+    build: () => [
+      {
+        id: createId('cone'),
+        name: 'ConePart',
+        type: 'cone',
+        position: [0, 1.5, 0],
+        rotation: [0, 0, 0],
+        scale: [2.5, 3, 2.5],
+        material: { color: '#f59e0b', roughness: 0.45, metalness: 0.2, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'part_torus',
+    label: 'วงแหวน (Torus Ring)',
+    category: 'parts',
+    description: 'วงแหวนเช็กพอยต์ / ห่วงลอยฟ้า',
+    icon: Donut,
+    accent: 'text-cyan-300',
+    build: () => [
+      {
+        id: createId('torus'),
+        name: 'RingTorus',
+        type: 'torus',
+        position: [0, 2.5, 0],
+        rotation: [0, 0, 0],
+        scale: [3.2, 3.2, 1.4],
+        material: { color: '#06b6d4', roughness: 0.25, metalness: 0.35, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'part_arch',
+    label: 'ซุ้มโค้งเดินลอด (Arch)',
+    category: 'parts',
+    description: 'ซุ้มประตูโค้งเดินลอดผ่านตรงกลางได้จริง',
+    icon: Landmark,
+    accent: 'text-indigo-300',
+    build: () => [
+      {
+        id: createId('arch'),
+        name: 'StoneArch',
+        type: 'arch',
+        position: [0, 2.5, 0],
+        rotation: [0, 0, 0],
+        scale: [6, 5, 2],
+        material: { color: '#64748b', roughness: 0.85, metalness: 0.05, opacity: 1 },
+        anchored: true,
+        collidable: true,
+        visible: true,
+        locked: false,
+      },
+    ],
+  },
+  {
+    id: 'part_solid_stairs',
+    label: 'บันไดทึบชิ้นเดียว (Solid Stairs)',
+    category: 'parts',
+    description: 'บล็อกบันได 4 ขั้นสำเร็จรูปเดินขึ้นลงลื่นไหล',
+    icon: Layers,
+    accent: 'text-emerald-300',
+    build: () => [
+      {
+        id: createId('stairs'),
+        name: 'SolidStairs',
+        type: 'stairs',
+        position: [0, 1.2, 0],
+        rotation: [0, 0, 0],
+        scale: [4.5, 2.4, 3.2],
+        material: { color: '#475569', roughness: 0.65, metalness: 0.1, opacity: 1 },
         anchored: true,
         collidable: true,
         visible: true,
@@ -337,6 +457,7 @@ const TOOLBOX_PRESETS: ToolboxPreset[] = [
 ];
 
 export function StudioToolbox({ onInsertObjects }: StudioToolboxProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<'all' | 'parts' | 'gameplay' | 'environment'>('all');
 
@@ -350,9 +471,9 @@ export function StudioToolbox({ onInsertObjects }: StudioToolboxProps) {
   }, [query, category]);
 
   return (
-    <aside className="flex flex-col h-full bg-[#181b22] border-r border-[#282e3a] w-64 shrink-0 select-none">
+    <aside className="flex flex-col h-full bg-[#181b22] w-full shrink-0 select-none">
       <div className="px-3.5 py-2.5 border-b border-[#282e3a] flex items-center justify-between">
-        <h2 className="text-xs font-semibold text-slate-100">Toolbox</h2>
+        <h2 className="text-xs font-semibold text-slate-100">{t('studio.toolbox')}</h2>
         <span className="text-[11px] text-slate-500 font-mono-num">{filtered.length}</span>
       </div>
 

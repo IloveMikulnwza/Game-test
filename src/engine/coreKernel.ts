@@ -2,12 +2,15 @@ import type {
   AnimationClip,
   AnimationKeyframe,
   BoneDef,
+  CsgPartSnapshot,
+  CsgRecipe,
   GameSystemsConfig,
   HumanoidConfig,
   LightingSettings,
   LockedSubsystemInfo,
   LogicEdge,
   LogicNode,
+  PrimitiveShapeType,
   ProjectPackage,
   QualityPreset,
   SceneObject,
@@ -31,12 +34,29 @@ const VALID_TYPES = new Set<SceneObjectType>([
   'sphere',
   'cylinder',
   'wedge',
+  'corner_wedge',
+  'cone',
+  'torus',
+  'arch',
+  'stairs',
   'spawn',
   'trigger',
   'collectible',
   'prop_tree',
   'light',
   'model',
+]);
+
+const VALID_PRIMITIVES = new Set<PrimitiveShapeType>([
+  'block',
+  'sphere',
+  'cylinder',
+  'wedge',
+  'corner_wedge',
+  'cone',
+  'torus',
+  'arch',
+  'stairs',
 ]);
 
 const VALID_QUALITY = new Set<QualityPreset>(['auto', 'low', 'medium', 'high']);
@@ -236,6 +256,17 @@ function validateHumanoid(raw: unknown): HumanoidConfig | undefined {
 
 function validateAnimations(raw: unknown): AnimationClip[] {
   if (!Array.isArray(raw)) return [];
+  const validEasings = new Set([
+    'linear',
+    'easeIn',
+    'easeOut',
+    'easeInOut',
+    'bounce',
+    'constant',
+    'elastic',
+    'back',
+    'bezier',
+  ]);
   const clips: AnimationClip[] = [];
   const seenIds = new Set<string>();
   for (const item of raw.slice(0, MAX_ANIMATIONS)) {
@@ -244,34 +275,70 @@ function validateAnimations(raw: unknown): AnimationClip[] {
     const id = safeStr(c.id, `anim_${clips.length}`, 64);
     if (!id || seenIds.has(id)) continue;
     seenIds.add(id);
-    const rawKfs = Array.isArray(c.keyframes) ? c.keyframes.slice(0, 240) : [];
+    const rawKfs = Array.isArray(c.keyframes) ? c.keyframes.slice(0, 480) : [];
     const keyframes: AnimationKeyframe[] = rawKfs
       .filter((k): k is Record<string, unknown> => Boolean(k && typeof k === 'object'))
-      .map((k) => ({
-        time: clampNum(k.time, 0, 0, 60),
-        boneId: safeStr(k.boneId, 'bone_torso', 48),
-        rotation: safeVec3(k.rotation, [0, 0, 0], -Math.PI * 4, Math.PI * 4),
-        positionOffset: Array.isArray(k.positionOffset)
-          ? safeVec3(k.positionOffset, [0, 0, 0], -10, 10)
-          : undefined,
-        scale: Array.isArray(k.scale)
-          ? safeVec3(k.scale, [1, 1, 1], 0.1, 4)
-          : undefined,
-        easing:
-          k.easing === 'linear' ||
-          k.easing === 'easeIn' ||
-          k.easing === 'easeOut' ||
-          k.easing === 'easeInOut' ||
-          k.easing === 'bounce'
-            ? k.easing
+      .map((k) => {
+        const bez =
+          Array.isArray(k.bezier) && k.bezier.length === 4
+            ? ([
+                clampNum(k.bezier[0], 0.42, 0, 1),
+                clampNum(k.bezier[1], 0, -2, 3),
+                clampNum(k.bezier[2], 0.58, 0, 1),
+                clampNum(k.bezier[3], 1, -2, 3),
+              ] as [number, number, number, number])
+            : undefined;
+        return {
+          time: clampNum(k.time, 0, 0, 60),
+          boneId: safeStr(k.boneId, 'bone_torso', 48),
+          rotation: safeVec3(k.rotation, [0, 0, 0], -Math.PI * 4, Math.PI * 4),
+          positionOffset: Array.isArray(k.positionOffset)
+            ? safeVec3(k.positionOffset, [0, 0, 0], -10, 10)
             : undefined,
-      }));
+          scale: Array.isArray(k.scale)
+            ? safeVec3(k.scale, [1, 1, 1], 0.1, 4)
+            : undefined,
+          easing: validEasings.has(String(k.easing))
+            ? (k.easing as AnimationKeyframe['easing'])
+            : undefined,
+          ...(bez ? { bezier: bez } : {}),
+        };
+      });
+    const events = Array.isArray(c.events)
+      ? c.events
+          .slice(0, 120)
+          .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+          .map((e, idx) => ({
+            id: safeStr(e.id, `ev_${idx}`, 48),
+            time: clampNum(e.time, 0, 0, 60),
+            name: safeStr(e.name, 'Event', 48),
+            ...(typeof e.data === 'string' && e.data.trim() ? { data: safeStr(e.data, '', 160) } : {}),
+          }))
+      : undefined;
+    const cameraKeyframes = Array.isArray(c.cameraKeyframes)
+      ? c.cameraKeyframes
+          .slice(0, 120)
+          .filter((ck): ck is Record<string, unknown> => Boolean(ck && typeof ck === 'object'))
+          .map((ck) => ({
+            time: clampNum(ck.time, 0, 0, 60),
+            position: safeVec3(ck.position, [0.8, 2.2, 5.2], -200, 200),
+            target: safeVec3(ck.target, [0, 1.4, 0], -200, 200),
+            fov: clampNum(ck.fov, 45, 15, 120),
+            easing: validEasings.has(String(ck.easing))
+              ? (ck.easing as AnimationKeyframe['easing'])
+              : undefined,
+          }))
+      : undefined;
+    const fps = typeof c.fps === 'number' && Number.isFinite(c.fps) ? clampNum(c.fps, 60, 12, 120) : undefined;
     clips.push({
       id,
       name: safeStr(c.name, `Anim_${clips.length + 1}`, 48),
       duration: clampNum(c.duration, 1.2, 0.1, 60),
       loop: c.loop !== false,
+      ...(fps ? { fps } : {}),
       keyframes,
+      ...(events && events.length > 0 ? { events } : {}),
+      ...(cameraKeyframes && cameraKeyframes.length > 0 ? { cameraKeyframes } : {}),
     });
   }
   return clips;
@@ -313,6 +380,8 @@ export function compactProjectPackage(project: ProjectPackage): Record<string, u
     if (o.humanoid) out.hm = o.humanoid;
     if (o.negate) out.ng = 1;
     if (o.cutTargetIds && o.cutTargetIds.length > 0) out.ct = o.cutTargetIds;
+    if (typeof o.bevelRadius === 'number' && o.bevelRadius > 0.005) out.bv = roundNum(o.bevelRadius, 3);
+    if (o.csgRecipe && o.csgRecipe.parts.length > 0) out.cr = o.csgRecipe;
     if (o.surfacePreset) out.sp = o.surfacePreset;
     if (o.textureId && o.textureId !== 'none') out.tx = o.textureId;
     if (o.textureRepeat && (o.textureRepeat[0] !== 1 || o.textureRepeat[1] !== 1)) out.tr = o.textureRepeat;
@@ -388,6 +457,8 @@ export function expandCompactProject(raw: Record<string, unknown>): Record<strin
       humanoid: o.hm,
       negate: o.ng === 1,
       cutTargetIds: Array.isArray(o.ct) ? o.ct : undefined,
+      bevelRadius: typeof o.bv === 'number' ? o.bv : undefined,
+      csgRecipe: o.cr && typeof o.cr === 'object' ? (o.cr as CsgRecipe) : undefined,
       surfacePreset: typeof o.sp === 'string' ? o.sp : undefined,
       textureId: typeof o.tx === 'string' ? o.tx : undefined,
       textureRepeat: Array.isArray(o.tr) && o.tr.length === 2 ? [Number(o.tr[0]) || 1, Number(o.tr[1]) || 1] : undefined,
@@ -515,6 +586,38 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
       cutTargetIds: Array.isArray(o.cutTargetIds)
         ? o.cutTargetIds.filter((x): x is string => typeof x === 'string').slice(0, 32)
         : undefined,
+      bevelRadius:
+        typeof o.bevelRadius === 'number' && Number.isFinite(o.bevelRadius) && o.bevelRadius > 0
+          ? clampNum(o.bevelRadius, 0, 0, 0.45)
+          : undefined,
+      csgRecipe: (() => {
+        if (!o.csgRecipe || typeof o.csgRecipe !== 'object') return undefined;
+        const cr = o.csgRecipe as Record<string, unknown>;
+        const rawParts = Array.isArray(cr.parts) ? cr.parts.slice(0, 48) : [];
+        if (rawParts.length === 0) return undefined;
+        const parts: CsgPartSnapshot[] = rawParts
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+          .map((p) => ({
+            type: VALID_PRIMITIVES.has(p.type as PrimitiveShapeType) ? (p.type as PrimitiveShapeType) : 'block',
+            position: safeVec3(p.position, [0, 0, 0], -500, 500),
+            rotation: safeVec3(p.rotation, [0, 0, 0], -Math.PI * 4, Math.PI * 4),
+            scale: safeVec3(p.scale, [1, 1, 1], 0.05, 120),
+            color: safeHex(p.color, '#64748b'),
+            roughness: clampNum(p.roughness, 0.55, 0, 1),
+            metalness: clampNum(p.metalness, 0.1, 0, 1),
+            opacity: clampNum(p.opacity, 1, 0.1, 1),
+            negate: Boolean(p.negate),
+            bevelRadius:
+              typeof p.bevelRadius === 'number' && Number.isFinite(p.bevelRadius) && p.bevelRadius > 0
+                ? clampNum(p.bevelRadius, 0, 0, 0.45)
+                : undefined,
+          }));
+        if (parts.length === 0) return undefined;
+        return {
+          operation: cr.operation === 'intersect' ? 'intersect' : 'union',
+          parts,
+        } satisfies CsgRecipe;
+      })(),
       surfacePreset: typeof o.surfacePreset === 'string' ? safeStr(o.surfacePreset, '', 24) : undefined,
       textureId: typeof o.textureId === 'string' ? safeStr(o.textureId, '', 24) : undefined,
       textureRepeat:

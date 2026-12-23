@@ -1,12 +1,34 @@
-import { CheckCircle2, FileCode2, Plus, Shield, Trash2, AlertCircle } from 'lucide-react';
-import { useState } from 'react';
+import {
+  AlertCircle,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  FileCode2,
+  GraduationCap,
+  Plus,
+  Shield,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { createId } from '../engine/coreKernel.ts';
-import { checkScriptSyntax } from '../engine/sandbox.ts';
-import type { ScriptAsset, ScriptLanguage } from '../engine/types.ts';
+import { checkScriptSyntax, detectScriptLanguage } from '../engine/sandbox.ts';
+import type {
+  AnimationClip,
+  LogicNode,
+  SceneObject,
+  ScriptAsset,
+  ScriptLanguage,
+} from '../engine/types.ts';
+import { CodeAssistantSidebar, type AssistantSidebarTab } from './CodeAssistantSidebar.tsx';
 
 interface CodeEditorProps {
   scripts: ScriptAsset[];
   scriptLanguage?: ScriptLanguage;
+  projectObjects?: SceneObject[];
+  projectAnimations?: AnimationClip[];
+  projectNodes?: LogicNode[];
   onChangeLanguage?: (lang: ScriptLanguage) => void;
   onChange: (scripts: ScriptAsset[]) => void;
 }
@@ -17,7 +39,19 @@ const JS_SNIPPETS: { label: string; code: string }[] = [
     code: `\nEvents.on('touchTrigger', (data) => {\n  Log.info('แตะแท็ก: ' + data.tag);\n});\n`,
   },
   {
-    label: 'เล่นอนิเมชั่น Humanoid',
+    label: 'แท่นกระโดด',
+    code: `\nEvents.on('touchTrigger', (data) => {\n  if (data.tag === 'jump') {\n    Player.bounce(18);\n    Player.notify('เด้งสูง!');\n  }\n});\n`,
+  },
+  {
+    label: 'กับดัก / ฮีล',
+    code: `\nEvents.on('touchTrigger', (data) => {\n  if (data.tag === 'lava') {\n    Player.damage(25);\n    Player.notify('โดนลาวา -25 HP');\n  } else if (data.tag === 'heal') {\n    Player.heal(25);\n  }\n});\n`,
+  },
+  {
+    label: 'คำสั่งแชต',
+    code: `\nEvents.on('chatMessage', (data) => {\n  if (data.text === '/respawn') {\n    Player.respawn();\n    Chat.announce('กลับจุดเกิดแล้ว!');\n  }\n});\n`,
+  },
+  {
+    label: 'เล่นอนิเมชั่น',
     code: `\nHumanoid.playAnimation('GuideNPC', 'Wave');\n`,
   },
   {
@@ -28,20 +62,24 @@ const JS_SNIPPETS: { label: string; code: string }[] = [
     label: 'เปลี่ยนสีวัตถุ',
     code: `\nWorld.setObjectColor('jump_pad_1', '#10b981');\n`,
   },
-  {
-    label: 'ประกาศแชต',
-    code: `\nChat.announce('ข้อความจากสคริปต์');\n`,
-  },
 ];
 
 const KSCRIPT_SNIPPETS: { label: string; code: string }[] = [
   {
-    label: 'รับ Trigger (KoraScript)',
+    label: 'รับ Trigger',
     code: `\non('touchTrigger', function(data)\n  print('แตะแท็ก: ' .. data.tag)\n  Humanoid.playAnimation('GuideNPC', 'Wave')\nend)\n`,
   },
   {
-    label: 'ตัวแปรและเงื่อนไข',
+    label: 'แท่นกระโดด',
+    code: `\non('touchTrigger', function(data)\n  if data.tag == 'jump' then\n    Player.bounce(18)\n    Player.notify('เด้งสูง!')\n  end\nend)\n`,
+  },
+  {
+    label: 'ตัวแปร & เงื่อนไข',
     code: `\nlocal score = 10\nif score >= 10 then\n  Chat.announce('คะแนนครบแล้ว!')\nend\n`,
+  },
+  {
+    label: 'คำสั่งแชต',
+    code: `\non('chatMessage', function(data)\n  if data.text == '/spawn' then\n    Player.respawn()\n  end\nend)\n`,
   },
   {
     label: 'เพิ่มไอเทม',
@@ -49,28 +87,252 @@ const KSCRIPT_SNIPPETS: { label: string; code: string }[] = [
   },
 ];
 
+interface ApiDocGroup {
+  title: string;
+  accent: string;
+  items: { sig: string; desc: string; exampleJs: string; exampleK: string }[];
+}
+
+const API_DOCS: ApiDocGroup[] = [
+  {
+    title: 'Events — รับและส่งอีเวนต์',
+    accent: 'text-sky-400',
+    items: [
+      {
+        sig: "Events.on('gameStart', fn)",
+        desc: 'ทำงานทันทีเมื่อผู้เล่นเข้าสู่เกม',
+        exampleJs: "Events.on('gameStart', () => {\n  Chat.announce('ยินดีต้อนรับสู่เกม!');\n});\n",
+        exampleK: "on('gameStart', function()\n  Chat.announce('ยินดีต้อนรับสู่เกม!')\nend)\n",
+      },
+      {
+        sig: "Events.on('touchTrigger', (data) => ...)",
+        desc: 'ทำงานเมื่อผู้เล่นชน Trigger หรือเก็บไอเทม (มี data.tag)',
+        exampleJs: "Events.on('touchTrigger', (data) => {\n  if (data.tag === 'win') {\n    Player.notify('ชนะแล้ว!');\n  }\n});\n",
+        exampleK: "on('touchTrigger', function(data)\n  if data.tag == 'win' then\n    Player.notify('ชนะแล้ว!')\n  end\nend)\n",
+      },
+      {
+        sig: "Events.on('chatMessage', (data) => ...)",
+        desc: 'ทำงานเมื่อมีคนพิมพ์แชต (มี data.text)',
+        exampleJs: "Events.on('chatMessage', (data) => {\n  if (data.text === '/hello') Chat.announce('สวัสดี!');\n});\n",
+        exampleK: "on('chatMessage', function(data)\n  if data.text == '/hello' then Chat.announce('สวัสดี!') end\nend)\n",
+      },
+      {
+        sig: "Events.on('itemUsed', (data) => ...)",
+        desc: 'ทำงานเมื่อผู้เล่นกดใช้ไอเทมใน Hotbar (มี data.name)',
+        exampleJs: "Events.on('itemUsed', (data) => {\n  if (data.name === 'ยาฟื้นฟู') Player.heal(30);\n});\n",
+        exampleK: "on('itemUsed', function(data)\n  if data.name == 'ยาฟื้นฟู' then Player.heal(30) end\nend)\n",
+      },
+      {
+        sig: "Events.emit('ชื่ออีเวนต์', payload)",
+        desc: 'ส่งอีเวนต์เองเพื่อเชื่อมระหว่างสคริปต์และโหนด (จำกัดความลึก 12 ชั้น)',
+        exampleJs: "Events.emit('myEvent', { score: 1 });\n",
+        exampleK: "emit('myEvent', { score: 1 })\n",
+      },
+    ],
+  },
+  {
+    title: 'Player — ควบคุมผู้เล่น',
+    accent: 'text-emerald-400',
+    items: [
+      {
+        sig: 'Player.notify(message)',
+        desc: 'แสดงข้อความแจ้งเตือน (Toast) บนหน้าจอผู้เล่น',
+        exampleJs: "Player.notify('เก็บเหรียญได้แล้ว!');\n",
+        exampleK: "Player.notify('เก็บเหรียญได้แล้ว!')\n",
+      },
+      {
+        sig: 'Player.bounce(forceY)',
+        desc: 'ดีดผู้เล่นขึ้นด้านบน (ค่าระหว่าง 4–35)',
+        exampleJs: 'Player.bounce(20);\n',
+        exampleK: 'Player.bounce(20)\n',
+      },
+      {
+        sig: 'Player.respawn()',
+        desc: 'ส่งผู้เล่นกลับไปจุดเกิด (Spawn)',
+        exampleJs: 'Player.respawn();\n',
+        exampleK: 'Player.respawn()\n',
+      },
+      {
+        sig: 'Player.damage(amount) / Player.heal(amount)',
+        desc: 'ลดหรือเพิ่มพลังชีวิต HP ของผู้เล่น',
+        exampleJs: 'Player.damage(20);\n',
+        exampleK: 'Player.damage(20)\n',
+      },
+    ],
+  },
+  {
+    title: 'World & Humanoid — วัตถุและตัวละคร',
+    accent: 'text-amber-400',
+    items: [
+      {
+        sig: "World.setObjectColor(idOrName, '#rrggbb')",
+        desc: 'เปลี่ยนสีวัตถุในฉากแบบเรียลไทม์ด้วย ID หรือชื่อวัตถุ',
+        exampleJs: "World.setObjectColor('Door1', '#22c55e');\n",
+        exampleK: "World.setObjectColor('Door1', '#22c55e')\n",
+      },
+      {
+        sig: 'Humanoid.playAnimation(idOrName, clipName)',
+        desc: 'สั่ง NPC/Humanoid เล่นคลิปอนิเมชั่น เช่น Wave, Idle, Jump',
+        exampleJs: "Humanoid.playAnimation('GuideNPC', 'Wave');\n",
+        exampleK: "Humanoid.playAnimation('GuideNPC', 'Wave')\n",
+      },
+    ],
+  },
+  {
+    title: 'Inventory, Chat & Log',
+    accent: 'text-violet-400',
+    items: [
+      {
+        sig: "Inventory.addItem(name, '#color', count)",
+        desc: 'เพิ่มไอเทมลงช่องเก็บของ Hotbar ของผู้เล่น',
+        exampleJs: "Inventory.addItem('กุญแจทอง', '#f59e0b', 1);\n",
+        exampleK: "Inventory.addItem('กุญแจทอง', '#f59e0b', 1)\n",
+      },
+      {
+        sig: 'Chat.announce(message)',
+        desc: 'ส่งข้อความประกาศลงห้องแชตของเกม',
+        exampleJs: "Chat.announce('เริ่มรอบใหม่แล้ว!');\n",
+        exampleK: "Chat.announce('เริ่มรอบใหม่แล้ว!')\n",
+      },
+      {
+        sig: 'Log.info(msg) / Log.warn(msg)',
+        desc: 'พิมพ์ข้อความไว้ดูในแผง Output เพื่อตรวจบั๊ก',
+        exampleJs: "Log.info('ค่าตัวแปรทำงานปกติ');\n",
+        exampleK: "print('ค่าตัวแปรทำงานปกติ')\n",
+      },
+    ],
+  },
+];
+
+interface LanguageGuideItem {
+  token: string;
+  howToRead: string;
+  role: string;
+  sample: string;
+}
+
+const KORASCRIPT_GUIDE: LanguageGuideItem[] = [
+  {
+    token: '-- ข้อความ',
+    howToRead: 'เขียนไว้หน้าคำอธิบาย (เทียบ JS: // ข้อความ)',
+    role: 'คอมเมนต์ไว้กันลืม ไม่ถูกรันเป็นโค้ด',
+    sample: '-- อธิบายการทำงานของโค้ดส่วนนี้\n',
+  },
+  {
+    token: 'local x = 10',
+    howToRead: 'สร้างตัวแปรชื่อ x เก็บค่า 10 (เทียบ JS: let x = 10;)',
+    role: 'เก็บตัวเลข/ข้อความไว้คำนวณหรือนับคะแนน',
+    sample: 'local score = 0\n',
+  },
+  {
+    token: 'if ... then ... end',
+    howToRead: 'ถ้าเงื่อนไขเป็นจริงให้ทำบรรทัดข้างใน แล้วปิดด้วย end',
+    role: 'ใช้ตรวจแท็ก Trigger, ข้อความแชต หรือคะแนน',
+    sample: "if data.tag == 'jump' then\n  Player.bounce(18)\nend\n",
+  },
+  {
+    token: "on('อีเวนต์', function(data) ... end)",
+    howToRead: 'ดักเหตุการณ์ที่เกิดขึ้นในเกม แล้วรับข้อมูลผ่าน data',
+    role: 'จุดเริ่มต้นให้โค้ดทำงานเมื่อเริ่มเกม/ชน/แชต',
+    sample: "on('touchTrigger', function(data)\n  print('แตะ: ' .. data.tag)\nend)\n",
+  },
+  {
+    token: "emit('ชื่อ', payload)",
+    howToRead: 'ส่งสัญญาณออกไปยังโหนดหรือสคริปต์อื่น',
+    role: 'ประสานงานระหว่างโค้ดกับโหนดภาพ',
+    sample: "emit('myEvent', { ok = true })\n",
+  },
+  {
+    token: 'print(...) / .. / ~=',
+    howToRead: 'print=แสดงผล, ..=ต่อข้อความ, ~= แปลว่าไม่เท่ากับ',
+    role: 'ใช้ตรวจบั๊กและเชื่อมข้อความกับตัวแปร',
+    sample: "if data.tag ~= '' then\n  print('แท็กคือ ' .. data.tag)\nend\n",
+  },
+  {
+    token: 'and / or / not / nil',
+    howToRead: 'และ / หรือ / ไม่ / ค่าว่าง (null)',
+    role: 'รวมเงื่อนไขหลายอย่างเข้าด้วยกัน',
+    sample: "if data ~= nil and data.tag == 'win' then\n  Player.notify('ชนะ!')\nend\n",
+  },
+  {
+    token: 'Events.onScript(function(data) ... end)',
+    howToRead: 'รับคำสั่งตรงจากโหนด "สั่งรันสคริปต์ตามชื่อ"',
+    role: 'ให้โหนดสั่งสคริปต์ไฟล์นี้ทำงานเฉพาะเจาะจง',
+    sample: "Events.onScript(function(data)\n  print('โหนดสั่งรันไฟล์นี้แล้ว')\nend)\n",
+  },
+];
+
+const JS_GUIDE: LanguageGuideItem[] = [
+  {
+    token: 'let x = 10;',
+    howToRead: 'ประกาศตัวแปรชื่อ x (เปลี่ยนค่าได้ภายหลัง)',
+    role: 'เก็บคะแนน สถานะ หรือข้อความชั่วคราว',
+    sample: 'let score = 0;\n',
+  },
+  {
+    token: "Events.on('ชื่อ', (data) => { ... });",
+    howToRead: 'ดักอีเวนต์จากเกมหรือโหนด แล้วรับข้อมูลผ่าน data',
+    role: 'ใช้เริ่มทำงานเมื่อชน Trigger/พิมพ์แชต/เริ่มเกม',
+    sample: "Events.on('touchTrigger', (data) => {\n  Log.info('แตะพาร์ท: ' + data.partName);\n});\n",
+  },
+  {
+    token: 'if (a === b) { ... }',
+    howToRead: 'ถ้า a เท่ากับ b เป๊ะๆ ให้ทำงานในวงเล็บปีกกา',
+    role: 'แยกเงื่อนไข เช่น แท็ก jump กับ lava',
+    sample: "if (data.tag === 'jump') {\n  Player.bounce(18);\n}\n",
+  },
+  {
+    token: 'Events.onScript((data) => { ... });',
+    howToRead: 'รอรับคำสั่งตรงจากโหนด "สั่งรันสคริปต์ตามชื่อ"',
+    role: 'ประสานงานระหว่างโหนดกับสคริปต์ไฟล์นี้',
+    sample: "Events.onScript((data) => {\n  Player.notify('รัน ' + Script.name + ' แล้ว');\n});\n",
+  },
+];
+
 export function CodeEditor({
   scripts,
   scriptLanguage = 'hybrid',
+  projectObjects = [],
+  projectAnimations = [],
+  projectNodes = [],
   onChangeLanguage,
   onChange,
 }: CodeEditorProps) {
   const [activeId, setActiveId] = useState<string | null>(scripts[0]?.id ?? null);
   const [syntaxResult, setSyntaxResult] = useState<{ ok: boolean; error?: string } | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarTab, setSidebarTab] = useState<AssistantSidebarTab>('ai');
+  const [showTopGuide, setShowTopGuide] = useState<boolean>(scriptLanguage === 'kscript');
 
   const activeScript = scripts.find((s) => s.id === activeId) ?? scripts[0] ?? null;
-  const isKScript = scriptLanguage === 'kscript';
+  const detectedLang = activeScript
+    ? detectScriptLanguage(activeScript.code, activeScript.name, scriptLanguage)
+    : scriptLanguage === 'kscript'
+      ? 'kscript'
+      : 'js';
+  const isKScript = detectedLang === 'kscript';
   const snippets = isKScript ? KSCRIPT_SNIPPETS : JS_SNIPPETS;
+  const guideItems = isKScript ? KORASCRIPT_GUIDE : JS_GUIDE;
 
-  const addScript = () => {
+  // Automatically reveal the top teaching banner when opening/switching to KoraScript
+  useEffect(() => {
+    if (detectedLang === 'kscript' || scriptLanguage === 'kscript') {
+      setShowTopGuide(true);
+    }
+  }, [detectedLang, scriptLanguage]);
+
+  const addScript = (customName?: string, customCode?: string) => {
     const ext = isKScript ? 'kscript' : 'js';
-    const starterCode = isKScript
-      ? `-- สคริปต์ KoraScript (คล้าย Lua) ทำงานใน Sandbox ปลอดภัย\non('gameStart', function()\n  print('KoraScript พร้อมทำงาน')\n  Humanoid.playAnimation('GuideNPC', 'Wave')\nend)\n`
-      : `// สคริปต์ทำงานใน Sandbox ปลอดภัย\nEvents.on('gameStart', () => {\n  Log.info('พร้อมทำงาน');\n});\n`;
+    const starterCode =
+      customCode !== undefined
+        ? customCode
+        : isKScript
+          ? `-- สคริปต์ KoraScript (คล้าย Lua) ทำงานใน Sandbox ปลอดภัย\non('gameStart', function()\n  print('KoraScript พร้อมทำงาน')\n  Humanoid.playAnimation('GuideNPC', 'Wave')\nend)\n`
+          : `// สคริปต์ทำงานใน Sandbox ปลอดภัย\nEvents.on('gameStart', () => {\n  Log.info('พร้อมทำงาน');\n});\n`;
 
     const newScript: ScriptAsset = {
       id: createId('script'),
-      name: `Script_${scripts.length + 1}.${ext}`,
+      name: (customName || `Script_${scripts.length + 1}.${ext}`).slice(0, 48),
       enabled: true,
       updatedAt: Date.now(),
       code: starterCode,
@@ -95,25 +357,51 @@ export function CodeEditor({
     setSyntaxResult(null);
   };
 
+  const insertCode = (snippet: string) => {
+    if (!activeScript) {
+      addScript(undefined, snippet);
+      return;
+    }
+    const prefix = activeScript.code && !activeScript.code.endsWith('\n') ? '\n' : '';
+    updateActive({ code: activeScript.code + prefix + snippet });
+  };
+
+  const replaceActiveCode = (nextCode: string) => {
+    if (!activeScript) {
+      addScript(undefined, nextCode);
+      return;
+    }
+    updateActive({ code: nextCode });
+  };
+
   const runCheck = () => {
     if (!activeScript) return;
-    setSyntaxResult(checkScriptSyntax(activeScript.code, scriptLanguage));
+    setSyntaxResult(checkScriptSyntax(activeScript.code, scriptLanguage, activeScript.name));
+  };
+
+  const toggleSidebarTab = (tab: AssistantSidebarTab) => {
+    if (sidebarOpen && sidebarTab === tab) {
+      setSidebarOpen(false);
+    } else {
+      setSidebarTab(tab);
+      setSidebarOpen(true);
+    }
   };
 
   const lineCount = Math.max(1, (activeScript?.code || '').split('\n').length);
 
   return (
-    <div className="flex flex-1 min-h-0 bg-[#111317]">
+    <div className="flex flex-col md:flex-row flex-1 min-h-0 min-w-0 overflow-hidden bg-[#111317]">
       {/* Script List */}
-      <aside className="w-60 shrink-0 bg-[#181b22] border-r border-[#282e3a] flex flex-col">
+      <aside className="w-full md:w-48 lg:w-56 max-h-[24dvh] md:max-h-none shrink-0 bg-[#181b22] border-b md:border-b-0 md:border-r border-[#282e3a] flex flex-col">
         <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[#282e3a]">
-          <h2 className="text-xs font-semibold text-slate-100">
+          <h2 className="text-xs font-semibold text-slate-100 truncate">
             {isKScript ? 'สคริปต์ (KoraScript)' : scriptLanguage === 'hybrid' ? 'สคริปต์ (Hybrid)' : 'สคริปต์ (Safe JS)'}
           </h2>
           <button
             type="button"
-            onClick={addScript}
-            className="flex items-center gap-1 px-2 py-1 text-xs rounded bg-[#20242d] hover:bg-[#2a303c] text-slate-200 cursor-pointer"
+            onClick={() => addScript()}
+            className="flex items-center gap-1 px-2 py-1 text-xs rounded bg-[#20242d] hover:bg-[#2a303c] text-slate-200 cursor-pointer shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>สร้าง</span>
@@ -198,13 +486,13 @@ export function CodeEditor({
           <p className="leading-relaxed">
             {isKScript
               ? 'รองรับคำสั่งสไตล์ Lua: -- คอมเมนต์, local, if..then..end, function..end, print(), on()'
-              : 'เรียกใช้ได้เฉพาะ API ของเกม (Events, Player, Humanoid, World, Inventory, Chat, Log) แยกขาดจากโค้ดหลัก'}
+              : 'เรียกใช้ API ของเกมได้ปลอดภัย แยกขาดจากโค้ดหลัก พร้อมตัดลูปค้างอัตโนมัติ (0.8 วินาที)'}
           </p>
         </div>
       </aside>
 
       {/* Main Editor */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {!activeScript ? (
           <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
             เลือกหรือสร้างสคริปต์เพื่อเริ่มเขียนโค้ด
@@ -217,7 +505,7 @@ export function CodeEditor({
                   type="text"
                   value={activeScript.name}
                   onChange={(e) => updateActive({ name: e.target.value.slice(0, 48) })}
-                  className="bg-[#111317] border border-[#282e3a] rounded px-2.5 py-1 text-xs font-mono-num text-slate-100 outline-none w-48"
+                  className="bg-[#111317] border border-[#282e3a] rounded px-2.5 py-1 text-xs font-mono-num text-slate-100 outline-none w-36 sm:w-48 min-w-0"
                 />
                 <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer whitespace-nowrap">
                   <input
@@ -229,7 +517,31 @@ export function CodeEditor({
                   <span>เปิดใช้งาน</span>
                 </label>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => toggleSidebarTab('ai')}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs cursor-pointer whitespace-nowrap ${
+                    sidebarOpen && (sidebarTab === 'ai' || sidebarTab === 'knowledge')
+                      ? 'bg-sky-600/25 text-sky-200 border border-sky-500/40'
+                      : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-200'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AI ผู้ช่วยโค้ด</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleSidebarTab('docs')}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-xs cursor-pointer whitespace-nowrap ${
+                    sidebarOpen && sidebarTab === 'docs'
+                      ? 'bg-sky-600/25 text-sky-200 border border-sky-500/40'
+                      : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-200'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>คู่มือ API</span>
+                </button>
                 <button
                   type="button"
                   onClick={runCheck}
@@ -240,20 +552,77 @@ export function CodeEditor({
               </div>
             </div>
 
-            {/* Quick snippets */}
-            <div className="flex items-center gap-1.5 px-4 py-1.5 border-b border-[#282e3a] bg-[#14171d] overflow-x-auto">
-              <span className="text-[11px] text-slate-500 shrink-0 mr-1">แทรกคำสั่ง:</span>
-              {snippets.map((sn) => (
-                <button
-                  key={sn.label}
-                  type="button"
-                  onClick={() => updateActive({ code: activeScript.code + sn.code })}
-                  className="px-2 py-0.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-[11px] text-slate-300 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  + {sn.label}
-                </button>
-              ))}
+            {/* Quick snippets + Top Language Guide Toggle */}
+            <div className="flex items-center justify-between gap-2 px-4 py-1.5 border-b border-[#282e3a] bg-[#14171d] overflow-x-auto">
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                <span className="text-[11px] text-slate-500 shrink-0 mr-1">แทรกคำสั่ง:</span>
+                {snippets.map((sn) => (
+                  <button
+                    key={sn.label}
+                    type="button"
+                    onClick={() => insertCode(sn.code)}
+                    className="px-2 py-0.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-[11px] text-slate-300 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    + {sn.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTopGuide((p) => !p)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] whitespace-nowrap shrink-0 cursor-pointer border ${
+                  showTopGuide
+                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                    : 'bg-[#20242d] border-[#282e3a] text-slate-300 hover:bg-[#2a303c]'
+                }`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>{isKScript ? 'คู่มือภาษา KoraScript' : 'คู่มือภาษา JS'}</span>
+                {showTopGuide ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+              </button>
             </div>
+
+            {/* Top-of-Editor Language Reference & Teaching Section */}
+            {showTopGuide && (
+              <div className="px-4 py-2.5 border-b border-amber-500/25 bg-[#161922] space-y-2 max-h-[28dvh] overflow-y-auto shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                    <GraduationCap className="w-4 h-4 shrink-0" />
+                    <span>
+                      {isKScript
+                        ? 'สอนอ่าน / เขียน / ใช้ภาษา KoraScript (ภาษาสคริปต์สไตล์ Lua ของเว็บ)'
+                        : 'สอนอ่าน / เขียน / ใช้ภาษา Safe JavaScript (KoraBox Sandbox)'}
+                    </span>
+                  </div>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 font-mono-num">
+                    ตรวจพบ: {isKScript ? 'KoraScript → แปลงอัตโนมัติ' : 'Safe JS'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
+                  {guideItems.map((item) => (
+                    <div
+                      key={item.token}
+                      className="rounded-md bg-[#111317] border border-[#282e3a] p-2 space-y-1 flex flex-col justify-between"
+                    >
+                      <div className="space-y-0.5">
+                        <code className="text-[10.5px] font-mono-num text-amber-200 break-all block">
+                          {item.token}
+                        </code>
+                        <div className="text-[10px] text-slate-300 leading-snug">{item.howToRead}</div>
+                        <div className="text-[10px] text-slate-400 leading-snug">หน้าที่: {item.role}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => insertCode(item.sample)}
+                        className="mt-1 self-start px-1.5 py-0.5 rounded bg-sky-600/20 hover:bg-sky-600/35 text-[9.5px] text-sky-300 cursor-pointer"
+                      >
+                        + แทรกตัวอย่าง
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {syntaxResult && (
               <div
@@ -266,7 +635,7 @@ export function CodeEditor({
                 {syntaxResult.ok ? (
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>ไม่พบข้อผิดพลาดด้านไวยากรณ์</span>
+                    <span>ไม่พบข้อผิดพลาดด้านไวยากรณ์ ({isKScript ? 'KoraScript' : 'Safe JS'})</span>
                   </>
                 ) : (
                   <>
@@ -301,12 +670,31 @@ export function CodeEditor({
                     });
                   }
                 }}
-                className="flex-1 p-3 bg-transparent text-slate-100 outline-none resize-none min-w-[420px]"
+                className="flex-1 p-3 bg-transparent text-slate-100 outline-none resize-none min-w-0 w-full"
               />
             </div>
           </>
         )}
       </div>
+
+      {/* Collapsible Coding-Only Assistant, Learning Knowledge Base & API Docs */}
+      {sidebarOpen && (
+        <CodeAssistantSidebar
+          activeTab={sidebarTab}
+          onChangeTab={setSidebarTab}
+          onClose={() => setSidebarOpen(false)}
+          scriptLanguage={scriptLanguage}
+          activeScript={activeScript}
+          scripts={scripts}
+          projectObjects={projectObjects}
+          projectAnimations={projectAnimations}
+          projectNodes={projectNodes}
+          apiDocs={API_DOCS}
+          onInsertCode={insertCode}
+          onReplaceCode={replaceActiveCode}
+          onCreateScriptWithCode={(name, code) => addScript(name, code)}
+        />
+      )}
     </div>
   );
 }

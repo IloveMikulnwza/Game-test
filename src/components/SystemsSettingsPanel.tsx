@@ -5,10 +5,12 @@ import {
   Cloud,
   Code2,
   Copy,
+  Download,
   Gauge,
   Globe,
   Heart,
   Image as ImageIcon,
+  Link2,
   Lock,
   MessageSquare,
   Rocket,
@@ -41,6 +43,9 @@ import {
   type ScriptLanguage,
 } from '../engine/types.ts';
 import { listImportedAssets, type ImportedAssetSummary } from '../storage/assetStore.ts';
+import { LANGUAGE_OPTIONS } from '../i18n/translations.ts';
+import { useI18n } from '../i18n/I18nContext.tsx';
+import { NumericSlider } from './NumericSlider.tsx';
 
 interface SystemsSettingsPanelProps {
   gameId: string;
@@ -71,6 +76,7 @@ interface SystemsSettingsPanelProps {
   onPublishToWeb?: () => void;
   onBuildGithubShareLink?: (customBaseUrl?: string) => Promise<string>;
   onDownloadGithubHtml?: (customBaseUrl?: string) => Promise<void>;
+  onExportJson?: () => void;
   onSwitchToBuild?: () => void;
   onToast?: (msg: string) => void;
 }
@@ -130,9 +136,11 @@ export function SystemsSettingsPanel({
   onPublishToWeb,
   onBuildGithubShareLink,
   onDownloadGithubHtml,
+  onExportJson,
   onSwitchToBuild,
   onToast,
 }: SystemsSettingsPanelProps) {
+  const { language, languageMode, detectedCountry, setLanguage, setAutoLanguage, t } = useI18n();
   const [activeTab, setActiveTab] = useState<ConfigTab>('general');
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [githubBaseUrl, setGithubBaseUrl] = useState(() =>
@@ -238,9 +246,20 @@ export function SystemsSettingsPanel({
 
   const copyShareUrl = async () => {
     try {
-      await navigator.clipboard.writeText(effectiveShareUrl);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(effectiveShareUrl);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = effectiveShareUrl;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
       setCopiedUrl(true);
-      onToast?.('คัดลอกลิงก์เปิดเล่นเกมให้เพื่อนแล้ว');
+      onToast?.('คัดลอกลิงก์ชวนเพื่อนเล่นเกมนี้แล้ว');
       window.setTimeout(() => setCopiedUrl(false), 2000);
     } catch {
       onToast?.('กรุณาคัดลอกลิงก์จากช่องด้านบน');
@@ -253,7 +272,7 @@ export function SystemsSettingsPanel({
     { id: 'avatar', label: 'ตัวละคร กล้อง & ซูม', icon: Camera },
     { id: 'gameplay', label: 'ฟิสิกส์ เสียง & กฎเกม', icon: Wind },
     { id: 'network', label: 'แชต เครือข่าย & สคริปต์', icon: MessageSquare },
-    { id: 'publish', label: 'เปิดเป็นเว็บชวนเพื่อนเล่น', icon: Globe },
+    { id: 'publish', label: 'Export / Deploy', icon: Rocket },
   ];
 
   return (
@@ -413,6 +432,57 @@ export function SystemsSettingsPanel({
                   ))}
                 </div>
               </section>
+
+              <section className="bg-[#181b22] border border-[#282e3a] rounded-lg p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                      <Globe className="w-4 h-4 text-[#00a2ff]" />
+                      <span>{t('settings.langSectionTitle')}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">{t('settings.langSectionDesc')}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoLanguage();
+                      onToast?.(t('settings.langChangedToast'));
+                    }}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                      languageMode === 'auto'
+                        ? 'bg-[#00a2ff]/20 border-[#00a2ff] text-sky-200'
+                        : 'bg-[#12151c] border-[#282e3a] text-slate-300 hover:border-[#00a2ff]'
+                    }`}
+                  >
+                    {t('settings.langUseAuto')} {detectedCountry ? `(${detectedCountry})` : ''}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {LANGUAGE_OPTIONS.map((opt) => {
+                    const active = language === opt.code;
+                    return (
+                      <button
+                        key={opt.code}
+                        type="button"
+                        onClick={() => {
+                          setLanguage(opt.code);
+                          onToast?.(`${t('settings.langChangedToast')}: ${opt.nativeName}`);
+                        }}
+                        className={`flex items-center gap-2 p-2.5 rounded-lg border text-left cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#00a2ff]/18 border-[#00a2ff] text-white'
+                            : 'bg-[#12151c] border-[#282e3a] text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <span className="px-1.5 py-0.5 rounded bg-black/40 text-[10px] font-mono-num font-bold text-[#00a2ff]">
+                          {opt.shortBadge}
+                        </span>
+                        <span className="text-xs font-semibold truncate">{opt.nativeName}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
             </div>
           )}
 
@@ -464,7 +534,7 @@ export function SystemsSettingsPanel({
                       skyPreset: val ? 'custom' : resolved.skyPreset === 'custom' ? 'day' : resolved.skyPreset,
                     });
                   }}
-                  className="flex-1 min-w-[200px] bg-[#111317] border border-[#282e3a] rounded px-2.5 py-1.5 text-xs text-slate-100 outline-none cursor-pointer"
+                  className="flex-1 min-w-0 w-full bg-[#111317] border border-[#282e3a] rounded px-2.5 py-1.5 text-xs text-slate-100 outline-none cursor-pointer"
                 >
                   <option value="">ท้องฟ้าจำลองในตัว (Procedural Sky Dome)</option>
                   {imageAssets.map((asset) => (
@@ -490,36 +560,26 @@ export function SystemsSettingsPanel({
                     <Cloud className="w-3.5 h-3.5 text-sky-400" />
                     <span>ท้องฟ้าและเวลา</span>
                   </div>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>เวลา (ClockTime)</span>
-                      <span className="font-mono-num text-amber-300">{formatClockTime(resolved.clockTime)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={24}
-                      step={0.1}
-                      value={resolved.clockTime}
-                      onChange={(e) => updateLight({ clockTime: Number(e.target.value) })}
-                      className="w-full accent-amber-400"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>ทิศดวงอาทิตย์ (Azimuth)</span>
-                      <span className="font-mono-num text-slate-400">{Math.round(resolved.sunAzimuth)}°</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={360}
-                      step={1}
-                      value={resolved.sunAzimuth}
-                      onChange={(e) => updateLight({ sunAzimuth: Number(e.target.value) })}
-                      className="w-full accent-blue-500"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="เวลา (ClockTime)"
+                    value={resolved.clockTime}
+                    min={0}
+                    max={24}
+                    step={0.1}
+                    decimals={1}
+                    displayValue={formatClockTime(resolved.clockTime)}
+                    accentClass="accent-amber-400"
+                    onChange={(v) => updateLight({ clockTime: v })}
+                  />
+                  <NumericSlider
+                    label="ทิศดวงอาทิตย์ (Azimuth)"
+                    value={resolved.sunAzimuth}
+                    min={0}
+                    max={360}
+                    step={1}
+                    unit="°"
+                    onChange={(v) => updateLight({ sunAzimuth: v })}
+                  />
                   <div className="grid grid-cols-3 gap-2 pt-1">
                     <label className="space-y-1 text-[10px] text-slate-400 text-center">
                       <div>ยอดฟ้า</div>
@@ -549,36 +609,26 @@ export function SystemsSettingsPanel({
                       />
                     </label>
                   </div>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>ความหนาเมฆ</span>
-                      <span className="font-mono-num text-slate-400">{Math.round(resolved.cloudDensity * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.02}
-                      value={resolved.cloudDensity}
-                      onChange={(e) => updateLight({ cloudDensity: Number(e.target.value) })}
-                      className="w-full accent-sky-400"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>ความสว่างดวงดาว</span>
-                      <span className="font-mono-num text-slate-400">{Math.round(resolved.starIntensity * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.02}
-                      value={resolved.starIntensity}
-                      onChange={(e) => updateLight({ starIntensity: Number(e.target.value) })}
-                      className="w-full accent-indigo-400"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="ความหนาเมฆ"
+                    value={Math.round(resolved.cloudDensity * 100)}
+                    min={0}
+                    max={100}
+                    step={1}
+                    unit="%"
+                    accentClass="accent-sky-400"
+                    onChange={(v) => updateLight({ cloudDensity: v / 100 })}
+                  />
+                  <NumericSlider
+                    label="ความสว่างดวงดาว"
+                    value={Math.round(resolved.starIntensity * 100)}
+                    min={0}
+                    max={100}
+                    step={1}
+                    unit="%"
+                    accentClass="accent-indigo-400"
+                    onChange={(v) => updateLight({ starIntensity: v / 100 })}
+                  />
                 </div>
 
                 <div className="space-y-3 bg-[#12151c] border border-[#282e3a] rounded-md p-4">
@@ -586,21 +636,16 @@ export function SystemsSettingsPanel({
                     <Sun className="w-3.5 h-3.5 text-amber-300" />
                     <span>สีแสงและความสว่าง</span>
                   </div>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>ความสว่างหลัก (Brightness)</span>
-                      <span className="font-mono-num text-amber-300">{resolved.brightness.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={4}
-                      step={0.05}
-                      value={resolved.brightness}
-                      onChange={(e) => updateLight({ brightness: Number(e.target.value) })}
-                      className="w-full accent-amber-400"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="ความสว่างหลัก (Brightness)"
+                    value={resolved.brightness}
+                    min={0}
+                    max={4}
+                    step={0.05}
+                    decimals={2}
+                    accentClass="accent-amber-400"
+                    onChange={(v) => updateLight({ brightness: v })}
+                  />
                   <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
                     <span>สีแสงหลัก (Sun Color)</span>
                     <input
@@ -610,21 +655,15 @@ export function SystemsSettingsPanel({
                       className="w-8 h-6 rounded border border-[#282e3a] bg-transparent cursor-pointer"
                     />
                   </div>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>แสงบรรยากาศ (Ambient)</span>
-                      <span className="font-mono-num text-slate-400">{resolved.ambientIntensity.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={2.5}
-                      step={0.05}
-                      value={resolved.ambientIntensity}
-                      onChange={(e) => updateLight({ ambientIntensity: Number(e.target.value) })}
-                      className="w-full accent-blue-500"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="แสงบรรยากาศ (Ambient)"
+                    value={resolved.ambientIntensity}
+                    min={0}
+                    max={2.5}
+                    step={0.05}
+                    decimals={2}
+                    onChange={(v) => updateLight({ ambientIntensity: v })}
+                  />
                   <div className="grid grid-cols-2 gap-2">
                     <label className="flex items-center justify-between text-[11px] text-slate-300">
                       <span>สีฟ้า</span>
@@ -652,21 +691,15 @@ export function SystemsSettingsPanel({
                     <Gauge className="w-3.5 h-3.5 text-emerald-400" />
                     <span>Exposure หมอก และเงา</span>
                   </div>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-300">
-                      <span>Exposure</span>
-                      <span className="font-mono-num text-slate-400">{resolved.exposure.toFixed(2)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.5}
-                      max={2.0}
-                      step={0.05}
-                      value={resolved.exposure}
-                      onChange={(e) => updateLight({ exposure: Number(e.target.value) })}
-                      className="w-full accent-blue-500"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="Exposure"
+                    value={resolved.exposure}
+                    min={0.5}
+                    max={2.0}
+                    step={0.05}
+                    decimals={2}
+                    onChange={(v) => updateLight({ exposure: v })}
+                  />
                   <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer pt-1">
                     <span>เปิดหมอกบรรยากาศ (Fog)</span>
                     <input
@@ -705,26 +738,21 @@ export function SystemsSettingsPanel({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <div className="space-y-3 bg-[#12151c] border border-[#282e3a] rounded-md p-4">
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-xs text-slate-300">
-                      <span>ระยะกล้องเริ่มต้น</span>
-                      <span className="font-mono-num text-slate-400">{cameraCfg.defaultDist} ม.</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={2}
-                      max={30}
-                      step={1}
-                      value={cameraCfg.defaultDist}
-                      onChange={(e) =>
-                        onChangeSystems({
-                          ...systems,
-                          camera: { ...cameraCfg, defaultDist: Number(e.target.value) },
-                        })
-                      }
-                      className="w-full accent-blue-500"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="ระยะกล้องเริ่มต้น"
+                    value={cameraCfg.defaultDist}
+                    min={2}
+                    max={30}
+                    step={1}
+                    unit="ม."
+                    labelClassName="text-xs text-slate-300"
+                    onChange={(v) =>
+                      onChangeSystems({
+                        ...systems,
+                        camera: { ...cameraCfg, defaultDist: v },
+                      })
+                    }
+                  />
 
                   <div className="grid grid-cols-2 gap-3">
                     <label className="block space-y-1">
@@ -807,26 +835,22 @@ export function SystemsSettingsPanel({
                 </div>
 
                 <div className="space-y-3 bg-[#12151c] border border-[#282e3a] rounded-md p-4">
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-xs text-slate-300">
-                      <span>ขนาดตัวละคร R6</span>
-                      <span className="font-mono-num text-slate-400">{cameraCfg.avatarScale.toFixed(2)}x</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.5}
-                      max={2.2}
-                      step={0.05}
-                      value={cameraCfg.avatarScale}
-                      onChange={(e) =>
-                        onChangeSystems({
-                          ...systems,
-                          camera: { ...cameraCfg, avatarScale: Number(e.target.value) },
-                        })
-                      }
-                      className="w-full accent-blue-500"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="ขนาดตัวละคร R6"
+                    value={cameraCfg.avatarScale}
+                    min={0.5}
+                    max={2.2}
+                    step={0.05}
+                    decimals={2}
+                    unit="x"
+                    labelClassName="text-xs text-slate-300"
+                    onChange={(v) =>
+                      onChangeSystems({
+                        ...systems,
+                        camera: { ...cameraCfg, avatarScale: v },
+                      })
+                    }
+                  />
 
                   <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer pt-1">
                     <span>อนุญาตผู้เล่นใส่ชุดจากห้องแต่งตัว</span>
@@ -896,57 +920,43 @@ export function SystemsSettingsPanel({
                     className="accent-blue-500 w-4 h-4"
                   />
                 </div>
-                <label className="block space-y-1">
-                  <div className="flex justify-between text-xs text-slate-300">
-                    <span>แรงโน้มถ่วง (Gravity)</span>
-                    <span className="font-mono-num text-slate-400">{systems.physics.gravity}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-45}
-                    max={-6}
-                    step={1}
-                    value={systems.physics.gravity}
-                    onChange={(e) =>
-                      onChangeSystems({ ...systems, physics: { ...systems.physics, gravity: Number(e.target.value) } })
-                    }
-                    className="w-full accent-blue-500"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <div className="flex justify-between text-xs text-slate-300">
-                    <span>ความเร็วเดิน (WalkSpeed)</span>
-                    <span className="font-mono-num text-slate-400">{systems.physics.walkSpeed}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={4}
-                    max={24}
-                    step={1}
-                    value={systems.physics.walkSpeed}
-                    onChange={(e) =>
-                      onChangeSystems({ ...systems, physics: { ...systems.physics, walkSpeed: Number(e.target.value) } })
-                    }
-                    className="w-full accent-blue-500"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <div className="flex justify-between text-xs text-slate-300">
-                    <span>แรงกระโดด (JumpPower)</span>
-                    <span className="font-mono-num text-slate-400">{systems.physics.jumpForce}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={5}
-                    max={24}
-                    step={0.5}
-                    value={systems.physics.jumpForce}
-                    onChange={(e) =>
-                      onChangeSystems({ ...systems, physics: { ...systems.physics, jumpForce: Number(e.target.value) } })
-                    }
-                    className="w-full accent-blue-500"
-                  />
-                </label>
+                <NumericSlider
+                  label="แรงโน้มถ่วง (Gravity)"
+                  value={systems.physics.gravity}
+                  min={-45}
+                  max={-6}
+                  step={1}
+                  labelClassName="text-xs text-slate-300"
+                  allowOutOfRange
+                  onChange={(v) =>
+                    onChangeSystems({ ...systems, physics: { ...systems.physics, gravity: v } })
+                  }
+                />
+                <NumericSlider
+                  label="ความเร็วเดิน (WalkSpeed)"
+                  value={systems.physics.walkSpeed}
+                  min={4}
+                  max={24}
+                  step={1}
+                  labelClassName="text-xs text-slate-300"
+                  allowOutOfRange
+                  onChange={(v) =>
+                    onChangeSystems({ ...systems, physics: { ...systems.physics, walkSpeed: v } })
+                  }
+                />
+                <NumericSlider
+                  label="แรงกระโดด (JumpPower)"
+                  value={systems.physics.jumpForce}
+                  min={5}
+                  max={24}
+                  step={0.5}
+                  decimals={1}
+                  labelClassName="text-xs text-slate-300"
+                  allowOutOfRange
+                  onChange={(v) =>
+                    onChangeSystems({ ...systems, physics: { ...systems.physics, jumpForce: v } })
+                  }
+                />
                 <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer pt-1">
                   <span>กระโดดสองจังหวะ (Double Jump)</span>
                   <input
@@ -980,26 +990,22 @@ export function SystemsSettingsPanel({
                       className="accent-blue-500 w-4 h-4"
                     />
                   </div>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-xs text-slate-300">
-                      <span>พลังชีวิตสูงสุด (Max HP)</span>
-                      <span className="font-mono-num text-slate-400">{healthCfg.maxHealth}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={20}
-                      max={500}
-                      step={10}
-                      value={healthCfg.maxHealth}
-                      onChange={(e) =>
-                        onChangeSystems({
-                          ...systems,
-                          health: { ...healthCfg, maxHealth: Number(e.target.value) },
-                        })
-                      }
-                      className="w-full accent-rose-500"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="พลังชีวิตสูงสุด (Max HP)"
+                    value={healthCfg.maxHealth}
+                    min={20}
+                    max={500}
+                    step={10}
+                    labelClassName="text-xs text-slate-300"
+                    accentClass="accent-rose-500"
+                    allowOutOfRange
+                    onChange={(v) =>
+                      onChangeSystems({
+                        ...systems,
+                        health: { ...healthCfg, maxHealth: v },
+                      })
+                    }
+                  />
                   <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
                     <span>รับดาเมจเมื่อตกจากที่สูง</span>
                     <input
@@ -1080,26 +1086,21 @@ export function SystemsSettingsPanel({
                       className="accent-blue-500 w-4 h-4"
                     />
                   </div>
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-xs text-slate-300">
-                      <span>จำนวนช่องสูงสุด</span>
-                      <span className="font-mono-num text-slate-400">{systems.inventory.maxSlots} ช่อง</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={2}
-                      max={16}
-                      step={1}
-                      value={systems.inventory.maxSlots}
-                      onChange={(e) =>
-                        onChangeSystems({
-                          ...systems,
-                          inventory: { ...systems.inventory, maxSlots: Number(e.target.value) },
-                        })
-                      }
-                      className="w-full accent-blue-500"
-                    />
-                  </label>
+                  <NumericSlider
+                    label="จำนวนช่องสูงสุด"
+                    value={systems.inventory.maxSlots}
+                    min={2}
+                    max={16}
+                    step={1}
+                    unit="ช่อง"
+                    labelClassName="text-xs text-slate-300"
+                    onChange={(v) =>
+                      onChangeSystems({
+                        ...systems,
+                        inventory: { ...systems.inventory, maxSlots: v },
+                      })
+                    }
+                  />
                 </section>
               </div>
             </div>
@@ -1130,34 +1131,28 @@ export function SystemsSettingsPanel({
                     </button>
                   ))}
                 </div>
-                <div className="pt-3 border-t border-[#282e3a] space-y-2">
-                  <div className="flex justify-between text-xs text-slate-300">
-                    <span>คุณภาพกราฟิกรวม ({profile.tierLabel})</span>
-                    <span className="font-mono-num text-blue-300">
-                      {profile.level}/10 · {renderStats.drawCalls} calls
-                    </span>
-                  </div>
-                  <input
-                    type="range"
+                <div className="pt-3 border-t border-[#282e3a] space-y-3">
+                  <NumericSlider
+                    label={`คุณภาพกราฟิกรวม (${profile.tierLabel})`}
+                    displayValue={`${renderStats.drawCalls} calls`}
+                    value={profile.level}
                     min={1}
                     max={10}
                     step={1}
-                    value={profile.level}
-                    onChange={(e) => onChangeGraphicsLevel(Number(e.target.value))}
-                    className="w-full accent-blue-500"
+                    unit="/10"
+                    labelClassName="text-xs text-slate-300"
+                    onChange={(v) => onChangeGraphicsLevel(Math.round(v))}
                   />
-                  <div className="flex justify-between text-xs text-slate-300 pt-1">
-                    <span>ความเร็วการหันกล้อง</span>
-                    <span className="font-mono-num text-blue-300">{cameraSensitivity.toFixed(2)}x</span>
-                  </div>
-                  <input
-                    type="range"
+                  <NumericSlider
+                    label="ความเร็วการหันกล้อง"
+                    value={cameraSensitivity}
                     min={0.2}
                     max={2.5}
                     step={0.05}
-                    value={cameraSensitivity}
-                    onChange={(e) => onChangeCameraSensitivity(Number(e.target.value))}
-                    className="w-full accent-blue-500"
+                    decimals={2}
+                    unit="x"
+                    labelClassName="text-xs text-slate-300"
+                    onChange={(v) => onChangeCameraSensitivity(v)}
                   />
                 </div>
               </section>
@@ -1238,53 +1233,88 @@ export function SystemsSettingsPanel({
             </div>
           )}
 
-          {/* TAB 6: PUBLISH AS WEB & SHARE WITH FRIENDS */}
+          {/* TAB 6: EXPORT / DEPLOY & SHARE WITH FRIENDS */}
           {activeTab === 'publish' && (
             <div className="space-y-5">
               <div>
-                <h1 className="text-lg font-semibold text-slate-100">เปิดเกมเป็นเว็บให้เพื่อนเข้าเล่นด้วยกัน</h1>
+                <h1 className="text-lg font-semibold text-slate-100">Export / Deploy & ชวนเพื่อนเล่นด้วยกัน</h1>
                 <p className="text-xs text-slate-400 mt-1">
-                  อัปโหลดเวอร์ชันล่าสุดของเกมขึ้นเซิร์ฟเวอร์ แล้วส่งลิงก์เว็บให้เพื่อนกดเปิดเล่นได้ทั้งบนคอมและมือถือทันที
+                  คัดลอกลิงก์เชิญเพื่อนเข้าเล่นห้องเดียวกันได้ทันที หรืออัปเดตเวอร์ชันล่าสุดขึ้นเซิร์ฟเวอร์และส่งออกไฟล์เกม
                 </p>
               </div>
 
-              <section className="bg-[#181b22] border border-blue-500/35 rounded-lg p-5 space-y-4">
+              <section className="bg-[#181b22] border border-blue-500/40 rounded-lg p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-1">
-                    <div className="text-sm font-semibold text-slate-100">1. อัปเดตเกมขึ้นเซิร์ฟเวอร์เว็บ</div>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                      <Link2 className="w-4 h-4 text-sky-400" />
+                      <span>1. ลิงก์ชวนเพื่อนเข้าเล่นเกมนี้</span>
+                    </div>
                     <div className="text-xs text-slate-400">
                       จำกัดห้องละ {systems.chat.maxPlayersPerServer ?? 12} คน · แนว {GENRES.find((g) => g.id === expCfg.genre)?.label}
+                      {expCfg.publishedAt ? ` · อัปเดตล่าสุด ${new Date(expCfg.publishedAt).toLocaleString('th-TH')}` : ''}
                     </div>
                   </div>
                   <button
                     type="button"
                     disabled={publishingWeb || !onPublishToWeb}
                     onClick={onPublishToWeb}
-                    className="flex items-center gap-2 px-4 py-2.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                    className="flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
                   >
                     <Rocket className="w-4 h-4" />
-                    <span>{publishingWeb ? 'กำลังอัปโหลด...' : 'อัปโหลดเกมขึ้นลิงก์เว็บ'}</span>
+                    <span>{publishingWeb ? 'กำลัง Deploy...' : 'Deploy อัปเดตขึ้นเว็บ'}</span>
                   </button>
                 </div>
 
                 <div className="pt-3 border-t border-[#282e3a] space-y-2">
-                  <div className="text-xs font-medium text-slate-200">ลิงก์เข้าเล่นเกมนี้โดยตรง:</div>
+                  <div className="text-xs font-medium text-slate-200">ลิงก์ห้องเกมนี้สำหรับส่งให้เพื่อน (PC & มือถือ):</div>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="text"
                       readOnly
                       value={effectiveShareUrl}
-                      className="flex-1 min-w-[220px] bg-[#111317] border border-[#282e3a] rounded-md px-3 py-2 text-xs font-mono-num text-blue-300 outline-none"
+                      className="flex-1 min-w-0 w-full bg-[#111317] border border-[#282e3a] rounded-md px-3 py-2 text-xs font-mono-num text-blue-300 outline-none"
                     />
                     <button
                       type="button"
                       onClick={copyShareUrl}
-                      className="flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#20242d] hover:bg-[#2a303c] text-xs font-medium text-slate-100 cursor-pointer"
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer shrink-0"
                     >
-                      {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedUrl ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์'}</span>
+                      {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedUrl ? 'คัดลอกลิงก์แล้ว' : 'คัดลอกลิงก์ชวนเพื่อน'}</span>
                     </button>
                   </div>
+                </div>
+              </section>
+
+              <section className="bg-[#181b22] border border-[#282e3a] rounded-lg p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                  <Download className="w-4 h-4 text-amber-300" />
+                  <span>2. Export ไฟล์โปรเจกต์เกม</span>
+                </div>
+                <p className="text-xs text-slate-400">
+                  สำรองโปรเจกต์เป็นไฟล์ .json หรือส่งออกเป็นหน้าเว็บ .html สำหรับเปิดเล่นออฟไลน์/อัปขึ้นโฮสต์อื่น
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {onExportJson && (
+                    <button
+                      type="button"
+                      onClick={onExportJson}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#20242d] hover:bg-[#2a303c] border border-[#343c4e] text-xs font-medium text-slate-100 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-sky-400" />
+                      <span>Export ไฟล์ JSON (.json)</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!onDownloadGithubHtml}
+                    onClick={() => onDownloadGithubHtml?.(githubBaseUrl)}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#20242d] hover:bg-[#2a303c] border border-[#343c4e] disabled:opacity-50 text-xs font-medium text-slate-100 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Export หน้าเว็บ HTML (.html)</span>
+                  </button>
                 </div>
               </section>
 

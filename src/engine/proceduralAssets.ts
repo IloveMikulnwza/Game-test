@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { buildSubtractedGeometry, isCsgSupportedObject } from './csgUtils.ts';
+import {
+  buildCsgRecipeGeometry,
+  buildSubtractedGeometry,
+  isCsgSupportedObject,
+} from './csgUtils.ts';
 import {
   buildStudioPartsGroup,
   cloneWithTint,
@@ -112,6 +116,115 @@ export function createWedgeGeometry(): THREE.BufferGeometry {
   shape.moveTo(-0.5, -0.5);
   shape.lineTo(0.5, -0.5);
   shape.lineTo(0.5, 0.5);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 1,
+    bevelEnabled: false,
+    steps: 1,
+  });
+  geo.translate(0, 0, -0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Roblox-style CornerWedgePart centered at origin within [-0.5, 0.5]^3:
+ * Base covers y = -0.5, apex rises to (+0.5, +0.5, +0.5).
+ */
+export function createCornerWedgeGeometry(): THREE.BufferGeometry {
+  // Vertices:
+  // A = (-0.5, -0.5, -0.5)
+  // B = ( 0.5, -0.5, -0.5)
+  // C = ( 0.5, -0.5,  0.5)
+  // D = (-0.5, -0.5,  0.5)
+  // T = ( 0.5,  0.5,  0.5)
+  const positions = new Float32Array([
+    // Base triangle 1 (A, C, B) facing -Y
+    -0.5, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5,
+    // Base triangle 2 (A, D, C) facing -Y
+    -0.5, -0.5, -0.5, -0.5, -0.5, 0.5, 0.5, -0.5, 0.5,
+    // Vertical back-right face (B, C, T) facing +X
+    0.5, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5,
+    // Vertical front face (D, T, C) facing +Z
+    -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5,
+    // Sloped face 1 (A, B, T)
+    -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5,
+    // Sloped face 2 (A, T, D)
+    -0.5, -0.5, -0.5, 0.5, 0.5, 0.5, -0.5, -0.5, 0.5,
+  ]);
+  const uvs = new Float32Array([
+    0, 0, 1, 1, 1, 0,
+    0, 0, 0, 1, 1, 1,
+    0, 0, 1, 0, 1, 1,
+    0, 0, 1, 1, 1, 0,
+    0, 0, 1, 0, 1, 1,
+    0, 0, 1, 1, 0, 1,
+  ]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function createConeGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.ConeGeometry(0.5, 1, 24);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export function createTorusGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.TorusGeometry(0.36, 0.14, 16, 32);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Curved Archway spanning [-0.5, 0.5]^3 with an open semicircular doorway through Z.
+ */
+export function createArchGeometry(): THREE.BufferGeometry {
+  const outer = new THREE.Shape();
+  outer.moveTo(-0.5, -0.5);
+  outer.lineTo(-0.22, -0.5);
+  outer.lineTo(-0.22, -0.02);
+  outer.absarc(0, -0.02, 0.22, Math.PI, 0, true);
+  outer.lineTo(0.22, -0.5);
+  outer.lineTo(0.5, -0.5);
+  outer.lineTo(0.5, 0.5);
+  outer.lineTo(-0.5, 0.5);
+  outer.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(outer, {
+    depth: 1,
+    bevelEnabled: false,
+    curveSegments: 16,
+    steps: 1,
+  });
+  geo.translate(0, 0, -0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * 4-Step solid staircase spanning [-0.5, 0.5]^3 ascending along +X.
+ */
+export function createStairsGeometry(steps = 4): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.5, -0.5);
+  shape.lineTo(0.5, -0.5);
+  shape.lineTo(0.5, 0.5);
+  const stepW = 1 / steps;
+  const stepH = 1 / steps;
+  for (let i = steps - 1; i >= 0; i -= 1) {
+    const xLeft = -0.5 + i * stepW;
+    const yTop = -0.5 + (i + 1) * stepH;
+    shape.lineTo(xLeft, yTop);
+    if (i > 0) {
+      shape.lineTo(xLeft, yTop - stepH);
+    }
+  }
+  shape.lineTo(-0.5, -0.5);
   shape.closePath();
 
   const geo = new THREE.ExtrudeGeometry(shape, {
@@ -1593,14 +1706,21 @@ export function buildHumanoidBoneRig(
 /**
  * Builds composite multi-part Object3D for each SceneObject type (zero single-box hero props).
  */
+export interface SharedPrimitiveGeometries {
+  box: THREE.BufferGeometry;
+  sphere: THREE.BufferGeometry;
+  cylinder: THREE.BufferGeometry;
+  wedge: THREE.BufferGeometry;
+  corner_wedge?: THREE.BufferGeometry;
+  cone?: THREE.BufferGeometry;
+  torus?: THREE.BufferGeometry;
+  arch?: THREE.BufferGeometry;
+  stairs?: THREE.BufferGeometry;
+}
+
 export function buildSceneObjectGroup(
   obj: SceneObject,
-  sharedGeos: {
-    box: THREE.BufferGeometry;
-    sphere: THREE.BufferGeometry;
-    cylinder: THREE.BufferGeometry;
-    wedge: THREE.BufferGeometry;
-  },
+  sharedGeos: SharedPrimitiveGeometries,
   studTexture: THREE.CanvasTexture | null,
   options?: { bakeStaticLights?: boolean; cutters?: SceneObject[]; isPlaying?: boolean }
 ): THREE.Group {
@@ -1623,6 +1743,29 @@ export function buildSceneObjectGroup(
     return group;
   }
 
+  const resolveSharedGeo = (type: SceneObject['type']): THREE.BufferGeometry => {
+    switch (type) {
+      case 'sphere':
+        return sharedGeos.sphere;
+      case 'cylinder':
+        return sharedGeos.cylinder;
+      case 'wedge':
+        return sharedGeos.wedge;
+      case 'corner_wedge':
+        return sharedGeos.corner_wedge || createCornerWedgeGeometry();
+      case 'cone':
+        return sharedGeos.cone || createConeGeometry();
+      case 'torus':
+        return sharedGeos.torus || createTorusGeometry();
+      case 'arch':
+        return sharedGeos.arch || createArchGeometry();
+      case 'stairs':
+        return sharedGeos.stairs || createStairsGeometry();
+      default:
+        return sharedGeos.box;
+    }
+  };
+
   // Negate (CSG cutter) primitive part: hidden in Play Mode, translucent crimson with wireframe in Studio
   if (obj.negate && isCsgSupportedObject(obj)) {
     group.userData.isNegate = true;
@@ -1633,14 +1776,7 @@ export function buildSceneObjectGroup(
       group.visible = false;
       return group;
     }
-    const baseGeo =
-      obj.type === 'sphere'
-        ? sharedGeos.sphere
-        : obj.type === 'cylinder'
-        ? sharedGeos.cylinder
-        : obj.type === 'wedge'
-        ? sharedGeos.wedge
-        : sharedGeos.box;
+    const baseGeo = resolveSharedGeo(obj.type);
     const negMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#ef4444'),
       roughness: 0.4,
@@ -1685,10 +1821,12 @@ export function buildSceneObjectGroup(
   });
 
   const cutters = options?.cutters;
-  const csgGeo =
-    cutters && cutters.length > 0 && isCsgSupportedObject(obj)
-      ? buildSubtractedGeometry(obj, cutters)
-      : null;
+  let csgGeo: THREE.BufferGeometry | null = null;
+  if (obj.csgRecipe && obj.csgRecipe.parts.length >= 2) {
+    csgGeo = buildCsgRecipeGeometry(obj, cutters);
+  } else if (cutters && cutters.length > 0 && isCsgSupportedObject(obj)) {
+    csgGeo = buildSubtractedGeometry(obj, cutters);
+  }
 
   const repX = obj.textureRepeat ? Math.max(0.25, obj.textureRepeat[0]) : 1;
   const repY = obj.textureRepeat ? Math.max(0.25, obj.textureRepeat[1]) : 1;
@@ -1722,7 +1860,7 @@ export function buildSceneObjectGroup(
       }
     }
     // Preserve classic default stud baseplate on large untextured blocks
-    if (isBlock && !csgGeo && studTexture && obj.scale[0] >= 3 && obj.scale[2] >= 3) {
+    if (isBlock && !csgGeo && !obj.bevelRadius && studTexture && obj.scale[0] >= 3 && obj.scale[2] >= 3) {
       const topMap = studTexture.clone();
       topMap.needsUpdate = true;
       topMap.repeat.set(
@@ -1734,8 +1872,17 @@ export function buildSceneObjectGroup(
     }
   };
 
-  if (obj.type === 'block') {
-    const geo = csgGeo ?? sharedGeos.box;
+  if (csgGeo) {
+    applyPrimitiveTexture(false);
+    const mesh = new THREE.Mesh(csgGeo, mat);
+    mesh.castShadow = wantsShadow && !(obj.id === 'baseplate_main');
+    mesh.receiveShadow = true;
+    mesh.layers.enable(1);
+    mesh.userData = { objectId: obj.id };
+    group.add(mesh);
+  } else if (obj.type === 'block') {
+    const bevel = obj.bevelRadius && obj.bevelRadius > 0.005 ? Math.min(0.32, obj.bevelRadius) : 0;
+    const geo = bevel > 0 ? new RoundedBoxGeometry(1, 1, 1, 3, bevel) : sharedGeos.box;
     applyPrimitiveTexture(true);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = wantsShadow && !(obj.id === 'baseplate_main');
@@ -1743,25 +1890,18 @@ export function buildSceneObjectGroup(
     mesh.layers.enable(1);
     mesh.userData = { objectId: obj.id };
     group.add(mesh);
-  } else if (obj.type === 'sphere') {
+  } else if (
+    obj.type === 'sphere' ||
+    obj.type === 'cylinder' ||
+    obj.type === 'wedge' ||
+    obj.type === 'corner_wedge' ||
+    obj.type === 'cone' ||
+    obj.type === 'torus' ||
+    obj.type === 'arch' ||
+    obj.type === 'stairs'
+  ) {
     applyPrimitiveTexture(false);
-    const mesh = new THREE.Mesh(csgGeo ?? sharedGeos.sphere, mat);
-    mesh.castShadow = wantsShadow;
-    mesh.receiveShadow = true;
-    mesh.layers.enable(1);
-    mesh.userData = { objectId: obj.id };
-    group.add(mesh);
-  } else if (obj.type === 'cylinder') {
-    applyPrimitiveTexture(false);
-    const mesh = new THREE.Mesh(csgGeo ?? sharedGeos.cylinder, mat);
-    mesh.castShadow = wantsShadow;
-    mesh.receiveShadow = true;
-    mesh.layers.enable(1);
-    mesh.userData = { objectId: obj.id };
-    group.add(mesh);
-  } else if (obj.type === 'wedge') {
-    applyPrimitiveTexture(false);
-    const mesh = new THREE.Mesh(csgGeo ?? sharedGeos.wedge, mat);
+    const mesh = new THREE.Mesh(resolveSharedGeo(obj.type), mat);
     mesh.castShadow = wantsShadow;
     mesh.receiveShadow = true;
     mesh.layers.enable(1);
