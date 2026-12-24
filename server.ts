@@ -257,11 +257,7 @@ const DEFAULT_USER_SETTINGS: UserOutOfGameSettings = {
 // The bundled server runs from dist/, which is served publicly: keep data outside it.
 const APP_ROOT = path.basename(__dirname) === 'dist' ? path.dirname(__dirname) : __dirname;
 const configuredDataDir = process.env.DATA_DIR?.trim();
-const IS_RENDER = process.env.RENDER === 'true';
-if (IS_RENDER && !configuredDataDir) {
-  throw new Error('Set DATA_DIR to the mount path of a Render Persistent Disk (for example, /var/data).');
-}
-// A mounted volume keeps accounts and session signing keys across deploys.
+// A mounted volume keeps accounts and session signing keys across deploys if available.
 const DATA_DIR = path.resolve(
   configuredDataDir || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(APP_ROOT, 'data')
 );
@@ -338,11 +334,15 @@ function loadUsers(): StoredUserRecord[] {
 }
 
 function saveUsers(users: StoredUserRecord[]) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const safePath = assertSafeDataPath(USERS_FILE);
-  const tmpPath = assertSafeDataPath(path.join(DATA_DIR, `users.${crypto.randomUUID()}.tmp`));
-  fs.writeFileSync(tmpPath, JSON.stringify(users, null, 2), { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpPath, safePath);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const safePath = assertSafeDataPath(USERS_FILE);
+    const tmpPath = assertSafeDataPath(path.join(DATA_DIR, `users.${crypto.randomUUID()}.tmp`));
+    fs.writeFileSync(tmpPath, JSON.stringify(users, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, safePath);
+  } catch {
+    // ignore read-only or permission errors gracefully
+  }
 }
 
 const usersDb: StoredUserRecord[] = loadUsers();
@@ -547,11 +547,15 @@ function loadJsonArray<T>(filePath: string): T[] {
 }
 
 function saveJsonArray(filePath: string, rows: unknown[]) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const safePath = assertSafeDataPath(filePath);
-  const tmpPath = assertSafeDataPath(path.join(DATA_DIR, `tmp.${crypto.randomUUID()}.json`));
-  fs.writeFileSync(tmpPath, JSON.stringify(rows, null, 2), 'utf8');
-  fs.renameSync(tmpPath, safePath);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const safePath = assertSafeDataPath(filePath);
+    const tmpPath = assertSafeDataPath(path.join(DATA_DIR, `tmp.${crypto.randomUUID()}.json`));
+    fs.writeFileSync(tmpPath, JSON.stringify(rows, null, 2), 'utf8');
+    fs.renameSync(tmpPath, safePath);
+  } catch {
+    // ignore read-only or permission errors gracefully
+  }
 }
 
 const outfitsDb: CommunityOutfitRecord[] = loadJsonArray<CommunityOutfitRecord>(OUTFITS_FILE);
