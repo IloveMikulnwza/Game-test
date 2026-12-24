@@ -132,13 +132,47 @@ interface PublishedGameRecord {
   description: string;
   ownerId: string;
   ownerName: string;
+  leaderId?: string;
   thumbnail?: string;
   access: 'public' | 'friends' | 'private';
   genre: string;
   maxPlayersPerServer: number;
+  isReleasedImmediately?: boolean;
+  releaseAt?: number;
   updatedAt: number;
   publishedAt: number;
   project: Record<string, unknown>;
+}
+
+interface TeamCreateMemberServer {
+  userId: string;
+  username: string;
+  role: 'leader' | 'editor';
+  joinedAt: number;
+}
+
+interface TeamRoomRecord {
+  code: string;
+  projectId: string;
+  projectName: string;
+  leaderId: string;
+  leaderName: string;
+  members: TeamCreateMemberServer[];
+  maxPlayersPerServer: number;
+  isReleasedImmediately: boolean;
+  releaseAt?: number;
+  snapshotProject?: Record<string, unknown>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface StudioCollaboratorSession {
+  clientId: string;
+  code: string;
+  userId: string;
+  username: string;
+  selectedId?: string | null;
+  ws: WebSocket;
 }
 
 interface ClientSession {
@@ -234,13 +268,14 @@ const DATA_DIR = path.resolve(
 const USERS_FILE = path.resolve(DATA_DIR, 'users.json');
 const OUTFITS_FILE = path.resolve(DATA_DIR, 'outfits.json');
 const PUBLISHED_GAMES_FILE = path.resolve(DATA_DIR, 'published-games.json');
+const TEAM_ROOMS_FILE = path.resolve(DATA_DIR, 'team-rooms.json');
 const LEGACY_DATA_DIR = path.resolve(APP_ROOT, 'data');
 
 function migrateLegacyData(): void {
   if (DATA_DIR === LEGACY_DATA_DIR) return;
   fs.mkdirSync(DATA_DIR, { recursive: true });
 
-  for (const fileName of ['users.json', 'outfits.json', 'published-games.json', 'session-secret']) {
+  for (const fileName of ['users.json', 'outfits.json', 'published-games.json', 'team-rooms.json', 'session-secret']) {
     const sourcePath = path.join(LEGACY_DATA_DIR, fileName);
     const destinationPath = assertSafeDataPath(path.join(DATA_DIR, fileName));
     if (!fs.existsSync(sourcePath) || fs.existsSync(destinationPath)) continue;
@@ -521,6 +556,81 @@ function saveJsonArray(filePath: string, rows: unknown[]) {
 
 const outfitsDb: CommunityOutfitRecord[] = loadJsonArray<CommunityOutfitRecord>(OUTFITS_FILE);
 const publishedGamesDb: PublishedGameRecord[] = loadJsonArray<PublishedGameRecord>(PUBLISHED_GAMES_FILE);
+const teamRoomsDb: TeamRoomRecord[] = loadJsonArray<TeamRoomRecord>(TEAM_ROOMS_FILE);
+const studioRooms = new Map<string, Map<string, StudioCollaboratorSession>>();
+
+function sanitizeInviteCode(raw: unknown): string {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12);
+}
+
+function generateTeamInviteCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    let code = 'KB';
+    const bytes = crypto.randomBytes(6);
+    for (let i = 0; i < 6; i += 1) {
+      code += chars[bytes[i] % chars.length];
+    }
+    if (!teamRoomsDb.some((r) => r.code === code)) return code;
+  }
+  return `KB${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+function toSafeTeamMetadata(room: TeamRoomRecord) {
+  return {
+    code: room.code,
+    projectId: room.projectId,
+    projectName: room.projectName,
+    leaderId: room.leaderId,
+    leaderName: room.leaderName,
+    members: room.members,
+    maxPlayersPerServer: room.maxPlayersPerServer,
+    isReleasedImmediately: room.isReleasedImmediately,
+    ...(room.releaseAt ? { releaseAt: room.releaseAt } : {}),
+    updatedAt: room.updatedAt,
+  };
+}
+
+function isUserTeamMemberForGame(gameId: string, userId?: string | null): boolean {
+  if (!userId) return false;
+  const g = publishedGamesDb.find((item) => item.id === gameId);
+  if (g && (g.ownerId === userId || g.leaderId === userId)) return true;
+  const room = teamRoomsDb.find((r) => r.projectId === gameId);
+  return Boolean(room && (room.leaderId === userId || room.members.some((m) => m.userId === userId)));
+}
+
+function broadcastStudioPresence(code: string) {
+  const clients = studioRooms.get(code);
+  if (!clients) return;
+  const collaborators = Array.from(clients.values()).map((c) => ({
+    clientId: c.clientId,
+    userId: c.userId,
+    username: c.username,
+    selectedId: c.selectedId || null,
+  }));
+  const payload = JSON.stringify({ type: 'studio:presence', code, collaborators });
+  for (const c of clients.values()) {
+    if (c.ws.readyState === WebSocket.OPEN) {
+      c.ws.send(payload);
+    }
+  }
+}
+
+let saveTeamRoomsTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleSaveTeamRooms() {
+  if (saveTeamRoomsTimer) return;
+  saveTeamRoomsTimer = setTimeout(() => {
+    saveTeamRoomsTimer = null;
+    try {
+      saveJsonArray(TEAM_ROOMS_FILE, teamRoomsDb);
+    } catch {
+      // ignore non-fatal background flush errors
+    }
+  }, 600);
+}
 
 const VALID_APP_LANGS = new Set(['th', 'en', 'ja', 'ko', 'zh', 'vi', 'id', 'es']);
 
@@ -1007,6 +1117,92 @@ async function startServer() {
     res.json({ user: toPublicUser(record) });
   });
 
+  app.patch('/api/auth/profile', authRateLimiter, (req, res) => {
+    const record = extractBearerUser(req);
+    if (!record) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนแก้ไขข้อมูลบัญชี' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    let changed = false;
+
+    if (typeof body.username === 'string' && body.username.trim()) {
+      const nextUsername = sanitizeUsernameInput(body.username);
+      const check = validateUsername(nextUsername);
+      if (!check.ok) {
+        res.status(400).json({ error: check.reason });
+        return;
+      }
+      const nextLower = nextUsername.toLowerCase();
+      if (nextLower !== record.usernameLower && usersDb.some((u) => u.id !== record.id && u.usernameLower === nextLower)) {
+        res.status(409).json({ error: 'ชื่อบัญชีนี้ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น' });
+        return;
+      }
+      if (nextUsername !== record.username) {
+        record.username = nextUsername;
+        record.usernameLower = nextLower;
+        changed = true;
+        // Propagate updated display name to owned published games, outfits & team rooms
+        let touchedGames = false;
+        for (const g of publishedGamesDb) {
+          if (g.ownerId === record.id) {
+            g.ownerName = nextUsername;
+            touchedGames = true;
+          }
+        }
+        if (touchedGames) {
+          try {
+            saveJsonArray(PUBLISHED_GAMES_FILE, publishedGamesDb);
+          } catch {
+            // non-fatal
+          }
+        }
+        let touchedRooms = false;
+        for (const room of teamRoomsDb) {
+          if (room.leaderId === record.id) {
+            room.leaderName = nextUsername;
+            touchedRooms = true;
+          }
+          for (const m of room.members) {
+            if (m.userId === record.id) {
+              m.username = nextUsername;
+              touchedRooms = true;
+            }
+          }
+        }
+        if (touchedRooms) scheduleSaveTeamRooms();
+      }
+    }
+
+    if (typeof body.newPassword === 'string' && body.newPassword.length > 0) {
+      const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+      if (!currentPassword || !verifyPassword(currentPassword, record.passwordSalt, record.passwordHash)) {
+        res.status(401).json({ error: 'รหัสผ่านเดิมไม่ถูกต้อง' });
+        return;
+      }
+      if (body.newPassword.length < 6 || body.newPassword.length > 128) {
+        res.status(400).json({ error: 'รหัสผ่านใหม่ต้องมีความยาว 6–128 ตัวอักษร' });
+        return;
+      }
+      const nextSalt = crypto.randomBytes(16).toString('hex');
+      record.passwordSalt = nextSalt;
+      record.passwordHash = hashPassword(body.newPassword, nextSalt);
+      changed = true;
+    }
+
+    if (changed) {
+      try {
+        saveUsers(usersDb);
+      } catch {
+        res.status(500).json({ error: 'บันทึกข้อมูลบัญชีไม่สำเร็จ' });
+        return;
+      }
+    }
+
+    const token = signAuthToken(record.id);
+    res.json({ token, user: toPublicUser(record) });
+  });
+
   // Community Outfits API
   app.get('/api/outfits', (_req, res) => {
     const publicList = outfitsDb.map((item) => ({
@@ -1090,35 +1286,305 @@ async function startServer() {
     res.json({ id: found.id, likes: found.likes });
   });
 
-  // Published Web Games API (for ?play=<gameId> web sharing with friends)
-  app.get('/api/published-games', (_req, res) => {
+  // Team Create / Collaborative Studio Rooms API
+  app.post('/api/studio/team/create', express.json({ limit: '4mb' }), authRateLimiter, (req, res) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนสร้างรหัสเชิญทีมสตูดิโอ' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const projectId = sanitizeRoomId(body.projectId);
+    const rotate = Boolean(body.rotate);
+    const rawProject =
+      body.project && typeof body.project === 'object' ? (body.project as Record<string, unknown>) : undefined;
+    const projectName =
+      sanitizeUsernameInput(rawProject?.name || body.projectName).slice(0, 64) || 'KoraBox Team Project';
+
+    const rawExp = (rawProject?.experience && typeof rawProject.experience === 'object'
+      ? rawProject.experience
+      : {}) as Record<string, unknown>;
+    const rawSys = (rawProject?.systems && typeof rawProject.systems === 'object'
+      ? rawProject.systems
+      : {}) as Record<string, unknown>;
+    const rawChat = (rawSys.chat && typeof rawSys.chat === 'object' ? rawSys.chat : {}) as Record<string, unknown>;
+    const maxPlayersPerServer = Math.round(clampNum(rawChat.maxPlayersPerServer, 12, 1, 100));
+    const isReleasedImmediately = rawExp.isReleasedImmediately !== false;
+    const releaseAt =
+      typeof rawExp.releaseAt === 'number' && Number.isFinite(rawExp.releaseAt) && rawExp.releaseAt > 0
+        ? Math.round(rawExp.releaseAt)
+        : undefined;
+
+    let room = teamRoomsDb.find((r) => r.projectId === projectId);
+    if (room) {
+      if (room.leaderId !== user.id && !room.members.some((m) => m.userId === user.id)) {
+        res.status(403).json({ error: 'โปรเจกต์นี้มีทีมผู้สร้างอยู่แล้ว' });
+        return;
+      }
+      if (rotate) {
+        if (room.leaderId !== user.id) {
+          res.status(403).json({ error: 'เฉพาะหัวหน้าทีมเท่านั้นที่เปลี่ยนรหัสเชิญได้' });
+          return;
+        }
+        room.code = generateTeamInviteCode();
+      }
+      room.projectName = projectName;
+      if (rawProject) {
+        room.snapshotProject = {
+          ...rawProject,
+          teamCreate: toSafeTeamMetadata(room),
+        };
+      }
+      if (room.leaderId === user.id) {
+        room.maxPlayersPerServer = maxPlayersPerServer;
+        room.isReleasedImmediately = isReleasedImmediately;
+        room.releaseAt = releaseAt;
+      }
+      room.updatedAt = Date.now();
+    } else {
+      const code = generateTeamInviteCode();
+      const now = Date.now();
+      room = {
+        code,
+        projectId,
+        projectName,
+        leaderId: user.id,
+        leaderName: user.username,
+        members: [{ userId: user.id, username: user.username, role: 'leader', joinedAt: now }],
+        maxPlayersPerServer,
+        isReleasedImmediately,
+        ...(releaseAt ? { releaseAt } : {}),
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (rawProject) {
+        room.snapshotProject = {
+          ...rawProject,
+          teamCreate: toSafeTeamMetadata(room),
+        };
+      }
+      teamRoomsDb.unshift(room);
+      if (teamRoomsDb.length > 150) teamRoomsDb.length = 150;
+    }
+
+    try {
+      saveJsonArray(TEAM_ROOMS_FILE, teamRoomsDb);
+    } catch {
+      res.status(500).json({ error: 'บันทึกห้องทีมสตูดิโอไม่สำเร็จ' });
+      return;
+    }
+
+    res.json({ ok: true, team: toSafeTeamMetadata(room) });
+  });
+
+  app.post('/api/studio/team/join', authRateLimiter, (req, res) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนเข้าร่วมทีมด้วยโค้ด' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const code = sanitizeInviteCode(body.code);
+    const room = teamRoomsDb.find((r) => r.code === code);
+    if (!room) {
+      res.status(404).json({ error: 'ไม่พบรหัสเชิญทีมสตูดิโอนี้ กรุณาตรวจสอบโค้ดอีกครั้ง' });
+      return;
+    }
+
+    if (!room.members.some((m) => m.userId === user.id)) {
+      room.members.push({
+        userId: user.id,
+        username: user.username,
+        role: room.leaderId === user.id ? 'leader' : 'editor',
+        joinedAt: Date.now(),
+      });
+      room.updatedAt = Date.now();
+      try {
+        saveJsonArray(TEAM_ROOMS_FILE, teamRoomsDb);
+      } catch {
+        // non-fatal
+      }
+    }
+
+    res.json({
+      ok: true,
+      team: toSafeTeamMetadata(room),
+      project: room.snapshotProject || null,
+    });
+  });
+
+  app.get('/api/studio/team/:code', authRateLimiter, (req, res) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนเข้าถึงห้องทีม' });
+      return;
+    }
+    const code = sanitizeInviteCode(req.params.code);
+    const room = teamRoomsDb.find((r) => r.code === code);
+    if (!room) {
+      res.status(404).json({ error: 'ไม่พบห้องทีมนี้' });
+      return;
+    }
+    if (!room.members.some((m) => m.userId === user.id) && room.leaderId !== user.id) {
+      res.status(403).json({ error: 'คุณยังไม่ได้เป็นสมาชิกของทีมนี้' });
+      return;
+    }
+    res.json({
+      ok: true,
+      team: toSafeTeamMetadata(room),
+      project: room.snapshotProject || null,
+    });
+  });
+
+  app.patch('/api/studio/team/:code/settings', authRateLimiter, (req, res) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนปรับตั้งค่าทีม' });
+      return;
+    }
+    const code = sanitizeInviteCode(req.params.code);
+    const room = teamRoomsDb.find((r) => r.code === code);
+    if (!room) {
+      res.status(404).json({ error: 'ไม่พบห้องทีมนี้' });
+      return;
+    }
+    if (room.leaderId !== user.id) {
+      res.status(403).json({ error: 'เฉพาะหัวหน้าทีม (Team Leader) เท่านั้นที่ตั้งเวลาเปิดเกมและจำนวนผู้เล่นต่อเซิร์ฟเวอร์ได้' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (typeof body.maxPlayersPerServer === 'number' || typeof body.maxPlayersPerServer === 'string') {
+      room.maxPlayersPerServer = Math.round(clampNum(body.maxPlayersPerServer, room.maxPlayersPerServer, 1, 100));
+    }
+    if (typeof body.isReleasedImmediately === 'boolean') {
+      room.isReleasedImmediately = body.isReleasedImmediately;
+    }
+    if (body.releaseAt === null) {
+      delete room.releaseAt;
+    } else if (typeof body.releaseAt === 'number' && Number.isFinite(body.releaseAt)) {
+      room.releaseAt = Math.round(body.releaseAt);
+    }
+    room.updatedAt = Date.now();
+
+    if (room.snapshotProject) {
+      const snapSys = (room.snapshotProject.systems && typeof room.snapshotProject.systems === 'object'
+        ? room.snapshotProject.systems
+        : {}) as Record<string, unknown>;
+      const snapChat = (snapSys.chat && typeof snapSys.chat === 'object' ? snapSys.chat : {}) as Record<string, unknown>;
+      const snapExp = (room.snapshotProject.experience && typeof room.snapshotProject.experience === 'object'
+        ? room.snapshotProject.experience
+        : {}) as Record<string, unknown>;
+      room.snapshotProject = {
+        ...room.snapshotProject,
+        experience: {
+          ...snapExp,
+          isReleasedImmediately: room.isReleasedImmediately,
+          ...(room.releaseAt ? { releaseAt: room.releaseAt } : {}),
+        },
+        systems: {
+          ...snapSys,
+          chat: {
+            ...snapChat,
+            maxPlayersPerServer: room.maxPlayersPerServer,
+          },
+        },
+        teamCreate: toSafeTeamMetadata(room),
+      };
+    }
+
+    const pub = publishedGamesDb.find((g) => g.id === room.projectId);
+    if (pub) {
+      pub.maxPlayersPerServer = room.maxPlayersPerServer;
+      pub.isReleasedImmediately = room.isReleasedImmediately;
+      pub.releaseAt = room.releaseAt;
+      try {
+        saveJsonArray(PUBLISHED_GAMES_FILE, publishedGamesDb);
+      } catch {
+        // non-fatal
+      }
+    }
+
+    try {
+      saveJsonArray(TEAM_ROOMS_FILE, teamRoomsDb);
+    } catch {
+      res.status(500).json({ error: 'บันทึกการตั้งค่าหัวหน้าทีมไม่สำเร็จ' });
+      return;
+    }
+
+    const clients = studioRooms.get(room.code);
+    if (clients) {
+      const encoded = JSON.stringify({
+        type: 'studio:settings',
+        code: room.code,
+        team: toSafeTeamMetadata(room),
+      });
+      for (const c of clients.values()) {
+        if (c.ws.readyState === WebSocket.OPEN) c.ws.send(encoded);
+      }
+    }
+
+    res.json({ ok: true, team: toSafeTeamMetadata(room) });
+  });
+
+  // Published Web Games API (for ?play=<gameId> web sharing with friends & scheduled release support)
+  app.get('/api/published-games', (req, res) => {
+    const viewer = extractBearerUser(req);
+    const now = Date.now();
     const list = publishedGamesDb
-      .filter((g) => g.access !== 'private')
-      .map((g) => ({
-        id: g.id,
-        name: g.name,
-        description: g.description,
-        ownerId: g.ownerId,
-        ownerName: g.ownerName,
-        thumbnail: g.thumbnail,
-        genre: g.genre,
-        maxPlayersPerServer: g.maxPlayersPerServer,
-        publishedAt: g.publishedAt,
-      }));
+      .filter((g) => g.access !== 'private' || isUserTeamMemberForGame(g.id, viewer?.id))
+      .map((g) => {
+        const isImmediate = g.isReleasedImmediately !== false;
+        const releaseAt = typeof g.releaseAt === 'number' && g.releaseAt > 0 ? g.releaseAt : undefined;
+        const isReleased = isImmediate || !releaseAt || now >= releaseAt;
+        return {
+          id: g.id,
+          name: g.name,
+          description: g.description,
+          ownerId: g.ownerId,
+          ownerName: g.ownerName,
+          leaderId: g.leaderId || g.ownerId,
+          thumbnail: g.thumbnail,
+          access: g.access,
+          genre: g.genre,
+          maxPlayersPerServer: g.maxPlayersPerServer,
+          isReleasedImmediately: isImmediate,
+          ...(releaseAt ? { releaseAt } : {}),
+          isReleased,
+          publishedAt: g.publishedAt,
+        };
+      });
     res.json({ games: list });
   });
 
   app.get('/api/published-games/:id', (req, res) => {
+    const viewer = extractBearerUser(req);
     const rawId = sanitizeRoomId(req.params.id);
     const found = publishedGamesDb.find((g) => g.id === rawId);
     if (!found) {
       res.status(404).json({ error: 'ไม่พบเกมนี้บนเซิร์ฟเวอร์เว็บ หรือผู้สร้างยังไม่ได้กดเปิดเป็นเว็บ' });
       return;
     }
+    const now = Date.now();
+    const isReleased = found.isReleasedImmediately !== false || !found.releaseAt || now >= found.releaseAt;
+    const isTeamOrOwner = isUserTeamMemberForGame(found.id, viewer?.id);
+    if (found.access === 'private' && !isTeamOrOwner) {
+      res.status(403).json({ error: 'เกมนี้ตั้งค่าเป็นส่วนตัว (Private)' });
+      return;
+    }
+    if (!isReleased && !isTeamOrOwner) {
+      res.status(403).json({
+        error: 'เกมนี้ตั้งเวลาเปิดให้บริการไว้และยังไม่ถึงกำหนดเปิดเล่น',
+        code: 'NOT_RELEASED_YET',
+        name: found.name,
+        releaseAt: found.releaseAt,
+      });
+      return;
+    }
     res.json({ game: found });
   });
 
-  app.post('/api/published-games', express.json({ limit: '3mb' }), authRateLimiter, (req, res) => {
+  app.post('/api/published-games', express.json({ limit: '4mb' }), authRateLimiter, (req, res) => {
     const user = extractBearerUser(req);
     if (!user) {
       res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนเปิดเกมเป็นเว็บให้เพื่อนเล่น' });
@@ -1135,10 +1601,21 @@ async function startServer() {
     }
     const gameId = sanitizeRoomId(rawProject.id);
     const existingIdx = publishedGamesDb.findIndex((g) => g.id === gameId);
-    if (existingIdx >= 0 && publishedGamesDb[existingIdx].ownerId !== user.id) {
+    const existing = existingIdx >= 0 ? publishedGamesDb[existingIdx] : null;
+    const teamRoom = teamRoomsDb.find((r) => r.projectId === gameId) || null;
+    const canPublishAsTeamMember = Boolean(
+      teamRoom && (teamRoom.leaderId === user.id || teamRoom.members.some((m) => m.userId === user.id))
+    );
+
+    if (existing && existing.ownerId !== user.id && !canPublishAsTeamMember) {
       res.status(403).json({ error: 'ไม่มีสิทธิ์ทับลิงก์เกมของบัญชีอื่น' });
       return;
     }
+
+    const effectiveLeaderId = teamRoom?.leaderId || existing?.leaderId || existing?.ownerId || user.id;
+    const effectiveOwnerId = existing?.ownerId || teamRoom?.leaderId || user.id;
+    const effectiveOwnerName = existing?.ownerName || teamRoom?.leaderName || user.username;
+    const isLeader = effectiveLeaderId === user.id;
 
     const name = sanitizeUsernameInput(rawProject.name).slice(0, 64) || 'KoraBox Experience';
     const description = String(rawProject.description || '').replace(/[\u0000-\u001f<>]/g, '').slice(0, 400);
@@ -1158,32 +1635,60 @@ async function startServer() {
       ? rawProject.systems
       : {}) as Record<string, unknown>;
     const rawChat = (rawSys.chat && typeof rawSys.chat === 'object' ? rawSys.chat : {}) as Record<string, unknown>;
-    const maxPlayersPerServer = Math.round(clampNum(rawChat.maxPlayersPerServer, 12, 1, 100));
+
+    // Only Team Leader can alter maxPlayersPerServer or scheduled release settings
+    const requestedMaxPlayers = Math.round(clampNum(rawChat.maxPlayersPerServer, 12, 1, 100));
+    const maxPlayersPerServer = isLeader
+      ? requestedMaxPlayers
+      : existing?.maxPlayersPerServer ?? teamRoom?.maxPlayersPerServer ?? requestedMaxPlayers;
+
+    const requestedImmediate = rawExp.isReleasedImmediately !== false;
+    const requestedReleaseAt =
+      typeof rawExp.releaseAt === 'number' && Number.isFinite(rawExp.releaseAt) && rawExp.releaseAt > 0
+        ? Math.round(rawExp.releaseAt)
+        : undefined;
+
+    const isReleasedImmediately = isLeader
+      ? requestedImmediate
+      : existing?.isReleasedImmediately ?? teamRoom?.isReleasedImmediately ?? true;
+    const releaseAt = isLeader ? requestedReleaseAt : existing?.releaseAt ?? teamRoom?.releaseAt;
     const now = Date.now();
 
     const record: PublishedGameRecord = {
       id: gameId,
       name,
       description,
-      ownerId: user.id,
-      ownerName: user.username,
+      ownerId: effectiveOwnerId,
+      ownerName: effectiveOwnerName,
+      leaderId: effectiveLeaderId,
       thumbnail: rawThumb,
       access,
       genre,
       maxPlayersPerServer,
+      isReleasedImmediately,
+      ...(releaseAt ? { releaseAt } : {}),
       updatedAt: now,
-      publishedAt: now,
+      publishedAt: existing?.publishedAt || now,
       project: {
         ...rawProject,
         id: gameId,
-        ownerId: user.id,
-        ownerName: user.username,
+        ownerId: effectiveOwnerId,
+        ownerName: effectiveOwnerName,
         experience: {
           ...rawExp,
           access,
           genre,
           allowWebJoin: true,
-          publishedAt: now,
+          isReleasedImmediately,
+          ...(releaseAt ? { releaseAt } : {}),
+          publishedAt: existing?.publishedAt || now,
+        },
+        systems: {
+          ...rawSys,
+          chat: {
+            ...rawChat,
+            maxPlayersPerServer,
+          },
         },
       },
     };
@@ -1205,7 +1710,9 @@ async function startServer() {
     res.json({
       ok: true,
       id: record.id,
-      publishedAt: now,
+      publishedAt: record.publishedAt,
+      isReleasedImmediately,
+      releaseAt,
       sharePath: `/?play=${encodeURIComponent(record.id)}`,
     });
   });
@@ -1550,6 +2057,201 @@ Always output valid JSON matching the requested schema.`;
     }
     return { code: trimmed, explanation: '' };
   }
+
+  app.post('/api/animations/from-video', express.json({ limit: '10mb' }), async (req, res) => {
+    const key = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const bucket = aiRateBuckets.get(key);
+    if (!bucket || now > bucket.resetAt) {
+      aiRateBuckets.set(key, { count: 1, resetAt: now + 60_000 });
+    } else {
+      bucket.count += 1;
+      if (bucket.count > 20) {
+        res.status(429).json({ error: 'ส่งคำขอแปลงวิดีโอถี่เกินไป กรุณารอสักครู่แล้วลองใหม่' });
+        return;
+      }
+    }
+
+    if (!studioAiClient) {
+      res.status(503).json({
+        error: 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์ (กรุณาเพิ่มใน Settings > Secrets)',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawFrames = Array.isArray(body.frames) ? body.frames : [];
+    const frames = rawFrames
+      .slice(0, 14)
+      .map((f) => {
+        if (!f || typeof f !== 'object') return null;
+        const rec = f as Record<string, unknown>;
+        const dataUrl = String(rec.dataUrl || '');
+        const time = Number(rec.time);
+        const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+        if (!match || !Number.isFinite(time) || match[2].length > 900_000) return null;
+        return {
+          mime_type: match[1] === 'image/jpg' ? 'image/jpeg' : match[1],
+          data: match[2],
+          time: Math.max(0, Number(time.toFixed(3))),
+        };
+      })
+      .filter((x): x is { mime_type: string; data: string; time: number } => Boolean(x));
+
+    if (frames.length < 2) {
+      res.status(400).json({ error: 'ต้องมีเฟรมวิดีโออย่างน้อย 2 เฟรมเพื่อแปลงเป็นอนิเมชั่น' });
+      return;
+    }
+
+    const clipName = String(body.name || 'Video Motion').trim().slice(0, 48) || 'Video Motion';
+    const duration = Math.max(0.2, Math.min(30, Number(body.duration) || frames[frames.length - 1].time || 1.5));
+    const loop = body.loop !== false;
+    const fps = Math.max(12, Math.min(60, Math.round(Number(body.fps) || 30)));
+    const hint = String(body.hint || '').trim().slice(0, 300);
+
+    try {
+      const contentBlocks: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; mime_type: string; data: string }
+      > = [
+        {
+          type: 'text',
+          text:
+            `Convert this sequence of ${frames.length} chronological video frames into a smooth Roblox-style R6 3D humanoid skeletal animation clip.\n` +
+            `Clip name: "${clipName}" | Duration: ${duration.toFixed(2)}s | FPS: ${fps} | Loop: ${loop}\n` +
+            (hint ? `Extra user hint: ${hint}\n` : '') +
+            `Bone IDs available (exact IDs): root, torso, head, leftArm, rightArm, leftLeg, rightLeg.\n` +
+            `Coordinate convention (right-handed, character faces -Z):\n` +
+            `- rotation: [rx, ry, rz] in RADIANS.\n` +
+            `- For arms & legs: positive rx raises/swings limb FORWARD (-Z), negative rx swings BACKWARD (+Z).\n` +
+            `- leftArm outward raise is negative rz; rightArm outward raise is positive rz.\n` +
+            `- torso forward lean is negative rx; head tilt up is positive rx, tilt down is negative rx; turn left is positive ry, right is negative ry.\n` +
+            `- root positionOffset [x,y,z] (in meters, small hop/bob y e.g. 0..0.4).\n` +
+            `Output a JSON object matching the schema with keyframes covering EVERY sampled timestamp accurately matching the visible pose in each frame.`,
+        },
+      ];
+
+      frames.forEach((f, idx) => {
+        contentBlocks.push({
+          type: 'text',
+          text: `Frame ${idx + 1}/${frames.length} at t=${f.time.toFixed(3)}s:`,
+        });
+        contentBlocks.push({
+          type: 'image',
+          mime_type: f.mime_type,
+          data: f.data,
+        });
+      });
+
+      const interaction = await studioAiClient.interactions.create({
+        model: 'gemini-helium',
+        input: contentBlocks,
+        system_instruction:
+          'You are an expert 3D motion-capture animator. Estimate accurate R6 humanoid joint rotations in radians from sequential video frames and output only valid structured JSON.',
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string' },
+              keyframes: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    time: { type: 'number' },
+                    boneId: {
+                      type: 'string',
+                      enum: ['root', 'torso', 'head', 'leftArm', 'rightArm', 'leftLeg', 'rightLeg'],
+                    },
+                    rotation: {
+                      type: 'array',
+                      items: { type: 'number' },
+                      minItems: 3,
+                      maxItems: 3,
+                    },
+                    positionOffset: {
+                      type: 'array',
+                      items: { type: 'number' },
+                      minItems: 3,
+                      maxItems: 3,
+                    },
+                    easing: {
+                      type: 'string',
+                      enum: ['linear', 'easeIn', 'easeOut', 'easeInOut'],
+                    },
+                  },
+                  required: ['time', 'boneId', 'rotation'],
+                },
+              },
+            },
+            required: ['keyframes'],
+          },
+        },
+      });
+
+      const rawText = (interaction.output_text || '').trim();
+      const parsed = JSON.parse(rawText || '{}') as {
+        summary?: string;
+        keyframes?: Array<{
+          time?: number;
+          boneId?: string;
+          rotation?: number[];
+          positionOffset?: number[];
+          easing?: string;
+        }>;
+      };
+
+      const validBones = new Set(['root', 'torso', 'head', 'leftArm', 'rightArm', 'leftLeg', 'rightLeg']);
+      const validEasings = new Set(['linear', 'easeIn', 'easeOut', 'easeInOut']);
+      const keyframes = (Array.isArray(parsed.keyframes) ? parsed.keyframes : [])
+        .filter((k) => k && validBones.has(String(k.boneId)) && Array.isArray(k.rotation) && k.rotation.length === 3)
+        .map((k) => ({
+          time: Math.max(0, Math.min(duration, Number(k.time) || 0)),
+          boneId: String(k.boneId),
+          rotation: [
+            Number(k.rotation![0]) || 0,
+            Number(k.rotation![1]) || 0,
+            Number(k.rotation![2]) || 0,
+          ] as [number, number, number],
+          ...(Array.isArray(k.positionOffset) && k.positionOffset.length === 3
+            ? {
+                positionOffset: [
+                  Number(k.positionOffset[0]) || 0,
+                  Number(k.positionOffset[1]) || 0,
+                  Number(k.positionOffset[2]) || 0,
+                ] as [number, number, number],
+              }
+            : {}),
+          easing: validEasings.has(String(k.easing)) ? String(k.easing) : 'easeInOut',
+        }))
+        .sort((a, b) => a.time - b.time);
+
+      if (keyframes.length === 0) {
+        res.status(422).json({ error: 'ไม่สามารถดึงคีย์เฟรมท่าทางจากวิดีโอนี้ได้ ลองเลือกวิดีโอที่เห็นตัวละครชัดเจนขึ้น' });
+        return;
+      }
+
+      res.json({
+        summary: parsed.summary || 'แปลงท่าทางจากวิดีโอสำเร็จ',
+        clip: {
+          id: `anim_vid_${crypto.randomUUID().slice(0, 8)}`,
+          name: clipName,
+          duration,
+          loop,
+          fps,
+          keyframes,
+          events: [],
+        },
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการวิเคราะห์วิดีโอ';
+      res.status(502).json({ error: message });
+    }
+  });
 
   app.get('/api/code-agent/status', (_req, res) => {
     const allowlist = getAllowedCodeAgentHosts();
@@ -1907,12 +2609,27 @@ server.listen(PORT, '127.0.0.1', () => {
 
   wss.on('connection', (ws) => {
     let session: ClientSession | null = null;
+    let studioSession: StudioCollaboratorSession | null = null;
     const clientId = crypto.randomUUID();
 
     const sendError = (code: string, message: string) => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'chat:error', code, message }));
       }
+    };
+
+    const leaveStudioRoom = () => {
+      if (!studioSession) return;
+      const roomClients = studioRooms.get(studioSession.code);
+      if (roomClients) {
+        roomClients.delete(studioSession.clientId);
+        if (roomClients.size === 0) {
+          studioRooms.delete(studioSession.code);
+        } else {
+          broadcastStudioPresence(studioSession.code);
+        }
+      }
+      studioSession = null;
     };
 
     ws.on('message', (raw) => {
@@ -1925,6 +2642,168 @@ server.listen(PORT, '127.0.0.1', () => {
       }
 
       const eventType = String(data.type || '');
+
+      // Real-time Team Create Studio Collaboration
+      if (eventType === 'studio:join') {
+        const uid = verifyAuthToken(String(data.token || ''));
+        const user = uid ? usersDb.find((u) => u.id === uid) : null;
+        if (!user) {
+          sendError('STUDIO_UNAUTHORIZED', 'กรุณาเข้าสู่ระบบก่อนใช้งานระบบสร้างเกมร่วมกัน');
+          return;
+        }
+        const code = sanitizeInviteCode(data.code);
+        const teamRoom = teamRoomsDb.find((r) => r.code === code);
+        if (!teamRoom) {
+          sendError('STUDIO_NOT_FOUND', 'ไม่พบห้องทีมสตูดิโอนี้');
+          return;
+        }
+        if (teamRoom.leaderId !== user.id && !teamRoom.members.some((m) => m.userId === user.id)) {
+          sendError('STUDIO_FORBIDDEN', 'ไม่มีสิทธิ์เข้าถึงห้องทีมสตูดิโอนี้');
+          return;
+        }
+
+        leaveStudioRoom();
+
+        let roomClients = studioRooms.get(code);
+        if (!roomClients) {
+          roomClients = new Map();
+          studioRooms.set(code, roomClients);
+        }
+        studioSession = {
+          clientId,
+          code,
+          userId: user.id,
+          username: user.username,
+          selectedId: null,
+          ws,
+        };
+        roomClients.set(clientId, studioSession);
+
+        const collaborators = Array.from(roomClients.values()).map((c) => ({
+          clientId: c.clientId,
+          userId: c.userId,
+          username: c.username,
+          selectedId: c.selectedId || null,
+        }));
+
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(
+            JSON.stringify({
+              type: 'studio:init',
+              code,
+              clientId,
+              team: toSafeTeamMetadata(teamRoom),
+              project: teamRoom.snapshotProject || null,
+              collaborators,
+            })
+          );
+        }
+        broadcastStudioPresence(code);
+        return;
+      }
+
+      if (eventType === 'studio:leave') {
+        leaveStudioRoom();
+        return;
+      }
+
+      if (eventType === 'studio:presence') {
+        if (!studioSession) return;
+        studioSession.selectedId = typeof data.selectedId === 'string' ? data.selectedId.slice(0, 64) : null;
+        broadcastStudioPresence(studioSession.code);
+        return;
+      }
+
+      if (eventType === 'studio:patch') {
+        if (!studioSession) return;
+        const teamRoom = teamRoomsDb.find((r) => r.code === studioSession?.code);
+        if (!teamRoom) return;
+        const patch = data.patch && typeof data.patch === 'object' ? (data.patch as Record<string, unknown>) : null;
+        if (!patch) return;
+
+        const isLeader = teamRoom.leaderId === studioSession.userId;
+        const safePatch: Record<string, unknown> = {};
+        const allowedKeys = [
+          'name',
+          'description',
+          'objects',
+          'nodes',
+          'edges',
+          'scripts',
+          'lighting',
+          'animations',
+          'playerAnimations',
+          'quality',
+          'graphicsLevel',
+        ];
+        for (const k of allowedKeys) {
+          if (patch[k] !== undefined) safePatch[k] = patch[k];
+        }
+        if (patch.systems && typeof patch.systems === 'object') {
+          const nextSys = { ...(patch.systems as Record<string, unknown>) };
+          if (!isLeader && nextSys.chat && typeof nextSys.chat === 'object') {
+            // Preserve leader-configured maxPlayersPerServer
+            nextSys.chat = {
+              ...(nextSys.chat as Record<string, unknown>),
+              maxPlayersPerServer: teamRoom.maxPlayersPerServer,
+            };
+          } else if (isLeader && nextSys.chat && typeof nextSys.chat === 'object') {
+            const c = nextSys.chat as Record<string, unknown>;
+            if (typeof c.maxPlayersPerServer === 'number') {
+              teamRoom.maxPlayersPerServer = Math.round(clampNum(c.maxPlayersPerServer, 12, 1, 100));
+            }
+          }
+          safePatch.systems = nextSys;
+        }
+        if (patch.experience && typeof patch.experience === 'object') {
+          const nextExp = { ...(patch.experience as Record<string, unknown>) };
+          if (!isLeader) {
+            nextExp.isReleasedImmediately = teamRoom.isReleasedImmediately;
+            if (teamRoom.releaseAt) nextExp.releaseAt = teamRoom.releaseAt;
+            else delete nextExp.releaseAt;
+          } else {
+            if (typeof nextExp.isReleasedImmediately === 'boolean') {
+              teamRoom.isReleasedImmediately = nextExp.isReleasedImmediately;
+            }
+            if (typeof nextExp.releaseAt === 'number' && nextExp.releaseAt > 0) {
+              teamRoom.releaseAt = Math.round(nextExp.releaseAt);
+            } else if (nextExp.isReleasedImmediately === true) {
+              delete teamRoom.releaseAt;
+            }
+          }
+          safePatch.experience = nextExp;
+        }
+
+        if (typeof safePatch.name === 'string' && safePatch.name.trim()) {
+          teamRoom.projectName = sanitizeUsernameInput(safePatch.name).slice(0, 64) || teamRoom.projectName;
+        }
+        teamRoom.snapshotProject = {
+          ...(teamRoom.snapshotProject || { id: teamRoom.projectId }),
+          ...safePatch,
+          teamCreate: toSafeTeamMetadata(teamRoom),
+        };
+        teamRoom.updatedAt = Date.now();
+        scheduleSaveTeamRooms();
+
+        const clients = studioRooms.get(studioSession.code);
+        if (clients) {
+          const encoded = JSON.stringify({
+            type: 'studio:patch',
+            code: studioSession.code,
+            senderId: studioSession.clientId,
+            senderUserId: studioSession.userId,
+            senderName: studioSession.username,
+            patch: safePatch,
+            team: toSafeTeamMetadata(teamRoom),
+          });
+          for (const c of clients.values()) {
+            if (c.clientId !== studioSession.clientId && c.ws.readyState === WebSocket.OPEN) {
+              c.ws.send(encoded);
+            }
+          }
+        }
+        return;
+      }
 
       if (eventType === 'join') {
         const roomId = sanitizeRoomId(data.roomId);
@@ -2168,6 +3047,7 @@ server.listen(PORT, '127.0.0.1', () => {
     });
 
     ws.on('close', () => {
+      leaveStudioRoom();
       if (!session) return;
       const room = rooms.get(session.roomId);
       if (!room) return;

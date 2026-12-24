@@ -10,6 +10,9 @@ import type {
   LockedSubsystemInfo,
   LogicEdge,
   LogicNode,
+  PartDecalConfig,
+  PartEffectConfig,
+  PartSoundConfig,
   PrimitiveShapeType,
   ProjectPackage,
   QualityPreset,
@@ -17,6 +20,8 @@ import type {
   SceneObjectType,
   ScriptAsset,
   ScriptLanguage,
+  TeamCreateConfig,
+  TextureTileMode,
 } from './types.ts';
 
 export const PROJECT_FORMAT = 'korabox-project' as const;
@@ -39,6 +44,8 @@ const VALID_TYPES = new Set<SceneObjectType>([
   'torus',
   'arch',
   'stairs',
+  'truss',
+  'water',
   'spawn',
   'trigger',
   'collectible',
@@ -57,6 +64,8 @@ const VALID_PRIMITIVES = new Set<PrimitiveShapeType>([
   'torus',
   'arch',
   'stairs',
+  'truss',
+  'water',
 ]);
 
 const VALID_QUALITY = new Set<QualityPreset>(['auto', 'low', 'medium', 'high']);
@@ -176,6 +185,7 @@ export function buildSignedPackage(
     quality: base.quality,
     graphicsLevel: Math.max(1, Math.min(10, Math.round(base.graphicsLevel || 6))),
     experience: base.experience,
+    ...(base.teamCreate ? { teamCreate: base.teamCreate } : {}),
   };
   return {
     format: PROJECT_FORMAT,
@@ -366,8 +376,13 @@ export function compactProjectPackage(project: ProjectPackage): Record<string, u
       out.em = o.material.emissive;
       out.ei = roundNum(o.material.emissiveIntensity, 2);
     }
+    if (o.material.reflectance !== undefined) out.rf = roundNum(o.material.reflectance, 2);
+    if (o.material.clearcoat !== undefined) out.cc = roundNum(o.material.clearcoat, 2);
+    if (o.material.clearcoatRoughness !== undefined) out.ccr = roundNum(o.material.clearcoatRoughness, 2);
     if (!o.anchored) out.an = 0;
     if (!o.collidable) out.cl = 0;
+    if (o.canTouch === false) out.cth = 0;
+    if (o.collisionGroup) out.cgrp = o.collisionGroup;
     if (!o.visible) out.vs = 0;
     if (o.locked) out.lk = 1;
     if (o.castShadow === false) out.cs = 0;
@@ -384,7 +399,9 @@ export function compactProjectPackage(project: ProjectPackage): Record<string, u
     if (o.csgRecipe && o.csgRecipe.parts.length > 0) out.cr = o.csgRecipe;
     if (o.surfacePreset) out.sp = o.surfacePreset;
     if (o.textureId && o.textureId !== 'none') out.tx = o.textureId;
+    if (o.textureTileMode && o.textureTileMode !== 'world') out.ttm = o.textureTileMode;
     if (o.textureRepeat && (o.textureRepeat[0] !== 1 || o.textureRepeat[1] !== 1)) out.tr = o.textureRepeat;
+    if (o.textureOffset && (o.textureOffset[0] !== 0 || o.textureOffset[1] !== 0)) out.tof = o.textureOffset;
     if (o.customTextureAssetId) out.cta = o.customTextureAssetId;
     if (o.customModelAssetId) out.cma = o.customModelAssetId;
     if (o.customModelFormat) out.cmf = o.customModelFormat;
@@ -395,6 +412,15 @@ export function compactProjectPackage(project: ProjectPackage): Record<string, u
     if (o.lightAngle !== undefined) out.lan = roundNum(o.lightAngle, 1);
     if (o.lightPenumbra !== undefined) out.lpn = roundNum(o.lightPenumbra, 2);
     if (o.lightCastShadow === false) out.lcs = 0;
+    if (o.isWater) out.iw = 1;
+    if (o.waterWaveStrength !== undefined) out.wws = roundNum(o.waterWaveStrength, 2);
+    if (o.waterWaveSpeed !== undefined) out.wwv = roundNum(o.waterWaveSpeed, 2);
+    if (o.waterDeepColor) out.wdc = o.waterDeepColor;
+    if (o.effects && o.effects.length > 0) out.ef = o.effects;
+    if (o.decals && o.decals.length > 0) out.dc = o.decals;
+    if (o.sounds && o.sounds.length > 0) out.sd = o.sounds;
+    if (o.linkedScriptIds && o.linkedScriptIds.length > 0) out.ls = o.linkedScriptIds;
+    if (o.linkedNodeIds && o.linkedNodeIds.length > 0) out.ln = o.linkedNodeIds;
     return out;
   });
 
@@ -417,6 +443,7 @@ export function compactProjectPackage(project: ProjectPackage): Record<string, u
     sy: project.systems,
     lt: project.lighting,
     ex: project.experience,
+    tc: project.teamCreate,
     q: project.quality,
     gl: project.graphicsLevel,
     ck: project.checksum,
@@ -442,9 +469,14 @@ export function expandCompactProject(raw: Record<string, unknown>): Record<strin
         opacity: o.op ?? 1,
         emissive: o.em,
         emissiveIntensity: o.ei ?? 0,
+        ...(typeof o.rf === 'number' ? { reflectance: o.rf } : {}),
+        ...(typeof o.cc === 'number' ? { clearcoat: o.cc } : {}),
+        ...(typeof o.ccr === 'number' ? { clearcoatRoughness: o.ccr } : {}),
       },
       anchored: o.an !== 0,
       collidable: o.cl !== 0,
+      canTouch: o.cth !== 0,
+      collisionGroup: typeof o.cgrp === 'string' ? o.cgrp : undefined,
       visible: o.vs !== 0,
       locked: o.lk === 1,
       castShadow: o.cs !== 0,
@@ -461,7 +493,9 @@ export function expandCompactProject(raw: Record<string, unknown>): Record<strin
       csgRecipe: o.cr && typeof o.cr === 'object' ? (o.cr as CsgRecipe) : undefined,
       surfacePreset: typeof o.sp === 'string' ? o.sp : undefined,
       textureId: typeof o.tx === 'string' ? o.tx : undefined,
+      textureTileMode: o.ttm === 'stretch' || o.ttm === 'custom' ? (o.ttm as TextureTileMode) : undefined,
       textureRepeat: Array.isArray(o.tr) && o.tr.length === 2 ? [Number(o.tr[0]) || 1, Number(o.tr[1]) || 1] : undefined,
+      textureOffset: Array.isArray(o.tof) && o.tof.length === 2 ? [Number(o.tof[0]) || 0, Number(o.tof[1]) || 0] : undefined,
       customTextureAssetId: typeof o.cta === 'string' ? o.cta : undefined,
       customModelAssetId: typeof o.cma === 'string' ? o.cma : undefined,
       customModelFormat: o.cmf === 'glb' || o.cmf === 'gltf' || o.cmf === 'obj' ? o.cmf : undefined,
@@ -472,6 +506,15 @@ export function expandCompactProject(raw: Record<string, unknown>): Record<strin
       lightAngle: typeof o.lan === 'number' ? o.lan : undefined,
       lightPenumbra: typeof o.lpn === 'number' ? o.lpn : undefined,
       lightCastShadow: o.lcs === 0 ? false : true,
+      isWater: o.iw === 1,
+      waterWaveStrength: typeof o.wws === 'number' ? o.wws : undefined,
+      waterWaveSpeed: typeof o.wwv === 'number' ? o.wwv : undefined,
+      waterDeepColor: typeof o.wdc === 'string' ? o.wdc : undefined,
+      effects: Array.isArray(o.ef) ? (o.ef as PartEffectConfig[]) : undefined,
+      decals: Array.isArray(o.dc) ? (o.dc as PartDecalConfig[]) : undefined,
+      sounds: Array.isArray(o.sd) ? (o.sd as PartSoundConfig[]) : undefined,
+      linkedScriptIds: Array.isArray(o.ls) ? (o.ls as string[]) : undefined,
+      linkedNodeIds: Array.isArray(o.ln) ? (o.ln as string[]) : undefined,
     };
   });
 
@@ -496,6 +539,7 @@ export function expandCompactProject(raw: Record<string, unknown>): Record<strin
     quality: raw.q || 'auto',
     graphicsLevel: raw.gl ?? 6,
     experience: raw.ex,
+    teamCreate: raw.tc,
     checksum: raw.ck,
   };
 }
@@ -561,22 +605,27 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
       type,
       position: safeVec3(o.position, [0, 1, 0], -500, 500),
       rotation: safeVec3(o.rotation, [0, 0, 0], -Math.PI * 4, Math.PI * 4),
-      scale: safeVec3(o.scale, [2, 2, 2], 0.1, 120),
+      scale: safeVec3(o.scale, [2, 2, 2], 0.05, 500),
       material: {
         color: safeHex(mat.color, '#64748b'),
         roughness: clampNum(mat.roughness, 0.55, 0, 1),
         metalness: clampNum(mat.metalness, 0.1, 0, 1),
-        opacity: clampNum(mat.opacity, 1, 0.1, 1),
+        opacity: clampNum(mat.opacity, 1, 0.02, 1),
         emissive: mat.emissive ? safeHex(mat.emissive, '#000000') : undefined,
-        emissiveIntensity: clampNum(mat.emissiveIntensity, 0, 0, 3),
+        emissiveIntensity: clampNum(mat.emissiveIntensity, 0, 0, 20),
+        ...(typeof mat.reflectance === 'number' ? { reflectance: clampNum(mat.reflectance, 0, 0, 1) } : {}),
+        ...(typeof mat.clearcoat === 'number' ? { clearcoat: clampNum(mat.clearcoat, 0, 0, 1) } : {}),
+        ...(typeof mat.clearcoatRoughness === 'number' ? { clearcoatRoughness: clampNum(mat.clearcoatRoughness, 0.1, 0, 1) } : {}),
       },
       anchored: o.anchored !== false,
       collidable: o.collidable !== false,
+      canTouch: o.canTouch !== false,
+      collisionGroup: typeof o.collisionGroup === 'string' ? safeStr(o.collisionGroup, '', 32) : undefined,
       visible: o.visible !== false,
       locked: Boolean(o.locked),
       castShadow: o.castShadow !== false,
-      mass: clampNum(o.mass, 1, 0.05, 500),
-      friction: clampNum(o.friction, 0.5, 0, 2),
+      mass: clampNum(o.mass, 1, 0.05, 5000),
+      friction: clampNum(o.friction, 0.5, 0, 5),
       triggerTag: o.triggerTag ? safeStr(o.triggerTag, '', 40) : undefined,
       itemName: o.itemName ? safeStr(o.itemName, '', 32) : undefined,
       itemColor: o.itemColor ? safeHex(o.itemColor, '#f59e0b') : undefined,
@@ -601,11 +650,11 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
             type: VALID_PRIMITIVES.has(p.type as PrimitiveShapeType) ? (p.type as PrimitiveShapeType) : 'block',
             position: safeVec3(p.position, [0, 0, 0], -500, 500),
             rotation: safeVec3(p.rotation, [0, 0, 0], -Math.PI * 4, Math.PI * 4),
-            scale: safeVec3(p.scale, [1, 1, 1], 0.05, 120),
+            scale: safeVec3(p.scale, [1, 1, 1], 0.05, 500),
             color: safeHex(p.color, '#64748b'),
             roughness: clampNum(p.roughness, 0.55, 0, 1),
             metalness: clampNum(p.metalness, 0.1, 0, 1),
-            opacity: clampNum(p.opacity, 1, 0.1, 1),
+            opacity: clampNum(p.opacity, 1, 0.02, 1),
             negate: Boolean(p.negate),
             bevelRadius:
               typeof p.bevelRadius === 'number' && Number.isFinite(p.bevelRadius) && p.bevelRadius > 0
@@ -620,9 +669,17 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
       })(),
       surfacePreset: typeof o.surfacePreset === 'string' ? safeStr(o.surfacePreset, '', 24) : undefined,
       textureId: typeof o.textureId === 'string' ? safeStr(o.textureId, '', 24) : undefined,
+      textureTileMode:
+        o.textureTileMode === 'stretch' || o.textureTileMode === 'custom'
+          ? (o.textureTileMode as TextureTileMode)
+          : undefined,
       textureRepeat:
         Array.isArray(o.textureRepeat) && o.textureRepeat.length === 2
-          ? [clampNum(o.textureRepeat[0], 1, 0.25, 32), clampNum(o.textureRepeat[1], 1, 0.25, 32)]
+          ? [clampNum(o.textureRepeat[0], 1, 0.05, 128), clampNum(o.textureRepeat[1], 1, 0.05, 128)]
+          : undefined,
+      textureOffset:
+        Array.isArray(o.textureOffset) && o.textureOffset.length === 2
+          ? [clampNum(o.textureOffset[0], 0, -32, 32), clampNum(o.textureOffset[1], 0, -32, 32)]
           : undefined,
       customTextureAssetId:
         typeof o.customTextureAssetId === 'string' ? safeStr(o.customTextureAssetId, '', 80) : undefined,
@@ -637,16 +694,35 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
           ? o.lightKind
           : undefined,
       lightIntensity:
-        typeof o.lightIntensity === 'number' ? clampNum(o.lightIntensity, 24, 0, 120) : undefined,
+        typeof o.lightIntensity === 'number' ? clampNum(o.lightIntensity, 24, 0, 500) : undefined,
       lightRange:
-        typeof o.lightRange === 'number' ? clampNum(o.lightRange, 28, 1, 150) : undefined,
+        typeof o.lightRange === 'number' ? clampNum(o.lightRange, 28, 1, 500) : undefined,
       lightDecay:
-        typeof o.lightDecay === 'number' ? clampNum(o.lightDecay, 1.5, 0, 3) : undefined,
+        typeof o.lightDecay === 'number' ? clampNum(o.lightDecay, 1.5, 0, 5) : undefined,
       lightAngle:
-        typeof o.lightAngle === 'number' ? clampNum(o.lightAngle, 38, 5, 85) : undefined,
+        typeof o.lightAngle === 'number' ? clampNum(o.lightAngle, 38, 5, 89) : undefined,
       lightPenumbra:
         typeof o.lightPenumbra === 'number' ? clampNum(o.lightPenumbra, 0.35, 0, 1) : undefined,
       lightCastShadow: typeof o.lightCastShadow === 'boolean' ? o.lightCastShadow : type === 'light' ? true : undefined,
+      isWater: Boolean(o.isWater),
+      waterWaveStrength: typeof o.waterWaveStrength === 'number' ? clampNum(o.waterWaveStrength, 0.4, 0, 5) : undefined,
+      waterWaveSpeed: typeof o.waterWaveSpeed === 'number' ? clampNum(o.waterWaveSpeed, 1, 0, 10) : undefined,
+      waterDeepColor: typeof o.waterDeepColor === 'string' ? safeHex(o.waterDeepColor, '#0369a1') : undefined,
+      effects: Array.isArray(o.effects)
+        ? o.effects.slice(0, 12).filter((e): e is PartEffectConfig => Boolean(e && typeof e === 'object'))
+        : undefined,
+      decals: Array.isArray(o.decals)
+        ? o.decals.slice(0, 12).filter((d): d is PartDecalConfig => Boolean(d && typeof d === 'object'))
+        : undefined,
+      sounds: Array.isArray(o.sounds)
+        ? o.sounds.slice(0, 8).filter((s): s is PartSoundConfig => Boolean(s && typeof s === 'object'))
+        : undefined,
+      linkedScriptIds: Array.isArray(o.linkedScriptIds)
+        ? o.linkedScriptIds.filter((x): x is string => typeof x === 'string').slice(0, 16)
+        : undefined,
+      linkedNodeIds: Array.isArray(o.linkedNodeIds)
+        ? o.linkedNodeIds.filter((x): x is string => typeof x === 'string').slice(0, 16)
+        : undefined,
     });
   }
 
@@ -717,52 +793,52 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
   const systems: GameSystemsConfig = {
     physics: {
       enabled: rawPhys.enabled !== false,
-      gravity: clampNum(rawPhys.gravity, -24, -60, -2),
-      walkSpeed: clampNum(rawPhys.walkSpeed, 10, 2, 32),
-      runSpeed: clampNum(rawPhys.runSpeed, 16, 4, 48),
-      jumpForce: clampNum(rawPhys.jumpForce, 10.5, 2, 28),
+      gravity: clampNum(rawPhys.gravity, -24, -200, 100),
+      walkSpeed: clampNum(rawPhys.walkSpeed, 10, 0.5, 300),
+      runSpeed: clampNum(rawPhys.runSpeed, 16, 0.5, 400),
+      jumpForce: clampNum(rawPhys.jumpForce, 10.5, 0, 150),
       allowDoubleJump: Boolean(rawPhys.allowDoubleJump),
-      airControl: clampNum(rawPhys.airControl, 0.72, 0.1, 1),
-      coyoteTime: clampNum(rawPhys.coyoteTime, 0.12, 0, 0.4),
-      respawnY: clampNum(rawPhys.respawnY, -18, -100, 0),
+      airControl: clampNum(rawPhys.airControl, 0.72, 0, 5),
+      coyoteTime: clampNum(rawPhys.coyoteTime, 0.12, 0, 5),
+      respawnY: clampNum(rawPhys.respawnY, -18, -1000, 500),
     },
     inventory: {
       enabled: rawInv.enabled !== false,
-      maxSlots: Math.round(clampNum(rawInv.maxSlots, 8, 2, 12)),
+      maxSlots: Math.round(clampNum(rawInv.maxSlots, 8, 1, 40)),
       allowDrop: rawInv.allowDrop !== false,
-      stackLimit: Math.round(clampNum(rawInv.stackLimit, 10, 1, 99)),
+      stackLimit: Math.round(clampNum(rawInv.stackLimit, 10, 1, 9999)),
       currencyName: safeStr(rawInv.currencyName, 'เหรียญ', 20),
-      startingCurrency: Math.round(clampNum(rawInv.startingCurrency, 0, 0, 999999)),
+      startingCurrency: Math.round(clampNum(rawInv.startingCurrency, 0, 0, 9999999)),
     },
     chat: {
       enabled: rawChat.enabled !== false,
-      maxLength: Math.round(clampNum(rawChat.maxLength, 140, 20, 280)),
-      cooldownMs: Math.round(clampNum(rawChat.cooldownMs, 800, 200, 10000)),
+      maxLength: Math.round(clampNum(rawChat.maxLength, 140, 10, 500)),
+      cooldownMs: Math.round(clampNum(rawChat.cooldownMs, 800, 0, 60000)),
       filterProfanity: rawChat.filterProfanity !== false,
       systemMessages: rawChat.systemMessages !== false,
       bubbleEnabled: rawChat.bubbleEnabled !== false,
-      bubbleMaxDist: Math.round(clampNum(rawChat.bubbleMaxDist, 44, 15, 90)),
+      bubbleMaxDist: Math.round(clampNum(rawChat.bubbleMaxDist, 44, 5, 300)),
       allowCrossPlatform: rawChat.allowCrossPlatform !== false,
-      maxPlayersPerServer: Math.round(clampNum(rawChat.maxPlayersPerServer, 12, 1, 100)),
+      maxPlayersPerServer: Math.round(clampNum(rawChat.maxPlayersPerServer, 12, 1, 200)),
     },
     camera: {
-      defaultDist: clampNum(rawCam.defaultDist, DEFAULT_CAMERA_SYSTEM.defaultDist, 2, 36),
-      minZoom: clampNum(rawCam.minZoom, DEFAULT_CAMERA_SYSTEM.minZoom, 0.5, 14),
-      maxZoom: clampNum(rawCam.maxZoom, DEFAULT_CAMERA_SYSTEM.maxZoom, 8, 60),
+      defaultDist: clampNum(rawCam.defaultDist, DEFAULT_CAMERA_SYSTEM.defaultDist, 0.5, 120),
+      minZoom: clampNum(rawCam.minZoom, DEFAULT_CAMERA_SYSTEM.minZoom, 0.2, 50),
+      maxZoom: clampNum(rawCam.maxZoom, DEFAULT_CAMERA_SYSTEM.maxZoom, 2, 200),
       firstPersonOnly: Boolean(rawCam.firstPersonOnly),
       allowFirstPersonZoom: rawCam.allowFirstPersonZoom !== false,
       cameraCollision: rawCam.cameraCollision !== false,
       showNameplates: rawCam.showNameplates !== false,
-      avatarScale: clampNum(rawCam.avatarScale, DEFAULT_CAMERA_SYSTEM.avatarScale, 0.5, 2.0),
+      avatarScale: clampNum(rawCam.avatarScale, DEFAULT_CAMERA_SYSTEM.avatarScale, 0.1, 10),
       defaultShirtColor: safeHex(rawCam.defaultShirtColor, DEFAULT_CAMERA_SYSTEM.defaultShirtColor),
       allowCustomOutfits: rawCam.allowCustomOutfits !== false,
     },
     health: {
       enabled: rawHp.enabled !== false,
-      maxHealth: Math.round(clampNum(rawHp.maxHealth, DEFAULT_HEALTH_SYSTEM.maxHealth, 10, 1000)),
+      maxHealth: Math.round(clampNum(rawHp.maxHealth, DEFAULT_HEALTH_SYSTEM.maxHealth, 1, 100000)),
       fallDamage: Boolean(rawHp.fallDamage),
       checkpoints: rawHp.checkpoints !== false,
-      roundTimerSec: Math.round(clampNum(rawHp.roundTimerSec, 0, 0, 3600)),
+      roundTimerSec: Math.round(clampNum(rawHp.roundTimerSec, 0, 0, 86400)),
     },
     audio: (() => {
       const rawAudio = (rawSystems.audio && typeof rawSystems.audio === 'object' ? rawSystems.audio : {}) as Record<string, unknown>;
@@ -770,13 +846,25 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
         enabled: rawAudio.enabled !== false,
         footstepsEnabled: rawAudio.footstepsEnabled !== false,
         jumpSoundEnabled: rawAudio.jumpSoundEnabled !== false,
-        volume: clampNum(rawAudio.volume, 0.65, 0, 1),
+        volume: clampNum(rawAudio.volume, 0.65, 0, 2),
         customJumpAudioId:
           typeof rawAudio.customJumpAudioId === 'string' ? safeStr(rawAudio.customJumpAudioId, '', 80) : undefined,
         ambientAudioId:
           typeof rawAudio.ambientAudioId === 'string' ? safeStr(rawAudio.ambientAudioId, '', 80) : undefined,
       };
     })(),
+    ...(rawSystems.playerAnimations && typeof rawSystems.playerAnimations === 'object'
+      ? {
+          playerAnimations: {
+            ...(typeof (rawSystems.playerAnimations as Record<string, unknown>).idle === 'string' ? { idle: safeStr((rawSystems.playerAnimations as Record<string, unknown>).idle, '', 64) } : {}),
+            ...(typeof (rawSystems.playerAnimations as Record<string, unknown>).walk === 'string' ? { walk: safeStr((rawSystems.playerAnimations as Record<string, unknown>).walk, '', 64) } : {}),
+            ...(typeof (rawSystems.playerAnimations as Record<string, unknown>).run === 'string' ? { run: safeStr((rawSystems.playerAnimations as Record<string, unknown>).run, '', 64) } : {}),
+            ...(typeof (rawSystems.playerAnimations as Record<string, unknown>).jump === 'string' ? { jump: safeStr((rawSystems.playerAnimations as Record<string, unknown>).jump, '', 64) } : {}),
+            ...(typeof (rawSystems.playerAnimations as Record<string, unknown>).climb === 'string' ? { climb: safeStr((rawSystems.playerAnimations as Record<string, unknown>).climb, '', 64) } : {}),
+            ...(typeof (rawSystems.playerAnimations as Record<string, unknown>).swim === 'string' ? { swim: safeStr((rawSystems.playerAnimations as Record<string, unknown>).swim, '', 64) } : {}),
+          },
+        }
+      : {}),
   };
 
   const rawLighting = (obj.lighting && typeof obj.lighting === 'object' ? obj.lighting : {}) as Record<string, unknown>;
@@ -787,9 +875,10 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
 
   const lighting: LightingSettings = {
     preset,
+    mode: rawLighting.mode === 'realistic' ? 'realistic' : rawLighting.mode === 'basic' ? 'basic' : undefined,
     shadowEnabled: rawLighting.shadowEnabled !== false,
-    fogDensity: clampNum(rawLighting.fogDensity, 0.005, 0, 0.05),
-    exposure: clampNum(rawLighting.exposure, 1.06, 0.4, 2.2),
+    fogDensity: clampNum(rawLighting.fogDensity, 0.005, 0, 0.2),
+    exposure: clampNum(rawLighting.exposure, 1.06, 0.1, 6),
     bakeStaticLights: rawLighting.bakeStaticLights === true,
     bakedAt: typeof rawLighting.bakedAt === 'number' ? rawLighting.bakedAt : undefined,
     skyPreset:
@@ -810,35 +899,65 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
     skyTextureAssetId:
       typeof rawLighting.skyTextureAssetId === 'string' ? safeStr(rawLighting.skyTextureAssetId, '', 80) : undefined,
     cloudDensity:
-      typeof rawLighting.cloudDensity === 'number' ? clampNum(rawLighting.cloudDensity, 0.48, 0, 1) : undefined,
+      typeof rawLighting.cloudDensity === 'number' ? clampNum(rawLighting.cloudDensity, 0.48, 0, 2) : undefined,
     starIntensity:
-      typeof rawLighting.starIntensity === 'number' ? clampNum(rawLighting.starIntensity, 0, 0, 1) : undefined,
+      typeof rawLighting.starIntensity === 'number' ? clampNum(rawLighting.starIntensity, 0, 0, 2) : undefined,
     sunDiscSize:
-      typeof rawLighting.sunDiscSize === 'number' ? clampNum(rawLighting.sunDiscSize, 1, 0, 2) : undefined,
+      typeof rawLighting.sunDiscSize === 'number' ? clampNum(rawLighting.sunDiscSize, 1, 0, 5) : undefined,
     clockTime:
       typeof rawLighting.clockTime === 'number' ? clampNum(rawLighting.clockTime, 13.5, 0, 24) : undefined,
     sunAzimuth:
       typeof rawLighting.sunAzimuth === 'number' ? clampNum(rawLighting.sunAzimuth, 42, 0, 360) : undefined,
     brightness:
-      typeof rawLighting.brightness === 'number' ? clampNum(rawLighting.brightness, 2.2, 0, 6) : undefined,
+      typeof rawLighting.brightness === 'number' ? clampNum(rawLighting.brightness, 2.2, 0, 20) : undefined,
     sunColor: typeof rawLighting.sunColor === 'string' ? safeHex(rawLighting.sunColor, '#fff8ec') : undefined,
     ambientColor:
       typeof rawLighting.ambientColor === 'string' ? safeHex(rawLighting.ambientColor, '#bfdbfe') : undefined,
     ambientIntensity:
-      typeof rawLighting.ambientIntensity === 'number' ? clampNum(rawLighting.ambientIntensity, 0.9, 0, 3) : undefined,
+      typeof rawLighting.ambientIntensity === 'number' ? clampNum(rawLighting.ambientIntensity, 0.9, 0, 10) : undefined,
     groundBounceColor:
       typeof rawLighting.groundBounceColor === 'string'
         ? safeHex(rawLighting.groundBounceColor, '#475569')
         : undefined,
     rimColor: typeof rawLighting.rimColor === 'string' ? safeHex(rawLighting.rimColor, '#93c5fd') : undefined,
     rimIntensity:
-      typeof rawLighting.rimIntensity === 'number' ? clampNum(rawLighting.rimIntensity, 0.6, 0, 3) : undefined,
+      typeof rawLighting.rimIntensity === 'number' ? clampNum(rawLighting.rimIntensity, 0.6, 0, 10) : undefined,
+    rimEnabled: typeof rawLighting.rimEnabled === 'boolean' ? rawLighting.rimEnabled : undefined,
     envIntensity:
-      typeof rawLighting.envIntensity === 'number' ? clampNum(rawLighting.envIntensity, 0.85, 0, 2.5) : undefined,
+      typeof rawLighting.envIntensity === 'number' ? clampNum(rawLighting.envIntensity, 0.85, 0, 8) : undefined,
     fogEnabled: typeof rawLighting.fogEnabled === 'boolean' ? rawLighting.fogEnabled : undefined,
+    fogMode:
+      rawLighting.fogMode === 'none' || rawLighting.fogMode === 'linear' || rawLighting.fogMode === 'exp2'
+        ? rawLighting.fogMode
+        : undefined,
+    fogNear: typeof rawLighting.fogNear === 'number' ? clampNum(rawLighting.fogNear, 35, 0.1, 1000) : undefined,
+    fogFar: typeof rawLighting.fogFar === 'number' ? clampNum(rawLighting.fogFar, 220, 5, 3000) : undefined,
     fogColor: typeof rawLighting.fogColor === 'string' ? safeHex(rawLighting.fogColor, '#a8d1f0') : undefined,
+    volumetricFog: typeof rawLighting.volumetricFog === 'boolean' ? rawLighting.volumetricFog : undefined,
+    volumetricDensity: typeof rawLighting.volumetricDensity === 'number' ? clampNum(rawLighting.volumetricDensity, 0.35, 0, 3) : undefined,
+    volumetricColor: typeof rawLighting.volumetricColor === 'string' ? safeHex(rawLighting.volumetricColor, '#bae6fd') : undefined,
+    lightColorTint: typeof rawLighting.lightColorTint === 'string' ? safeHex(rawLighting.lightColorTint, '#ffffff') : undefined,
+    ambientTint: typeof rawLighting.ambientTint === 'string' ? safeHex(rawLighting.ambientTint, '#ffffff') : undefined,
     shadowSoftness:
-      typeof rawLighting.shadowSoftness === 'number' ? clampNum(rawLighting.shadowSoftness, 2, 0.5, 6) : undefined,
+      typeof rawLighting.shadowSoftness === 'number' ? clampNum(rawLighting.shadowSoftness, 1.5, 0.1, 12) : undefined,
+    shadowMapResolution:
+      typeof rawLighting.shadowMapResolution === 'number' ? clampNum(rawLighting.shadowMapResolution, 2048, 256, 4096) : undefined,
+    shadowBias: typeof rawLighting.shadowBias === 'number' ? clampNum(rawLighting.shadowBias, -0.00025, -0.02, 0.02) : undefined,
+    shadowNormalBias: typeof rawLighting.shadowNormalBias === 'number' ? clampNum(rawLighting.shadowNormalBias, 0.015, 0, 0.2) : undefined,
+    shadowDistance: typeof rawLighting.shadowDistance === 'number' ? clampNum(rawLighting.shadowDistance, 36, 8, 200) : undefined,
+    toneMappingMode:
+      rawLighting.toneMappingMode === 'aces' ||
+      rawLighting.toneMappingMode === 'agx' ||
+      rawLighting.toneMappingMode === 'reinhard' ||
+      rawLighting.toneMappingMode === 'cineon' ||
+      rawLighting.toneMappingMode === 'linear'
+        ? rawLighting.toneMappingMode
+        : undefined,
+    contrast: typeof rawLighting.contrast === 'number' ? clampNum(rawLighting.contrast, 1, 0.1, 4) : undefined,
+    saturation: typeof rawLighting.saturation === 'number' ? clampNum(rawLighting.saturation, 1, 0, 4) : undefined,
+    warmth: typeof rawLighting.warmth === 'number' ? clampNum(rawLighting.warmth, 0, -2, 2) : undefined,
+    specularBoost: typeof rawLighting.specularBoost === 'number' ? clampNum(rawLighting.specularBoost, 1, 0, 6) : undefined,
+    skyReflections: typeof rawLighting.skyReflections === 'boolean' ? rawLighting.skyReflections : undefined,
   };
 
   const quality: QualityPreset = VALID_QUALITY.has(obj.quality as QualityPreset)
@@ -873,7 +992,23 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
     allowWebJoin: rawExp.allowWebJoin !== false,
     allowCopying: Boolean(rawExp.allowCopying),
     publishedAt: typeof rawExp.publishedAt === 'number' ? rawExp.publishedAt : undefined,
+    isReleasedImmediately: rawExp.isReleasedImmediately !== false,
+    releaseAt: typeof rawExp.releaseAt === 'number' && Number.isFinite(rawExp.releaseAt) ? rawExp.releaseAt : undefined,
   };
+
+  const teamCreate: TeamCreateConfig | undefined =
+    obj.teamCreate && typeof obj.teamCreate === 'object'
+      ? (() => {
+          const tc = obj.teamCreate as Record<string, unknown>;
+          return {
+            enabled: Boolean(tc.enabled),
+            inviteCode: safeStr(tc.inviteCode, '', 16),
+            leaderId: safeStr(tc.leaderId, ownerId || '', 64),
+            leaderName: safeStr(tc.leaderName, ownerName || 'Leader', 32),
+            members: Array.isArray(tc.members) ? tc.members.slice(0, 24) : undefined,
+          };
+        })()
+      : undefined;
 
   const project = buildSignedPackage({
     id: safeStr(obj.id, `proj_${Date.now()}`, 64),
@@ -893,6 +1028,7 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
     quality,
     graphicsLevel,
     experience,
+    ...(teamCreate ? { teamCreate } : {}),
   });
 
   let warning: string | undefined;

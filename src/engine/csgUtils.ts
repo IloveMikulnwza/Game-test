@@ -6,6 +6,7 @@ import {
   createCornerWedgeGeometry,
   createStairsGeometry,
   createTorusGeometry,
+  createTrussGeometry,
   createWedgeGeometry,
 } from './proceduralAssets.ts';
 import type { CsgPartSnapshot, PrimitiveShapeType, SceneObject, Vec3 } from './types.ts';
@@ -20,6 +21,7 @@ const CSG_SUPPORTED_TYPES = new Set<string>([
   'torus',
   'arch',
   'stairs',
+  'truss',
 ]);
 
 export function isCsgSupportedObject(obj: SceneObject): boolean {
@@ -48,6 +50,8 @@ function buildUnitGeometry(type: SceneObject['type'] | PrimitiveShapeType): THRE
     geo = createArchGeometry();
   } else if (type === 'stairs') {
     geo = createStairsGeometry();
+  } else if (type === 'truss') {
+    geo = createTrussGeometry();
   } else {
     geo = new THREE.BoxGeometry(1, 1, 1);
   }

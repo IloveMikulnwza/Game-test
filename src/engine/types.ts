@@ -10,6 +10,8 @@ export type SceneObjectType =
   | 'torus'
   | 'arch'
   | 'stairs'
+  | 'truss'
+  | 'water'
   | 'spawn'
   | 'trigger'
   | 'collectible'
@@ -26,7 +28,9 @@ export type PrimitiveShapeType =
   | 'cone'
   | 'torus'
   | 'arch'
-  | 'stairs';
+  | 'stairs'
+  | 'truss'
+  | 'water';
 
 export interface CsgPartSnapshot {
   type: PrimitiveShapeType;
@@ -119,6 +123,61 @@ export interface AnimationClip {
   cameraKeyframes?: AnimationCameraKeyframe[];
 }
 
+export type PartEffectType =
+  | 'particle'
+  | 'fire'
+  | 'smoke'
+  | 'sparkles'
+  | 'beam'
+  | 'volumetric_cone'
+  | 'highlight';
+
+export interface PartEffectConfig {
+  id: string;
+  type: PartEffectType;
+  enabled: boolean;
+  color: string;
+  secondaryColor?: string;
+  intensity?: number;
+  size: number;
+  rate: number; // particles/sec or intensity
+  speed: number;
+  opacity?: number;
+  lifetime?: number;
+  lightEmission?: number;
+}
+
+export type DecalFace = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+
+export interface PartDecalConfig {
+  id: string;
+  face: DecalFace;
+  assetId?: string;
+  textureId?: string;
+  imageUrl?: string;
+  numericId?: number;
+  colorTint?: string;
+  opacity?: number;
+}
+
+export interface PartSoundConfig {
+  id: string;
+  name: string;
+  assetId?: string; // builtin sfx_id or ast_audio_id
+  soundId?: string;
+  numericId?: number;
+  volume: number;
+  pitch?: number;
+  looped?: boolean;
+  loop?: boolean;
+  playing?: boolean;
+  playOnStart?: boolean;
+  autoPlay?: boolean;
+  rollOffMaxDist?: number;
+}
+
+export type TextureTileMode = 'world' | 'stretch' | 'custom';
+
 export interface SceneObjectMaterial {
   color: string;
   roughness: number;
@@ -126,6 +185,9 @@ export interface SceneObjectMaterial {
   opacity: number;
   emissive?: string;
   emissiveIntensity?: number;
+  reflectance?: number; // 0..1 specular reflectance
+  clearcoat?: number; // 0..1 lacquered clearcoat
+  clearcoatRoughness?: number; // 0..1
 }
 
 export interface SceneObject {
@@ -138,6 +200,8 @@ export interface SceneObject {
   material: SceneObjectMaterial;
   anchored: boolean;
   collidable: boolean;
+  canTouch?: boolean;
+  collisionGroup?: string;
   visible: boolean;
   locked: boolean;
   castShadow?: boolean;
@@ -154,7 +218,9 @@ export interface SceneObject {
   csgRecipe?: CsgRecipe;
   surfacePreset?: string;
   textureId?: string;
+  textureTileMode?: TextureTileMode;
   textureRepeat?: [number, number];
+  textureOffset?: [number, number];
   customTextureAssetId?: string;
   customModelAssetId?: string;
   customModelFormat?: 'glb' | 'gltf' | 'obj';
@@ -166,6 +232,17 @@ export interface SceneObject {
   lightAngle?: number; // degrees for SpotLight
   lightPenumbra?: number; // 0..1 for SpotLight
   lightCastShadow?: boolean;
+  // Water volume properties (can be toggled on any block/part or via dedicated 'water' part)
+  isWater?: boolean;
+  waterWaveStrength?: number;
+  waterWaveSpeed?: number;
+  waterDeepColor?: string;
+  // Attached Roblox-Studio-style children (VFX, Decals, Audio, Script/Node links)
+  effects?: PartEffectConfig[];
+  decals?: PartDecalConfig[];
+  sounds?: PartSoundConfig[];
+  linkedScriptIds?: string[];
+  linkedNodeIds?: string[];
 }
 
 export type LightKind = 'point' | 'spot' | 'directional';
@@ -173,8 +250,13 @@ export type SkyPreset = 'day' | 'sunset' | 'night' | 'aurora' | 'cyber' | 'space
 export type LightingPreset = 'daylight' | 'golden' | 'studio_night';
 export type QualityPreset = 'auto' | 'low' | 'medium' | 'high';
 
+export type LightingMode = 'basic' | 'realistic';
+export type ToneMappingMode = 'aces' | 'agx' | 'reinhard' | 'cineon' | 'linear';
+export type FogMode = 'none' | 'exp2' | 'linear';
+
 export interface LightingSettings {
   preset: LightingPreset;
+  mode?: LightingMode;
   shadowEnabled: boolean;
   fogDensity: number;
   exposure: number;
@@ -198,10 +280,29 @@ export interface LightingSettings {
   groundBounceColor?: string;
   rimColor?: string;
   rimIntensity?: number;
+  rimEnabled?: boolean;
   envIntensity?: number;
   fogEnabled?: boolean;
+  fogMode?: FogMode;
+  fogNear?: number;
+  fogFar?: number;
   fogColor?: string;
+  volumetricFog?: boolean;
+  volumetricDensity?: number;
+  volumetricColor?: string;
+  lightColorTint?: string;
+  ambientTint?: string;
   shadowSoftness?: number;
+  shadowMapResolution?: number; // e.g. 512, 1024, 2048, 4096
+  shadowBias?: number;
+  shadowNormalBias?: number;
+  shadowDistance?: number;
+  toneMappingMode?: ToneMappingMode;
+  contrast?: number; // 1 = default
+  saturation?: number; // 1 = default
+  warmth?: number; // 0 = neutral
+  specularBoost?: number; // 1 = default
+  skyReflections?: boolean;
 }
 
 export interface PhysicsSystemConfig {
@@ -267,6 +368,15 @@ export interface AudioSystemConfig {
   ambientAudioId?: string;
 }
 
+export interface PlayerAnimationSlots {
+  idle?: string; // AnimationClip id
+  walk?: string;
+  run?: string;
+  jump?: string;
+  climb?: string;
+  swim?: string;
+}
+
 export interface GameSystemsConfig {
   physics: PhysicsSystemConfig;
   inventory: InventorySystemConfig;
@@ -274,6 +384,7 @@ export interface GameSystemsConfig {
   camera?: CameraPlayerSystemConfig;
   health?: HealthRulesSystemConfig;
   audio?: AudioSystemConfig;
+  playerAnimations?: PlayerAnimationSlots;
 }
 
 export interface InventoryItem {
@@ -337,6 +448,33 @@ export interface ExperienceMetaConfig {
   allowWebJoin: boolean;
   allowCopying: boolean;
   publishedAt?: number;
+  isReleasedImmediately?: boolean;
+  releaseAt?: number; // epoch ms when scheduled to unlock publicly
+}
+
+export interface TeamCreateMember {
+  userId: string;
+  username: string;
+  role: 'leader' | 'editor';
+  joinedAt: number;
+}
+
+export interface TeamCreateConfig {
+  enabled: boolean;
+  inviteCode: string;
+  leaderId: string;
+  leaderName: string;
+  members?: TeamCreateMember[];
+}
+
+export interface SavedAccountEntry {
+  userId: string;
+  username: string;
+  token?: string;
+  savedPassword?: string;
+  rememberedPassword?: string;
+  outfitSnapshot?: AvatarOutfitConfig;
+  lastUsedAt: number;
 }
 
 export interface ProjectPackage {
@@ -352,6 +490,7 @@ export interface ProjectPackage {
   checksum: string;
   scriptLanguage?: ScriptLanguage;
   animations?: AnimationClip[];
+  playerAnimations?: PlayerAnimationSlots;
   objects: SceneObject[];
   nodes: LogicNode[];
   edges: LogicEdge[];
@@ -361,6 +500,7 @@ export interface ProjectPackage {
   quality: QualityPreset;
   graphicsLevel: number; // Unified slider 1..10 (quality, view distance, lighting, resolution)
   experience?: ExperienceMetaConfig;
+  teamCreate?: TeamCreateConfig;
 }
 
 export interface GraphicsProfile {
@@ -655,6 +795,8 @@ export interface AccountSettings {
   language?: AppLanguage;
   languageMode?: LanguageMode;
   equippedOutfit?: AvatarOutfitConfig;
+  focusSharpnessEnabled?: boolean;
+  maxFpsMode?: boolean;
 }
 
 export interface AuthUser {
@@ -664,9 +806,9 @@ export interface AuthUser {
   settings: AccountSettings;
 }
 
-export type AppViewMode = 'lobby' | 'playing' | 'editor';
-export type WorkspaceMode = 'scene' | 'nodes' | 'code' | 'animation' | 'ai' | 'systems';
-export type StudioRibbonTab = 'home' | 'model' | 'logic' | 'animation' | 'ai' | 'systems';
+export type AppViewMode = 'lobby' | 'playing' | 'editor' | 'animations-studio';
+export type WorkspaceMode = 'scene' | 'nodes' | 'code' | 'ai' | 'systems';
+export type StudioRibbonTab = 'home' | 'model' | 'logic' | 'ai' | 'systems';
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
 
 export interface LockedSubsystemInfo {

@@ -31,7 +31,7 @@ export function NumericSlider({
   displayValue,
   labelClassName = 'text-[11px] text-slate-300',
   decimals,
-  allowOutOfRange = false,
+  allowOutOfRange = true,
   disabled = false,
   onChange,
 }: NumericSliderProps) {
@@ -63,6 +63,8 @@ export function NumericSlider({
     setDraft(String(formatNum(clamped)));
   };
 
+  const isBeyondSlider = safeVal < min || safeVal > max;
+
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between gap-2">
@@ -70,7 +72,12 @@ export function NumericSlider({
           {label}
           {displayValue ? <span className="ml-1.5 text-slate-500 font-mono-num">({displayValue})</span> : null}
         </span>
-        <div className={`flex items-center gap-1 shrink-0 bg-[#111317] border border-[#282e3a] focus-within:border-sky-500 rounded px-1.5 py-0.5 ${disabled ? 'opacity-45' : ''}`}>
+        <div
+          className={`flex items-center gap-1 shrink-0 bg-[#111317] border focus-within:border-sky-500 rounded px-1.5 py-0.5 ${
+            isBeyondSlider ? 'border-amber-500/70' : 'border-[#282e3a]'
+          } ${disabled ? 'opacity-45' : ''}`}
+          title={allowOutOfRange ? 'พิมพ์ค่าเกินช่วงสไลเดอร์ได้อิสระ' : undefined}
+        >
           <input
             type="number"
             min={allowOutOfRange ? undefined : min}
@@ -96,7 +103,7 @@ export function NumericSlider({
                 e.currentTarget.blur();
               }
             }}
-            className="w-14 bg-transparent text-right text-[11px] font-mono-num text-slate-100 outline-none disabled:cursor-not-allowed [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            className="w-16 bg-transparent text-right text-[11px] font-mono-num text-slate-100 outline-none disabled:cursor-not-allowed [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
             aria-label={label}
           />
           {unit && <span className="text-[10px] text-slate-500 font-mono-num">{unit}</span>}

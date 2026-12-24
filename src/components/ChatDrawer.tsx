@@ -474,7 +474,7 @@ export function ChatDrawer({
                 ) : (
                   <Monitor className="w-2.5 h-2.5 text-sky-400" />
                 )}
-                <span className="truncate max-w-[90px]">{u.name}</span>
+                <span className="truncate max-w-[90px]" data-no-translate="true">{u.name}</span>
                 <span className="text-slate-400">[{u.platform === 'mobile' ? 'มือถือ' : 'PC'}]</span>
               </span>
             ))
@@ -507,6 +507,7 @@ export function ChatDrawer({
               return (
                 <div
                   key={m.id}
+                  data-no-translate="true"
                   className="px-2.5 py-1.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-200 text-[11px] leading-snug break-words"
                 >
                   <span className="font-semibold mr-1">[{m.senderName}]</span>
@@ -528,7 +529,7 @@ export function ChatDrawer({
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1" data-no-translate="true">
                     <span
                       className={`font-semibold mr-1.5 ${
                         isConfirmed && isMine ? 'text-blue-700' : 'text-blue-300'

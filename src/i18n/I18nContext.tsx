@@ -6,6 +6,7 @@ import {
   type LanguageOption,
   type TranslationKey,
 } from './translations.ts';
+import { UiLocaleSync } from './UiLocaleSync.tsx';
 
 export interface I18nContextValue {
   language: AppLanguage;
@@ -60,7 +61,12 @@ export function I18nProvider({
     [language, languageMode, detectedCountry, detectedLanguage, onSelectLanguage, onSelectAuto]
   );
 
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+  return (
+    <I18nContext.Provider value={value}>
+      <UiLocaleSync language={language} />
+      {children}
+    </I18nContext.Provider>
+  );
 }
 
 export function useI18n() {

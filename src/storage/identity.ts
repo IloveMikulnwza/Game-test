@@ -1,16 +1,28 @@
 import { buildSignedPackage, createId, deepClone } from '../engine/coreKernel.ts';
-import type { ProjectPackage } from '../engine/types.ts';
+import type { ProjectPackage, SavedAccountEntry } from '../engine/types.ts';
 
 const OWNER_ID_KEY = 'korabox-creator-id';
 const OWNER_NAME_KEY = 'korabox-creator-name';
 const CAMERA_SENS_KEY = 'korabox-camera-sensitivity';
 const AUTH_TOKEN_KEY = 'korabox-auth-token';
+const SAVED_ACCOUNTS_KEY = 'korabox-saved-accounts';
+const RECENT_PLAYED_KEY = 'korabox-recent-played-games';
 
 export const OFFICIAL_OWNER_ID = 'korabox_official';
 
 export interface CreatorIdentity {
   id: string;
   name: string;
+}
+
+export interface RecentlyPlayedEntry {
+  id: string;
+  name: string;
+  ownerName?: string;
+  thumbnail?: string;
+  genre?: string;
+  playedAt: number;
+  source: 'local' | 'published' | 'template';
 }
 
 export function getLocalCreatorIdentity(): CreatorIdentity {
@@ -60,12 +72,22 @@ export function cloneProjectAsOwned(source: ProjectPackage, owner: CreatorIdenti
     scripts: deepClone(source.scripts),
     systems: deepClone(source.systems),
     lighting: deepClone(source.lighting),
+    animations: source.animations ? deepClone(source.animations) : [],
+    playerAnimations: source.playerAnimations ? deepClone(source.playerAnimations) : undefined,
+    experience: source.experience
+      ? {
+          ...deepClone(source.experience),
+          access: 'public',
+          isReleasedImmediately: true,
+          releaseAt: undefined,
+          publishedAt: undefined,
+        }
+      : undefined,
     quality: source.quality,
     graphicsLevel: source.graphicsLevel,
   });
 }
 
-// Only the signed session token is kept, never the password.
 export function loadAuthToken(): string | null {
   try {
     return localStorage.getItem(AUTH_TOKEN_KEY);
@@ -81,6 +103,82 @@ export function saveAuthToken(token: string | null): void {
   } catch {
     // ignore storage errors
   }
+}
+
+export function loadSavedAccounts(): SavedAccountEntry[] {
+  try {
+    const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as SavedAccountEntry[])
+      .filter((a) => a && typeof a.userId === 'string' && typeof a.username === 'string')
+      .sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
+  } catch {
+    return [];
+  }
+}
+
+export function upsertSavedAccount(entry: SavedAccountEntry): SavedAccountEntry[] {
+  const existing = loadSavedAccounts();
+  const idx = existing.findIndex((a) => a.userId === entry.userId || a.username.toLowerCase() === entry.username.toLowerCase());
+  const prev = idx >= 0 ? existing[idx] : undefined;
+  const merged: SavedAccountEntry = {
+    userId: entry.userId,
+    username: entry.username,
+    savedPassword: entry.savedPassword !== undefined ? entry.savedPassword : prev?.savedPassword,
+    token: entry.token !== undefined ? entry.token : prev?.token,
+    lastUsedAt: entry.lastUsedAt || Date.now(),
+    outfitSnapshot: entry.outfitSnapshot || prev?.outfitSnapshot,
+  };
+  const next = existing.filter((_, i) => i !== idx);
+  next.unshift(merged);
+  const trimmed = next.slice(0, 12);
+  try {
+    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage errors
+  }
+  return trimmed;
+}
+
+export function removeSavedAccount(userId: string): SavedAccountEntry[] {
+  const next = loadSavedAccounts().filter((a) => a.userId !== userId);
+  try {
+    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+export function loadRecentlyPlayedGames(): RecentlyPlayedEntry[] {
+  try {
+    const raw = localStorage.getItem(RECENT_PLAYED_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as RecentlyPlayedEntry[])
+      .filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string')
+      .sort((a, b) => (b.playedAt || 0) - (a.playedAt || 0));
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentlyPlayedGame(entry: RecentlyPlayedEntry): RecentlyPlayedEntry[] {
+  const current = loadRecentlyPlayedGames().filter((g) => g.id !== entry.id);
+  current.unshift({
+    ...entry,
+    playedAt: entry.playedAt || Date.now(),
+  });
+  const trimmed = current.slice(0, 24);
+  try {
+    localStorage.setItem(RECENT_PLAYED_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore
+  }
+  return trimmed;
 }
 
 export function loadCameraSensitivity(): number {

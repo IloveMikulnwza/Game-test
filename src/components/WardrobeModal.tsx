@@ -972,7 +972,7 @@ export function WardrobeModal({
                           : 'text-slate-400 hover:text-slate-100'
                       }`}
                     >
-                      1. ชุด 2D (วาดเอง / นำเข้าภาพ)
+                      1. ชุด 2D (ค่าเริ่มต้น)
                     </button>
                     <button
                       type="button"
@@ -983,7 +983,7 @@ export function WardrobeModal({
                           : 'text-slate-400 hover:text-slate-100'
                       }`}
                     >
-                      2. ชุด 3D (โมเดล 3D &amp; จัดวาง)
+                      2. ชุด 3D (ตัวเลือกเสริม)
                     </button>
                     <button
                       type="button"
@@ -994,7 +994,7 @@ export function WardrobeModal({
                           : 'text-slate-400 hover:text-slate-100'
                       }`}
                     >
-                      3. Accessories (9 จุด)
+                      3. เครื่องประดับ 3D (ตัวเลือกเสริม)
                     </button>
                   </div>
 
@@ -1057,6 +1057,25 @@ export function WardrobeModal({
 
                   {creatorSubTab === 'clothes3d' && (
                     <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-500/30 bg-cyan-950/20 px-3 py-2 text-[11px] text-cyan-100">
+                        <span>
+                          ชุด 3D เป็นตัวเลือกเสริมเท่านั้น — ค่าเริ่มต้นของตัวละครจะใช้ชุด 2D แบบคลาสสิก
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftOutfit((prev) => ({
+                              ...prev,
+                              shirt3d: 'none',
+                              pants3d: 'none',
+                              custom3dPieces: [],
+                            }))
+                          }
+                          className="px-2 py-1 rounded bg-[#181b22] hover:bg-[#232a38] border border-[#2c3445] text-[10px] font-medium text-slate-200 cursor-pointer shrink-0"
+                        >
+                          ปิดชุด 3D (กลับเป็นชุด 2D ล้วน)
+                        </button>
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <SlotSelector
                           label="เสื้อ 3D พื้นฐาน (Layered Shirt)"

@@ -1,6 +1,13 @@
-import { Box, Image as ImageIcon, Music, Play, Square, Trash2, Upload } from 'lucide-react';
+import { Box, Check, Copy, Image as ImageIcon, Music, Play, Square, Trash2, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import {
+  BUILTIN_SOUND_CATALOG,
+  BUILTIN_TEXTURE_NUMERIC_IDS,
+  resolveSoundByInput,
+  resolveTextureByInput,
+} from '../engine/assetIds.ts';
 import { createId } from '../engine/coreKernel.ts';
+import { playBuiltinPreset } from '../engine/soundEngine.ts';
 import { getTexturePreviewDataUrl, TEXTURE_LIBRARY, type BuiltinTextureId } from '../engine/textureLibrary.ts';
 import type { SceneObject } from '../engine/types.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
@@ -43,6 +50,8 @@ export function AssetsPanel({
   const [previews, setPreviews] = useState<Map<string, string>>(() => new Map());
   const [filter, setFilter] = useState<AssetFilter>('all');
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [quickAssetIdInput, setQuickAssetIdInput] = useState('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -69,6 +78,13 @@ export function AssetsPanel({
       audioRef.current = null;
     };
   }, []);
+
+  const copyNumericId = (idText: string) => {
+    navigator.clipboard?.writeText(idText).catch(() => {});
+    setCopiedId(idText);
+    onToast(`คัดลอก Asset ID #${idText} แล้ว`);
+    window.setTimeout(() => setCopiedId((cur) => (cur === idText ? null : cur)), 1400);
+  };
 
   const handleImportFiles = async (files: FileList | null, expectedKind: ImportedAssetKind) => {
     if (!files || files.length === 0) return;
@@ -202,6 +218,53 @@ export function AssetsPanel({
     }
   };
 
+  const handleApplyByNumericId = () => {
+    const raw = quickAssetIdInput.trim();
+    if (!raw) return;
+    const tex = resolveTextureByInput(raw);
+    if (tex) {
+      if (tex.builtinTextureId) {
+        applyBuiltinTexture(tex.builtinTextureId);
+      } else if (tex.customAssetId) {
+        if (selectedObject) {
+          onApplyTextureToSelected({ customTextureAssetId: tex.customAssetId, textureId: undefined });
+          onToast(`ใช้ Asset ID #${raw} กับ ${selectedObject.name} แล้ว`);
+        } else {
+          onToast('กรุณาเลือกพาร์ทในฉากก่อนใส่เทกเจอร์');
+        }
+      }
+      setQuickAssetIdInput('');
+      return;
+    }
+
+    const snd = resolveSoundByInput(raw);
+    if (snd) {
+      if (selectedObject) {
+        const nextSounds = [
+          ...(selectedObject.sounds || []),
+          {
+            id: `snd_${Date.now().toString(36)}`,
+            name: snd.label,
+            soundId: snd.presetId || snd.customAssetId || raw,
+            numericId: snd.numericId,
+            volume: 0.7,
+            pitch: 1,
+            loop: false,
+            playOnStart: true,
+          },
+        ];
+        onApplyTextureToSelected({ sounds: nextSounds });
+        onToast(`เพิ่มเสียง "${snd.label}" (#${snd.numericId}) ลงใน ${selectedObject.name} แล้ว`);
+      } else {
+        if (snd.presetId) playBuiltinPreset(snd.presetId, { volume: 0.7 });
+      }
+      setQuickAssetIdInput('');
+      return;
+    }
+
+    onToast(`ไม่พบ Asset ID "${raw}" (ลอง 100001–100012, 101001–101012 หรือ ID ที่นำเข้า 200001+)`);
+  };
+
   const filtered = filter === 'all' ? assets : assets.filter((a) => a.kind === filter);
 
   return (
@@ -245,6 +308,29 @@ export function AssetsPanel({
           e.target.value = '';
         }}
       />
+
+      {/* Quick Apply by Numeric Asset ID */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleApplyByNumericId();
+        }}
+        className="px-2.5 py-2 border-b border-[#282e3a] bg-[#14171d] flex gap-1.5"
+      >
+        <input
+          type="text"
+          value={quickAssetIdInput}
+          onChange={(e) => setQuickAssetIdInput(e.target.value)}
+          placeholder="ใส่ Asset ID (เช่น 100011, 101001, 200001)"
+          className="flex-1 min-w-0 bg-[#0e1117] border border-[#282e3a] focus:border-sky-500 rounded px-2 py-1 text-[11px] font-mono-num text-slate-100 placeholder:text-slate-500 outline-none"
+        />
+        <button
+          type="submit"
+          className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-[11px] font-semibold text-white shrink-0 cursor-pointer"
+        >
+          ใช้ ID
+        </button>
+      </form>
 
       {/* Import Buttons */}
       <div className="p-2.5 border-b border-[#282e3a] grid grid-cols-3 gap-1.5">
@@ -313,134 +399,148 @@ export function AssetsPanel({
             </div>
           ) : (
             <div className="space-y-1.5">
-              {filtered.map((asset) => (
-                <div
-                  key={asset.id}
-                  className="p-2 rounded bg-[#12151c] border border-[#282e3a] space-y-1.5"
-                >
-                  <div className="flex items-center gap-2">
-                    {asset.kind === 'image' && previews.get(asset.id) ? (
-                      <img
-                        src={previews.get(asset.id)}
-                        alt={asset.name}
-                        className="w-8 h-8 rounded object-cover border border-[#282e3a] shrink-0"
-                      />
-                    ) : (
-                      <div className="w-8 h-8 rounded bg-[#1e232e] flex items-center justify-center shrink-0">
-                        {asset.kind === 'audio' ? (
-                          <Music className="w-4 h-4 text-emerald-400" />
-                        ) : (
-                          <Box className="w-4 h-4 text-amber-400" />
-                        )}
+              {filtered.map((asset) => {
+                const numIdStr = asset.numericId ? String(asset.numericId) : '';
+                return (
+                  <div
+                    key={asset.id}
+                    className="p-2 rounded bg-[#12151c] border border-[#282e3a] space-y-1.5"
+                  >
+                    <div className="flex items-center gap-2">
+                      {asset.kind === 'image' && previews.get(asset.id) ? (
+                        <img
+                          src={previews.get(asset.id)}
+                          alt={asset.name}
+                          className="w-8 h-8 rounded object-cover border border-[#282e3a] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded bg-[#1e232e] flex items-center justify-center shrink-0">
+                          {asset.kind === 'audio' ? (
+                            <Music className="w-4 h-4 text-emerald-400" />
+                          ) : (
+                            <Box className="w-4 h-4 text-amber-400" />
+                          )}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] font-medium text-slate-200 truncate">{asset.name}</div>
+                        <div className="flex items-center gap-1.5 text-[9px] text-slate-500 font-mono-num">
+                          <span>{formatAssetBytes(asset.sizeBytes)}</span>
+                          {numIdStr && (
+                            <button
+                              type="button"
+                              onClick={() => copyNumericId(numIdStr)}
+                              className="inline-flex items-center gap-0.5 text-sky-300 hover:text-sky-200 bg-[#1c2230] px-1 rounded-[3px] cursor-pointer"
+                              title="คัดลอก Asset ID ตัวเลข"
+                            >
+                              {copiedId === numIdStr ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
+                              <span>#{numIdStr}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(asset)}
+                        className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                        title={t('studio.deleteAsset')}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    {asset.kind === 'image' && (
+                      <div className="grid grid-cols-2 gap-1 text-[10px]">
+                        <button
+                          type="button"
+                          disabled={!selectedObject}
+                          onClick={() =>
+                            selectedObject &&
+                            onApplyTextureToSelected({
+                              customTextureAssetId: asset.id,
+                              textureId: undefined,
+                              textureRepeat: [1, 1],
+                            })
+                          }
+                          className="py-1 rounded bg-[#20242d] hover:bg-blue-600/25 disabled:opacity-40 text-slate-200 cursor-pointer"
+                        >
+                          {t('studio.applyToSelectedPart')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => insertTexturedBlock(asset)}
+                          className="py-1 rounded bg-[#20242d] hover:bg-blue-600/25 text-slate-200 cursor-pointer"
+                        >
+                          {t('studio.placeAsBlock')}
+                        </button>
                       </div>
                     )}
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[11px] font-medium text-slate-200 truncate">{asset.name}</div>
-                      <div className="text-[9px] text-slate-500 font-mono-num">
-                        {formatAssetBytes(asset.sizeBytes)}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(asset)}
-                      className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
-                      title={t('studio.deleteAsset')}
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
 
-                  {asset.kind === 'image' && (
-                    <div className="grid grid-cols-2 gap-1 text-[10px]">
-                      <button
-                        type="button"
-                        disabled={!selectedObject}
-                        onClick={() =>
-                          selectedObject &&
-                          onApplyTextureToSelected({
-                            customTextureAssetId: asset.id,
-                            textureId: undefined,
-                            textureRepeat: [1, 1],
-                          })
-                        }
-                        className="py-1 rounded bg-[#20242d] hover:bg-blue-600/25 disabled:opacity-40 text-slate-200 cursor-pointer"
-                      >
-                        {t('studio.applyToSelectedPart')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => insertTexturedBlock(asset)}
-                        className="py-1 rounded bg-[#20242d] hover:bg-blue-600/25 text-slate-200 cursor-pointer"
-                      >
-                        {t('studio.placeAsBlock')}
-                      </button>
-                    </div>
-                  )}
-
-                  {asset.kind === 'audio' && (
-                    <div className="flex flex-wrap gap-1 text-[10px]">
-                      <button
-                        type="button"
-                        onClick={() => togglePlayAudio(asset)}
-                        className="flex items-center gap-1 px-2 py-1 rounded bg-[#20242d] hover:bg-[#2a303c] text-slate-200 cursor-pointer"
-                      >
-                        {playingAudioId === asset.id ? (
-                          <Square className="w-2.5 h-2.5 fill-current text-rose-400" />
-                        ) : (
-                          <Play className="w-2.5 h-2.5 fill-current text-emerald-400" />
-                        )}
-                        <span>{playingAudioId === asset.id ? t('studio.stopAudio') : t('studio.playAudio')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onAssignJumpAudio(customJumpAudioId === asset.id ? undefined : asset.id);
-                          onToast(
+                    {asset.kind === 'audio' && (
+                      <div className="flex flex-wrap gap-1 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => togglePlayAudio(asset)}
+                          className="flex items-center gap-1 px-2 py-1 rounded bg-[#20242d] hover:bg-[#2a303c] text-slate-200 cursor-pointer"
+                        >
+                          {playingAudioId === asset.id ? (
+                            <Square className="w-2.5 h-2.5 fill-current text-rose-400" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5 fill-current text-emerald-400" />
+                          )}
+                          <span>{playingAudioId === asset.id ? t('studio.stopAudio') : t('studio.playAudio')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onAssignJumpAudio(customJumpAudioId === asset.id ? undefined : asset.id);
+                            onToast(
+                              customJumpAudioId === asset.id
+                                ? t('studio.resetJumpSound')
+                                : `${t('studio.setJumpSound')}: "${asset.name}"`
+                            );
+                          }}
+                          className={`px-1.5 py-1 rounded cursor-pointer ${
                             customJumpAudioId === asset.id
-                              ? t('studio.resetJumpSound')
-                              : `${t('studio.setJumpSound')}: "${asset.name}"`
-                          );
-                        }}
-                        className={`px-1.5 py-1 rounded cursor-pointer ${
-                          customJumpAudioId === asset.id
-                            ? 'bg-emerald-600/30 text-emerald-200 border border-emerald-500/40'
-                            : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-300'
-                        }`}
-                      >
-                        {t('studio.jumpSound')}
-                      </button>
+                              ? 'bg-emerald-600/30 text-emerald-200 border border-emerald-500/40'
+                              : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-300'
+                          }`}
+                        >
+                          {t('studio.jumpSound')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onAssignAmbientAudio(ambientAudioId === asset.id ? undefined : asset.id);
+                            onToast(
+                              ambientAudioId === asset.id
+                                ? t('studio.disableBackgroundMusic')
+                                : `${t('studio.setBackgroundMusic')}: "${asset.name}"`
+                            );
+                          }}
+                          className={`px-1.5 py-1 rounded cursor-pointer ${
+                            ambientAudioId === asset.id
+                              ? 'bg-sky-600/30 text-sky-200 border border-sky-500/40'
+                              : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-300'
+                          }`}
+                        >
+                          {t('studio.backgroundMusic')}
+                        </button>
+                      </div>
+                    )}
+
+                    {asset.kind === 'model' && (
                       <button
                         type="button"
-                        onClick={() => {
-                          onAssignAmbientAudio(ambientAudioId === asset.id ? undefined : asset.id);
-                          onToast(
-                            ambientAudioId === asset.id
-                              ? t('studio.disableBackgroundMusic')
-                              : `${t('studio.setBackgroundMusic')}: "${asset.name}"`
-                          );
-                        }}
-                        className={`px-1.5 py-1 rounded cursor-pointer ${
-                          ambientAudioId === asset.id
-                            ? 'bg-sky-600/30 text-sky-200 border border-sky-500/40'
-                            : 'bg-[#20242d] hover:bg-[#2a303c] text-slate-300'
-                        }`}
+                        onClick={() => insertModelObject(asset)}
+                        className="w-full py-1 rounded bg-amber-600/25 hover:bg-amber-600/35 border border-amber-500/35 text-[10px] text-amber-200 font-medium cursor-pointer"
                       >
-                        {t('studio.backgroundMusic')}
+                        {t('studio.placeModelInScene')}
                       </button>
-                    </div>
-                  )}
-
-                  {asset.kind === 'model' && (
-                    <button
-                      type="button"
-                      onClick={() => insertModelObject(asset)}
-                      className="w-full py-1 rounded bg-amber-600/25 hover:bg-amber-600/35 border border-amber-500/35 text-[10px] text-amber-200 font-medium cursor-pointer"
-                    >
-                      {t('studio.placeModelInScene')}
-                    </button>
-                  )}
-                </div>
-              ))}
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>
@@ -451,30 +551,111 @@ export function AssetsPanel({
             {t('studio.builtinTextures')} ({selectedObject ? `${t('studio.applyTexture')} ${selectedObject.name}` : t('studio.selectTextureTarget')})
           </div>
           <div className="grid grid-cols-3 gap-1.5">
-            {TEXTURE_LIBRARY.filter((t) => t.id !== 'none').map((tex) => {
+            {TEXTURE_LIBRARY.filter((tex) => tex.id !== 'none').map((tex) => {
               const thumb = getTexturePreviewDataUrl(tex.id);
               const active = selectedObject?.textureId === tex.id && !selectedObject?.customTextureAssetId;
+              const numId = BUILTIN_TEXTURE_NUMERIC_IDS[tex.id];
               return (
-                <button
+                <div
                   key={tex.id}
-                  type="button"
-                  onClick={() => applyBuiltinTexture(tex.id)}
-                  className={`flex flex-col items-center gap-1 p-1 rounded border cursor-pointer transition-colors ${
+                  className={`flex flex-col gap-1 p-1 rounded border transition-colors ${
                     active
                       ? 'bg-blue-600/25 border-blue-500/60 text-blue-200'
                       : 'bg-[#12151c] border-[#282e3a] hover:border-slate-500 text-slate-300'
                   }`}
                 >
-                  {thumb ? (
-                    <img src={thumb} alt={t(STUDIO_TEXTURE_LABEL_KEYS[tex.id])} className="w-full h-9 rounded-sm object-cover" />
-                  ) : (
-                    <div
-                      className="w-full h-9 rounded-sm"
-                      style={{ backgroundColor: tex.swatchColor }}
-                    />
+                  <button
+                    type="button"
+                    onClick={() => applyBuiltinTexture(tex.id)}
+                    className="flex flex-col items-center gap-1 cursor-pointer w-full"
+                  >
+                    {thumb ? (
+                      <img src={thumb} alt={t(STUDIO_TEXTURE_LABEL_KEYS[tex.id])} className="w-full h-9 rounded-sm object-cover" />
+                    ) : (
+                      <div
+                        className="w-full h-9 rounded-sm"
+                        style={{ backgroundColor: tex.swatchColor }}
+                      />
+                    )}
+                    <span className="text-[9px] truncate max-w-full">{t(STUDIO_TEXTURE_LABEL_KEYS[tex.id])}</span>
+                  </button>
+                  {numId && (
+                    <button
+                      type="button"
+                      onClick={() => copyNumericId(String(numId))}
+                      className="text-[8px] font-mono-num text-slate-400 hover:text-sky-300 text-center cursor-pointer"
+                      title="คลิกคัดลอก Asset ID"
+                    >
+                      #{numId}
+                    </button>
                   )}
-                  <span className="text-[9px] truncate max-w-full">{t(STUDIO_TEXTURE_LABEL_KEYS[tex.id])}</span>
-                </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Built-in SFX Sound Catalog (101001–101012) */}
+        <section className="space-y-2 pt-3 border-t border-[#282e3a]">
+          <div className="text-[10px] font-semibold text-slate-400 flex items-center justify-between">
+            <span>คลังเสียงเอฟเฟคในตัว (SFX IDs)</span>
+            <Music className="w-3 h-3 text-emerald-400" />
+          </div>
+          <div className="space-y-1">
+            {BUILTIN_SOUND_CATALOG.map((snd) => {
+              const idStr = String(snd.numericId);
+              return (
+                <div
+                  key={snd.id}
+                  className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded bg-[#12151c] border border-[#282e3a] text-[10px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => playBuiltinPreset(snd.id, { volume: 0.7 })}
+                    className="p-1 rounded bg-[#1e2430] hover:bg-emerald-600/25 text-emerald-300 cursor-pointer shrink-0"
+                    title="ฟังเสียง"
+                  >
+                    <Play className="w-2.5 h-2.5 fill-current" />
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-slate-200 truncate font-medium">{snd.label}</div>
+                    <div className="text-[9px] font-mono-num text-slate-500">#{idStr} · {snd.id}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyNumericId(idStr)}
+                    className="px-1.5 py-0.5 rounded bg-[#1d222d] hover:bg-[#283040] text-slate-300 font-mono-num text-[9px] cursor-pointer shrink-0"
+                    title="คัดลอก ID"
+                  >
+                    {copiedId === idStr ? 'OK' : 'ID'}
+                  </button>
+                  {selectedObject && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onApplyTextureToSelected({
+                          sounds: [
+                            ...(selectedObject.sounds || []),
+                            {
+                              id: `snd_${Date.now().toString(36)}`,
+                              name: snd.label,
+                              soundId: snd.id,
+                              numericId: snd.numericId,
+                              volume: 0.7,
+                              pitch: 1,
+                              loop: false,
+                              playOnStart: true,
+                            },
+                          ],
+                        });
+                        onToast(`ติดเสียง "${snd.label}" ให้ ${selectedObject.name} แล้ว`);
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/35 text-emerald-200 text-[9px] cursor-pointer shrink-0"
+                    >
+                      ติดพาร์ท
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>

@@ -71,7 +71,7 @@ interface StudioAIPanelProps {
     lighting?: Partial<LightingSettings>;
     physics?: Partial<PhysicsSystemConfig>;
   }) => void;
-  onSwitchWorkspace: (mode: WorkspaceMode) => void;
+  onSwitchWorkspace: (mode: WorkspaceMode | 'animations-studio') => void;
   onToast: (msg: string) => void;
 }
 
@@ -645,7 +645,7 @@ export function StudioAIPanel({
                       {turn.actions.map((act, idx) => {
                         const Icon = extractActionIcon(act.type);
                         const isApplied = Boolean(turn.appliedIndices?.includes(idx));
-                        const destMode: WorkspaceMode =
+                        const destMode: WorkspaceMode | 'animations-studio' =
                           act.type === 'add_objects'
                             ? 'scene'
                             : act.type === 'upsert_script'
@@ -653,7 +653,7 @@ export function StudioAIPanel({
                             : act.type === 'add_nodes'
                             ? 'nodes'
                             : act.type === 'add_animation'
-                            ? 'animation'
+                            ? 'animations-studio'
                             : 'systems';
 
                         return (

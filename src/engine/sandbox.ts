@@ -10,6 +10,9 @@ export interface SandboxHostCallbacks {
   onSetObjectColor: (targetIdOrName: string, color: string) => void;
   onPlayAnimation?: (targetIdOrName: string, clipName: string) => void;
   onHealthDelta?: (delta: number) => void;
+  onPlaySound?: (idOrName: string, options?: { volume?: number; pitch?: number; loop?: boolean }) => void;
+  onStopSound?: (idOrName?: string) => void;
+  onEmitEffect?: (targetIdOrName: string, effectType?: string) => void;
   onLog: (entry: Omit<OutputLogEntry, 'id' | 'timestamp'>) => void;
 }
 
@@ -503,6 +506,53 @@ export class CreatorLogicSandbox {
             setObjectColor: function(targetIdOrName, hex) {
               if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex)) return;
               self.postMessage({ type: 'setColor', target: String(targetIdOrName || '').slice(0, 64), color: hex });
+            },
+            emitEffect: function(targetIdOrName, effectType) {
+              self.postMessage({
+                type: 'emitEffect',
+                target: String(targetIdOrName || '').slice(0, 64),
+                effectType: typeof effectType === 'string' ? effectType.slice(0, 32) : undefined,
+              });
+            }
+          }),
+          Sound: Object.freeze({
+            play: function(idOrName, opts) {
+              var safeOpts = opts && typeof opts === 'object' ? {
+                volume: typeof opts.volume === 'number' ? Math.max(0, Math.min(2, opts.volume)) : undefined,
+                pitch: typeof opts.pitch === 'number' ? Math.max(0.25, Math.min(3, opts.pitch)) : undefined,
+                loop: Boolean(opts.loop),
+              } : undefined;
+              self.postMessage({
+                type: 'playSound',
+                idOrName: String(idOrName ?? '').slice(0, 80),
+                options: safeOpts,
+              });
+            },
+            stop: function(idOrName) {
+              self.postMessage({
+                type: 'stopSound',
+                idOrName: idOrName !== undefined ? String(idOrName).slice(0, 80) : undefined,
+              });
+            }
+          }),
+          Audio: Object.freeze({
+            play: function(idOrName, opts) {
+              var safeOpts = opts && typeof opts === 'object' ? {
+                volume: typeof opts.volume === 'number' ? Math.max(0, Math.min(2, opts.volume)) : undefined,
+                pitch: typeof opts.pitch === 'number' ? Math.max(0.25, Math.min(3, opts.pitch)) : undefined,
+                loop: Boolean(opts.loop),
+              } : undefined;
+              self.postMessage({
+                type: 'playSound',
+                idOrName: String(idOrName ?? '').slice(0, 80),
+                options: safeOpts,
+              });
+            },
+            stop: function(idOrName) {
+              self.postMessage({
+                type: 'stopSound',
+                idOrName: idOrName !== undefined ? String(idOrName).slice(0, 80) : undefined,
+              });
             }
           }),
           Inventory: Object.freeze({
@@ -536,12 +586,12 @@ export class CreatorLogicSandbox {
         const api = __makeApi(s.name);
         try {
           const fn = new Function(
-            'Events', 'Player', 'Humanoid', 'World', 'Inventory', 'Chat', 'Log', 'Script',
+            'Events', 'Player', 'Humanoid', 'World', 'Sound', 'Audio', 'Inventory', 'Chat', 'Log', 'Script',
             'fetch', 'XMLHttpRequest', 'WebSocket', 'importScripts', 'indexedDB', 'caches', 'navigator', 'self', 'globalThis', 'postMessage',
             '"use strict";\\n' + s.code
           );
           fn(
-            api.Events, api.Player, api.Humanoid, api.World, api.Inventory, api.Chat, api.Log, api.Script,
+            api.Events, api.Player, api.Humanoid, api.World, api.Sound, api.Audio, api.Inventory, api.Chat, api.Log, api.Script,
             undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined
           );
           self.postMessage({ type: 'log', level: 'info', source: s.name, message: 'โหลดสคริปต์สำเร็จ (' + s.language + ')' });
@@ -609,6 +659,23 @@ export class CreatorLogicSandbox {
           break;
         case 'healthDelta':
           this.callbacks.onHealthDelta?.(Number(data.delta) || 0);
+          break;
+        case 'playSound':
+          this.callbacks.onPlaySound?.(
+            String(data.idOrName || ''),
+            data.options && typeof data.options === 'object'
+              ? (data.options as { volume?: number; pitch?: number; loop?: boolean })
+              : undefined
+          );
+          break;
+        case 'stopSound':
+          this.callbacks.onStopSound?.(typeof data.idOrName === 'string' ? data.idOrName : undefined);
+          break;
+        case 'emitEffect':
+          this.callbacks.onEmitEffect?.(
+            String(data.target || ''),
+            typeof data.effectType === 'string' ? data.effectType : undefined
+          );
           break;
         case 'log':
           this.callbacks.onLog({
@@ -681,7 +748,7 @@ export function checkScriptSyntax(
   const detectedLanguage = detectScriptLanguage(code, scriptName, language);
   try {
     const checkCode = detectedLanguage === 'kscript' ? transpileKoraScript(code) : code;
-    new Function('Events', 'Player', 'Humanoid', 'World', 'Inventory', 'Chat', 'Log', 'Script', checkCode);
+    new Function('Events', 'Player', 'Humanoid', 'World', 'Sound', 'Audio', 'Inventory', 'Chat', 'Log', 'Script', checkCode);
     return { ok: true, detectedLanguage };
   } catch (err) {
     return {

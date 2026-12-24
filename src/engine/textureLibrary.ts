@@ -12,7 +12,9 @@ export type BuiltinTextureId =
   | 'sand'
   | 'water'
   | 'checker'
-  | 'glass';
+  | 'glass'
+  | 'marble'
+  | 'neon_grid';
 
 export type SurfaceSoundType =
   | 'default'
@@ -48,6 +50,8 @@ export const TEXTURE_LIBRARY: readonly TextureDefinition[] = [
   { id: 'water', label: 'น้ำ', soundSurface: 'water', swatchColor: '#38bdf8', defaultRoughness: 0.12, defaultMetalness: 0.2, defaultOpacity: 0.78 },
   { id: 'checker', label: 'ตาราง', soundSurface: 'concrete', swatchColor: '#cbd5e1', defaultRoughness: 0.45, defaultMetalness: 0.08 },
   { id: 'glass', label: 'กระจก', soundSurface: 'glass', swatchColor: '#bae6fd', defaultRoughness: 0.08, defaultMetalness: 0.15, defaultOpacity: 0.42 },
+  { id: 'marble', label: 'หินอ่อน', soundSurface: 'concrete', swatchColor: '#e2e8f0', defaultRoughness: 0.16, defaultMetalness: 0.06 },
+  { id: 'neon_grid', label: 'กริดไซเบอร์', soundSurface: 'metal', swatchColor: '#0284c7', defaultRoughness: 0.24, defaultMetalness: 0.45 },
 ];
 
 // Deterministic pseudo-random helper so procedural textures look identical across rebuilds
@@ -279,6 +283,52 @@ function drawTextureCanvas(id: BuiltinTextureId, size: number): HTMLCanvasElemen
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
     ctx.lineWidth = Math.max(2, size / 64);
     ctx.strokeRect(1, 1, size - 2, size - 2);
+  } else if (id === 'marble') {
+    ctx.fillStyle = '#e8edf3';
+    ctx.fillRect(0, 0, size, size);
+    for (let v = 0; v < 9; v++) {
+      ctx.strokeStyle = v % 2 === 0 ? 'rgba(100, 116, 139, 0.24)' : 'rgba(51, 65, 85, 0.16)';
+      ctx.lineWidth = Math.max(1, (1.2 + rand() * 2.2) * (size / 256));
+      ctx.beginPath();
+      let y = rand() * size;
+      ctx.moveTo(0, y);
+      for (let x = 0; x <= size; x += size / 8) {
+        y += (rand() - 0.5) * (size * 0.14);
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    // Tile joint lines
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = Math.max(1, size / 128);
+    ctx.strokeRect(1, 1, size - 2, size - 2);
+  } else if (id === 'neon_grid') {
+    ctx.fillStyle = '#090f1d';
+    ctx.fillRect(0, 0, size, size);
+    const cells = 4;
+    const step = size / cells;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+    ctx.lineWidth = Math.max(1.5, size / 96);
+    for (let i = 0; i <= cells; i++) {
+      const p = i * step;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(14, 165, 233, 0.22)';
+    ctx.lineWidth = Math.max(1, size / 128);
+    for (let i = 0; i < cells * 2; i++) {
+      const p = (i + 0.5) * (step * 0.5);
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+    }
   } else {
     ctx.fillStyle = '#94a3b8';
     ctx.fillRect(0, 0, size, size);
@@ -287,8 +337,151 @@ function drawTextureCanvas(id: BuiltinTextureId, size: number): HTMLCanvasElemen
   return canvas;
 }
 
+export interface BuiltinPbrMaps {
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+}
+
 const baseTextureCache = new Map<BuiltinTextureId, THREE.CanvasTexture>();
+const pbrMapCache = new Map<BuiltinTextureId, BuiltinPbrMaps>();
 const previewUrlCache = new Map<BuiltinTextureId, string>();
+
+function buildPbrMapsForTexture(id: BuiltinTextureId, size: number, maxAnisotropy: number): BuiltinPbrMaps {
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+  const rand = mulberry32(id.split('').reduce((s, c) => s * 37 + c.charCodeAt(0), 91));
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const v = y / size;
+      const idx = y * size + x;
+      const n =
+        Math.sin(u * Math.PI * 8 + v * Math.PI * 4) * 0.35 +
+        Math.cos(v * Math.PI * 12 - u * Math.PI * 6) * 0.25 +
+        (rand() - 0.5) * 0.4;
+
+      if (id === 'studs') {
+        const cx = ((u * 4) % 1) - 0.5;
+        const cy = ((v * 4) % 1) - 0.5;
+        const dist = Math.hypot(cx, cy);
+        const onSeam = Math.abs(cx) > 0.47 || Math.abs(cy) > 0.47;
+        const onStud = dist < 0.24 ? Math.max(0, 1 - Math.max(0, dist - 0.17) / 0.07) : 0;
+        height[idx] = onSeam ? 0.15 : 0.45 + onStud * 0.55;
+        rough[idx] = onSeam ? 0.85 : onStud > 0.1 ? 0.32 : 0.48;
+      } else if (id === 'brick') {
+        const row = Math.floor(v * 8);
+        const fu = ((u * 4 + (row % 2 === 0 ? 0 : 0.5)) % 1 + 1) % 1;
+        const fv = (v * 8) % 1;
+        const mortar = fu < 0.06 || fu > 0.94 || fv < 0.1 || fv > 0.9;
+        height[idx] = mortar ? 0.12 + n * 0.06 : 0.78 + n * 0.14;
+        rough[idx] = mortar ? 0.96 : 0.68 + (n * 0.12);
+      } else if (id === 'wood') {
+        const plankV = (v * 4) % 1;
+        const seam = plankV < 0.035 || plankV > 0.965;
+        const grain = Math.sin(v * Math.PI * 42 + Math.sin(u * Math.PI * 4) * 1.4) * 0.5 + 0.5;
+        height[idx] = seam ? 0.08 : 0.52 + grain * 0.28 + n * 0.06;
+        rough[idx] = seam ? 0.95 : 0.42 + grain * 0.36;
+      } else if (id === 'concrete' || id === 'checker') {
+        // Subtle damp-stone / micro-pitted tile variation so specular highlights streak across stone
+        const tileSeam = id === 'checker'
+          ? (u * 4) % 1 < 0.03 || (v * 4) % 1 < 0.03
+          : (u * 2) % 1 < 0.025 || (v * 2) % 1 < 0.025;
+        const dampWave =
+          Math.sin(u * Math.PI * 2 + 0.7) * Math.cos(v * Math.PI * 2 - 0.5) * 0.5 + 0.5;
+        height[idx] = tileSeam ? 0.18 : 0.55 + n * 0.22;
+        rough[idx] = tileSeam
+          ? 0.92
+          : id === 'checker'
+          ? 0.22 + (1 - dampWave) * 0.28
+          : 0.32 + dampWave * 0.58;
+      } else if (id === 'metal') {
+        const brush = Math.sin(v * Math.PI * 84) * 0.3 + (rand() - 0.5) * 0.25;
+        height[idx] = 0.55 + brush * 0.25;
+        rough[idx] = 0.24 + Math.abs(brush) * 0.32;
+      } else if (id === 'grass') {
+        height[idx] = 0.4 + n * 0.45;
+        rough[idx] = 0.86 + n * 0.12;
+      } else if (id === 'sand') {
+        const ripple = Math.sin(v * Math.PI * 16 + u * Math.PI * 4) * 0.5 + 0.5;
+        height[idx] = 0.45 + ripple * 0.32 + n * 0.15;
+        rough[idx] = 0.84 + (1 - ripple) * 0.14;
+      } else if (id === 'marble') {
+        const seam = u < 0.02 || u > 0.98 || v < 0.02 || v > 0.98;
+        const vein = Math.abs(Math.sin(u * Math.PI * 3 + Math.cos(v * Math.PI * 4) * 1.4));
+        height[idx] = seam ? 0.2 : 0.72 + vein * 0.08;
+        rough[idx] = seam ? 0.65 : 0.1 + vein * 0.14;
+      } else if (id === 'neon_grid') {
+        const gx = (u * 4) % 1;
+        const gy = (v * 4) % 1;
+        const ridge = gx < 0.06 || gx > 0.94 || gy < 0.06 || gy > 0.94;
+        height[idx] = ridge ? 0.85 : 0.32;
+        rough[idx] = ridge ? 0.18 : 0.38;
+      } else {
+        height[idx] = 0.5 + n * 0.12;
+        rough[idx] = 0.5 + n * 0.1;
+      }
+    }
+  }
+
+  const nCanvas = document.createElement('canvas');
+  nCanvas.width = size;
+  nCanvas.height = size;
+  const nCtx = nCanvas.getContext('2d')!;
+  const nImg = nCtx.createImageData(size, size);
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = size;
+  rCanvas.height = size;
+  const rCtx = rCanvas.getContext('2d')!;
+  const rImg = rCtx.createImageData(size, size);
+
+  const strength = id === 'brick' || id === 'studs' || id === 'wood' ? 2.8 : 2.1;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const l = height[y * size + ((x - 1 + size) % size)];
+      const r = height[y * size + ((x + 1) % size)];
+      const u = height[((y - 1 + size) % size) * size + x];
+      const d = height[((y + 1) % size) * size + x];
+      let nx = (l - r) * strength;
+      let ny = (u - d) * strength;
+      let nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+      const p = (y * size + x) * 4;
+      nImg.data[p] = Math.round((nx * 0.5 + 0.5) * 255);
+      nImg.data[p + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      nImg.data[p + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      nImg.data[p + 3] = 255;
+
+      const rv = Math.max(0, Math.min(255, Math.round(rough[y * size + x] * 255)));
+      rImg.data[p] = rv;
+      rImg.data[p + 1] = rv;
+      rImg.data[p + 2] = rv;
+      rImg.data[p + 3] = 255;
+    }
+  }
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  const normalMap = new THREE.CanvasTexture(nCanvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.anisotropy = maxAnisotropy;
+  normalMap.userData.shared = true;
+  normalMap.needsUpdate = true;
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = maxAnisotropy;
+  roughnessMap.userData.shared = true;
+  roughnessMap.needsUpdate = true;
+
+  return { normalMap, roughnessMap };
+}
 
 export function getBuiltinTexture(id: BuiltinTextureId, maxAnisotropy = 4): THREE.CanvasTexture | null {
   if (id === 'none') return null;
@@ -305,6 +498,16 @@ export function getBuiltinTexture(id: BuiltinTextureId, maxAnisotropy = 4): THRE
     baseTextureCache.set(id, tex);
   }
   return tex;
+}
+
+export function getBuiltinPbrMaps(id: BuiltinTextureId, maxAnisotropy = 4): BuiltinPbrMaps | null {
+  if (id === 'none' || id === 'glass' || id === 'water') return null;
+  let maps = pbrMapCache.get(id);
+  if (!maps) {
+    maps = buildPbrMapsForTexture(id, 256, maxAnisotropy);
+    pbrMapCache.set(id, maps);
+  }
+  return maps;
 }
 
 export function getTexturePreviewDataUrl(id: BuiltinTextureId): string {

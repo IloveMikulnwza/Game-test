@@ -16,12 +16,12 @@ import type {
 
 export const DEFAULT_OUTFIT: AvatarOutfitConfig = {
   id: 'starter_classic',
-  name: 'R6 คลาสสิก',
-  skinColor: '#f5d08a',
+  name: 'R6 คลาสสิก (2D)',
+  skinColor: '#c9cdd3',
   shirtPattern: 'solid',
-  shirtColor: '#2563eb',
+  shirtColor: '#c9cdd3',
   pantsPattern: 'solid',
-  pantsColor: '#1f4f82',
+  pantsColor: '#c9cdd3',
   shirt3d: 'none',
   shirt3dColor: '#1e293b',
   pants3d: 'none',
@@ -51,8 +51,8 @@ export const DEFAULT_OUTFIT: AvatarOutfitConfig = {
 export const STARTER_OUTFITS: CommunityOutfitRecord[] = [
   {
     id: 'starter_classic',
-    name: 'R6 คลาสสิก',
-    description: 'ชุดมาตรฐานสไตล์บล็อกคลาสสิกสีน้ำเงิน',
+    name: 'R6 คลาสสิก (2D)',
+    description: 'หุ่น R6 คลาสสิกสีเทาเรียบพร้อมชุด 2D เริ่มต้น (ไม่มีชิ้นส่วน 3D)',
     creatorId: 'korabox_official',
     creatorName: 'KoraBox Official',
     category: 'starter',

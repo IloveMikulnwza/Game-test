@@ -12,7 +12,14 @@ import {
   loadCustomOutfitModel,
 } from './customAssetRuntime.ts';
 import { DEFAULT_OUTFIT } from './outfitCatalog.ts';
-import { getBuiltinTexture, type BuiltinTextureId } from './textureLibrary.ts';
+import { getBuiltinPbrMaps, getBuiltinTexture, type BuiltinTextureId } from './textureLibrary.ts';
+import { attachPartEffectsAndDecals } from './partEffects.ts';
+import {
+  applyWorldTiledBoxUVs,
+  createWaterVolumeMaterial,
+  getSharedWaterCausticTexture,
+  isWaterObject,
+} from './waterSystem.ts';
 import type {
   ArmAccessory,
   AvatarOutfitConfig,
@@ -140,26 +147,31 @@ export function createCornerWedgeGeometry(): THREE.BufferGeometry {
   // D = (-0.5, -0.5,  0.5)
   // T = ( 0.5,  0.5,  0.5)
   const positions = new Float32Array([
-    // Base triangle 1 (A, C, B) facing -Y
-    -0.5, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5,
-    // Base triangle 2 (A, D, C) facing -Y
-    -0.5, -0.5, -0.5, -0.5, -0.5, 0.5, 0.5, -0.5, 0.5,
-    // Vertical back-right face (B, C, T) facing +X
-    0.5, -0.5, -0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5,
-    // Vertical front face (D, T, C) facing +Z
-    -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5,
-    // Sloped face 1 (A, B, T)
-    -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5,
-    // Sloped face 2 (A, T, D)
-    -0.5, -0.5, -0.5, 0.5, 0.5, 0.5, -0.5, -0.5, 0.5,
+    // Base triangle 1 (A, B, C) facing -Y
+    -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, -0.5, 0.5,
+    // Base triangle 2 (A, C, D) facing -Y
+    -0.5, -0.5, -0.5, 0.5, -0.5, 0.5, -0.5, -0.5, 0.5,
+    // Vertical back-right face (B, T, C) facing +X
+    0.5, -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, 0.5,
+    // Vertical front face (D, C, T) facing +Z
+    -0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, 0.5,
+    // Sloped face 1 (A, T, B) facing +Y / -Z
+    -0.5, -0.5, -0.5, 0.5, 0.5, 0.5, 0.5, -0.5, -0.5,
+    // Sloped face 2 (A, D, T) facing -X / +Y
+    -0.5, -0.5, -0.5, -0.5, -0.5, 0.5, 0.5, 0.5, 0.5,
   ]);
   const uvs = new Float32Array([
-    0, 0, 1, 1, 1, 0,
-    0, 0, 0, 1, 1, 1,
+    // Base -Y (A, B, C) and (A, C, D)
     0, 0, 1, 0, 1, 1,
-    0, 0, 1, 1, 1, 0,
+    0, 0, 1, 1, 0, 1,
+    // Right face +X (B, T, C) viewed from outside: left=+Z, right=-Z, up=+Y
+    1, 0, 0, 1, 0, 0,
+    // Front face +Z (D, C, T) viewed from outside: left=-X, right=+X, up=+Y
     0, 0, 1, 0, 1, 1,
-    0, 0, 1, 1, 1, 0,
+    // Sloped face +Y/-Z (A, T, B) viewed from outside: left=+X, right=-X, up=+Y/+Z
+    1, 0, 0, 1, 0, 0,
+    // Sloped face -X/+Y (A, D, T) viewed from outside: left=-Z, right=+Z, up=+Y/+X
+    0, 0, 1, 0, 1, 1,
   ]);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -237,8 +249,63 @@ export function createStairsGeometry(steps = 4): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * Roblox-style climbable TrussPart spanning [-0.5, 0.5]^3:
+ * 4 vertical corner rails + 5 horizontal wrap-around rung rings climbable on all 4 faces.
+ */
+export function createTrussGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+
+  const appendBox = (cx: number, cy: number, cz: number, sx: number, sy: number, sz: number) => {
+    const box = new THREE.BoxGeometry(sx, sy, sz);
+    box.translate(cx, cy, cz);
+    const nonIdx = box.index ? box.toNonIndexed() : box;
+    const p = nonIdx.getAttribute('position').array as Float32Array;
+    const n = nonIdx.getAttribute('normal').array as Float32Array;
+    const u = nonIdx.getAttribute('uv').array as Float32Array;
+    for (let i = 0; i < p.length; i++) positions.push(p[i]);
+    for (let i = 0; i < n.length; i++) normals.push(n[i]);
+    for (let i = 0; i < u.length; i++) uvs.push(u[i]);
+    if (nonIdx !== box) nonIdx.dispose();
+    box.dispose();
+  };
+
+  const rail = 0.11;
+  const railOff = 0.5 - rail * 0.5;
+  // 4 vertical corner rails
+  appendBox(-railOff, 0, -railOff, rail, 1, rail);
+  appendBox(railOff, 0, -railOff, rail, 1, rail);
+  appendBox(-railOff, 0, railOff, rail, 1, rail);
+  appendBox(railOff, 0, railOff, rail, 1, rail);
+
+  // 5 wrap-around horizontal rung frames (bottom, mid-low, mid, mid-high, top)
+  const rungH = 0.068;
+  const rungThick = 0.095;
+  const rungOff = 0.5 - rungThick * 0.5;
+  const innerSpan = 1 - rail * 2 + 0.02;
+  const yLevels = [-0.466, -0.233, 0, 0.233, 0.466];
+  for (let i = 0; i < yLevels.length; i++) {
+    const ry = yLevels[i];
+    // Front (+Z) & Back (-Z) rungs
+    appendBox(0, ry, rungOff, innerSpan, rungH, rungThick);
+    appendBox(0, ry, -rungOff, innerSpan, rungH, rungThick);
+    // Left (-X) & Right (+X) rungs
+    appendBox(rungOff, ry, 0, rungThick, rungH, innerSpan);
+    appendBox(-rungOff, ry, 0, rungThick, rungH, innerSpan);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  return geo;
+}
+
 export interface AvatarRig {
   root: THREE.Group;
+  torso: THREE.Object3D;
   leftArm: THREE.Object3D;
   rightArm: THREE.Object3D;
   leftLeg: THREE.Object3D;
@@ -323,28 +390,22 @@ function getR6FaceTexture(style: FaceStyle = 'classic'): THREE.CanvasTexture {
     ctx.lineTo(size * 0.62, size * 0.64);
     ctx.stroke();
   } else {
-    // Classic friendly R6 eyes
-    ctx.fillStyle = '#111827';
+    // Classic Roblox R6 eyes (clean vertical black pills) & smooth U-smile
+    ctx.fillStyle = '#0f1115';
     ctx.beginPath();
-    ctx.ellipse(size * 0.34, size * 0.42, 16, 21, 0, 0, Math.PI * 2);
+    ctx.ellipse(size * 0.36, size * 0.37, 13, 25, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.ellipse(size * 0.66, size * 0.42, 16, 21, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.beginPath();
-    ctx.arc(size * 0.34 - 4, size * 0.42 - 7, 4.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(size * 0.66 - 4, size * 0.42 - 7, 4.5, 0, Math.PI * 2);
+    ctx.ellipse(size * 0.64, size * 0.37, 13, 25, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = '#111827';
-    ctx.lineWidth = 11;
+    ctx.strokeStyle = '#0f1115';
+    ctx.lineWidth = 15;
     ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.arc(size * 0.5, size * 0.52, 46, Math.PI * 0.18, Math.PI * 0.82);
+    ctx.moveTo(size * 0.31, size * 0.59);
+    ctx.quadraticCurveTo(size * 0.5, size * 0.87, size * 0.69, size * 0.59);
     ctx.stroke();
   }
 
@@ -551,12 +612,47 @@ export function createBakedLightTexture(colorHex: string): THREE.CanvasTexture {
 }
 
 /**
- * Builds an authentic classic Roblox R6 character avatar with softly rounded edges
+ * Creates a seamless classic Roblox R6 beveled-cylinder head using LatheGeometry
+ * with smooth rounded top and bottom shoulders (zero cap seam lines).
+ */
+export function createClassicR6HeadGeometry(
+  radius: number,
+  height: number,
+  radialSegments = 32
+): THREE.BufferGeometry {
+  const bevelR = Math.min(radius * 0.38, height * 0.24);
+  const halfH = height * 0.5;
+  const innerR = Math.max(0.001, radius - bevelR);
+  const straightHalfH = Math.max(0.001, halfH - bevelR);
+  const arcSteps = 8;
+
+  const pts: THREE.Vector2[] = [];
+  pts.push(new THREE.Vector2(0, -halfH));
+  pts.push(new THREE.Vector2(innerR * 0.92, -halfH));
+  for (let i = 0; i <= arcSteps; i += 1) {
+    const a = -Math.PI * 0.5 + (i / arcSteps) * (Math.PI * 0.5);
+    pts.push(new THREE.Vector2(innerR + Math.cos(a) * bevelR, -straightHalfH + Math.sin(a) * bevelR));
+  }
+  for (let i = 0; i <= arcSteps; i += 1) {
+    const a = (i / arcSteps) * (Math.PI * 0.5);
+    pts.push(new THREE.Vector2(innerR + Math.cos(a) * bevelR, straightHalfH + Math.sin(a) * bevelR));
+  }
+  pts.push(new THREE.Vector2(innerR * 0.92, halfH));
+  pts.push(new THREE.Vector2(0, halfH));
+
+  const geo = new THREE.LatheGeometry(pts, radialSegments);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds an authentic classic Roblox R6 character avatar with softly beveled edges
  * matching classic 2:2:1 torso, flush 1:2:1 arms/legs, and classic rounded-cylinder head.
+ * Default clothing is 2D; 3D clothing & accessories are optional layers.
  * Grounded cleanly at Y=0.
  */
 export function createPlayerAvatar(
-  outfitOrShirtColor: AvatarOutfitConfig | string = '#2563eb',
+  outfitOrShirtColor: AvatarOutfitConfig | string = '#c9cdd3',
   onAsyncVisualReady?: () => void
 ): AvatarRig {
   const outfit: AvatarOutfitConfig =
@@ -580,7 +676,7 @@ export function createPlayerAvatar(
 
   const skinMat = new THREE.MeshStandardMaterial({
     color: outfit.skinColor,
-    roughness: 0.54,
+    roughness: 0.62,
     metalness: 0.02,
   });
 
@@ -588,8 +684,8 @@ export function createPlayerAvatar(
     ? new THREE.MeshStandardMaterial({
         color: shirtMap ? '#ffffff' : outfit.shirtColor,
         map: shirtMap || undefined,
-        roughness: outfit.shirtPattern === 'armor' ? 0.28 : 0.45,
-        metalness: outfit.shirtPattern === 'armor' ? 0.42 : 0.05,
+        roughness: outfit.shirtPattern === 'armor' ? 0.28 : 0.6,
+        metalness: outfit.shirtPattern === 'armor' ? 0.42 : 0.03,
       })
     : skinMat;
 
@@ -597,8 +693,8 @@ export function createPlayerAvatar(
     ? new THREE.MeshStandardMaterial({
         color: hasCustomShirt2d ? '#ffffff' : outfit.shirtPattern === 'neon' ? '#090d16' : outfit.shirtColor,
         map: hasCustomShirt2d && shirtMap ? shirtMap : undefined,
-        roughness: 0.46,
-        metalness: 0.06,
+        roughness: 0.6,
+        metalness: 0.03,
       })
     : skinMat;
 
@@ -606,8 +702,8 @@ export function createPlayerAvatar(
     ? new THREE.MeshStandardMaterial({
         color: pantsMap ? '#ffffff' : outfit.pantsColor,
         map: pantsMap || undefined,
-        roughness: pants2DPattern === 'armor' ? 0.3 : 0.58,
-        metalness: pants2DPattern === 'armor' ? 0.38 : 0.04,
+        roughness: pants2DPattern === 'armor' ? 0.3 : 0.62,
+        metalness: pants2DPattern === 'armor' ? 0.38 : 0.03,
       })
     : skinMat;
 
@@ -645,8 +741,8 @@ export function createPlayerAvatar(
   };
 
   const sleeveOffsetVal =
-    outfit.clothingFit?.sleeveOffset ?? outfit.detailedShirt2d?.shellOffset ?? 0.03;
-  const sleeveClearance = Math.max(0.055, 0.065 + sleeveOffsetVal) * S;
+    outfit.clothingFit?.sleeveOffset ?? outfit.detailedShirt2d?.shellOffset ?? 0;
+  const sleeveClearance = Math.max(0.014, 0.018 + sleeveOffsetVal * 0.45) * S;
   const shirt3dBulk = (outfit.clothingFit?.shirt3dBulk ?? 0.03) * S;
   const pants3dBulk = (outfit.clothingFit?.pants3dBulk ?? 0.03) * S;
 
@@ -664,15 +760,26 @@ export function createPlayerAvatar(
   const hasDetailedLeftLeg = hasFaceEntries(detailedLeftLegFaces);
   const hasDetailedRightLeg = hasFaceEntries(detailedRightLegFaces);
 
+  const isClassicMonochrome2D =
+    !hasCustomShirt2d &&
+    !hasDetailedLeftArm &&
+    !hasDetailedRightArm &&
+    outfit.shirtPattern === 'solid' &&
+    outfit.shirtColor.toLowerCase() === outfit.skinColor.toLowerCase();
+
   const effectiveSleeveLenMode =
     outfit.clothingFit?.sleeveLength ||
     outfit.detailedShirt2d?.sleeveLength ||
-    (hasDetailedLeftArm || hasDetailedRightArm || hasCustomShirt2d ? 'full' : 'short');
+    (hasDetailedLeftArm || hasDetailedRightArm || hasCustomShirt2d
+      ? 'full'
+      : isClassicMonochrome2D
+      ? 'none'
+      : 'short');
 
   const effectivePantLenMode =
     outfit.clothingFit?.pantLength ||
     outfit.detailedPants2d?.pantLength ||
-    (hasDetailedLeftLeg || hasDetailedRightLeg || hasCustomPants2d ? 'full' : 'full');
+    'full';
 
   // Helper: attach 3D Pants piece to a single leg pivot
   const attach3DPantsToLeg = (pivot: THREE.Group, sideSign: number) => {
@@ -824,8 +931,8 @@ export function createPlayerAvatar(
     }
   };
 
-  // Classic R6 legs: 1x2x1 flush under torso (pivot at hip Y = 2*S = 1.0)
-  const legGeo = new RoundedBoxGeometry(0.98 * S, 1.98 * S, 0.98 * S, 3, 0.1 * S);
+  // Classic R6 legs: 1x2x1 flush under torso with subtle Blender-style bevel (pivot at hip Y = 2*S = 1.0)
+  const legGeo = new RoundedBoxGeometry(0.985 * S, 1.985 * S, 0.985 * S, 3, 0.05 * S);
 
   const buildLeg = (
     sideX: number,
@@ -880,7 +987,7 @@ export function createPlayerAvatar(
   };
 
   const leftLegPivot = buildLeg(
-    -0.5 * S,
+    -0.498 * S,
     -1,
     outfit.leftLegAccessory,
     outfit.leftLegColor,
@@ -888,7 +995,7 @@ export function createPlayerAvatar(
     hasDetailedLeftLeg
   );
   const rightLegPivot = buildLeg(
-    0.5 * S,
+    0.498 * S,
     1,
     outfit.rightLegAccessory,
     outfit.rightLegColor,
@@ -896,9 +1003,9 @@ export function createPlayerAvatar(
     hasDetailedRightLeg
   );
 
-  // Classic R6 torso: exact 2x2x1 proportion with soft rounded bevel
+  // Classic R6 torso: exact 2x2x1 proportion with crisp subtle rounded bevel
   const torso = new THREE.Mesh(
-    new RoundedBoxGeometry(1.98 * S, 1.98 * S, 1.0 * S, 3, 0.1 * S),
+    new RoundedBoxGeometry(1.985 * S, 1.985 * S, 1.0 * S, 3, 0.055 * S),
     hasDetailedTorso ? skinMat : shirtMat
   );
   torso.position.y = 3.0 * S;
@@ -929,13 +1036,18 @@ export function createPlayerAvatar(
     waistShell.position.y = -0.73 * S;
     waistShell.castShadow = true;
     torso.add(waistShell);
-  } else if (has2DPants) {
-    // Optional 2D waistband seam if 2D pants are worn
+  } else if (
+    has2DPants &&
+    (hasCustomPants2d ||
+      pants2DPattern !== 'solid' ||
+      outfit.pantsColor.toLowerCase() !== outfit.shirtColor.toLowerCase())
+  ) {
+    // Subtle 2D waistband seam only when wearing contrasting pants (keeps classic dummy seam razor-clean)
     const waistTrim = new THREE.Mesh(
-      new RoundedBoxGeometry(2.02 * S, 0.14 * S, 1.04 * S, 2, 0.03 * S),
-      new THREE.MeshStandardMaterial({ color: outfit.pantsColor, roughness: 0.55 })
+      new RoundedBoxGeometry(1.995 * S, 0.1 * S, 1.01 * S, 2, 0.02 * S),
+      new THREE.MeshStandardMaterial({ color: outfit.pantsColor, roughness: 0.6 })
     );
-    waistTrim.position.y = -0.94 * S;
+    waistTrim.position.y = -0.945 * S;
     torso.add(waistTrim);
   }
 
@@ -1287,8 +1399,8 @@ export function createPlayerAvatar(
     }
   };
 
-  // Classic R6 arms: exact 1x2x1 flush beside torso with clear joint spacing (shoulder pivot at Y = 3.85*S)
-  const armGeo = new RoundedBoxGeometry(0.98 * S, 1.98 * S, 0.98 * S, 3, 0.1 * S);
+  // Classic R6 arms: exact 1x2x1 flush beside torso top/bottom with crisp subtle bevel
+  const armGeo = new RoundedBoxGeometry(0.985 * S, 1.985 * S, 0.985 * S, 3, 0.05 * S);
 
   const buildArm = (
     sideX: number,
@@ -1303,8 +1415,10 @@ export function createPlayerAvatar(
     const pivot = new THREE.Group();
     pivot.position.set(sideX, 3.85 * S, 0);
 
-    // Skin core sits centered at y = -0.85 * S (top = +0.14*S, bottom = -1.84*S)
-    const arm = new THREE.Mesh(armGeo, skinMat);
+    // Core sits centered at y = -0.85 * S (top = +0.1425*S -> 3.9925*S flush with torso top!)
+    const armBaseMat =
+      isClassicMonochrome2D || (!has2DShirt && !hasDetailedArmFaces) ? skinMat : skinMat;
+    const arm = new THREE.Mesh(armGeo, armBaseMat);
     arm.position.y = -0.85 * S;
     arm.castShadow = true;
     arm.receiveShadow = true;
@@ -1399,8 +1513,8 @@ export function createPlayerAvatar(
     return pivot;
   };
 
-  // Extra lateral offset when 3D outerwear is worn so arms + 3D sleeves stand proudly outside torso
-  const armBaseX = (shirt3d !== 'none' ? 1.58 : 1.54) * S;
+  // Flush classic R6 shoulder placement (extra clearance only when 3D outerwear is equipped)
+  const armBaseX = (shirt3d !== 'none' ? 1.58 : 1.498) * S;
 
   const leftArmPivot = buildArm(
     -armBaseX,
@@ -1423,41 +1537,41 @@ export function createPlayerAvatar(
     hasDetailedRightArm
   );
 
-  // Classic R6 compact rounded-cylinder head (~1.12 wide x 1.00 tall, sitting snug on torso top Y=4.0*S)
+  // Classic R6 seamless LatheGeometry rounded-cylinder head sitting snug on torso top Y=4.0*S
   const headGroup = new THREE.Group();
-  headGroup.position.set(0, 4.5 * S, 0);
+  headGroup.position.set(0, 4.51 * S, 0);
 
-  const headShape = new THREE.CylinderGeometry(0.56 * S, 0.56 * S, 0.72 * S, 24);
-  const head = new THREE.Mesh(headShape, skinMat);
+  const headGeo = createClassicR6HeadGeometry(0.55 * S, 1.04 * S, 32);
+  const head = new THREE.Mesh(headGeo, skinMat);
   head.castShadow = true;
   head.receiveShadow = true;
 
-  const headCapTop = new THREE.Mesh(
-    new THREE.SphereGeometry(0.56 * S, 20, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
-    skinMat
+  // Curved face decal hugging the front (-Z) cylindrical surface cleanly at any viewing angle
+  const faceArc = Math.PI * 0.48;
+  const faceGeo = new THREE.CylinderGeometry(
+    0.555 * S,
+    0.555 * S,
+    0.62 * S,
+    24,
+    1,
+    true,
+    Math.PI - faceArc * 0.5,
+    faceArc
   );
-  headCapTop.scale.set(1, 0.27, 1);
-  headCapTop.position.y = 0.35 * S;
-
-  const headCapBottom = new THREE.Mesh(
-    new THREE.SphereGeometry(0.56 * S, 20, 10, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
-    skinMat
-  );
-  headCapBottom.scale.set(1, 0.23, 1);
-  headCapBottom.position.y = -0.35 * S;
-
   const facePlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.84 * S, 0.76 * S),
+    faceGeo,
     new THREE.MeshBasicMaterial({
       map: getR6FaceTexture(outfit.faceStyle),
       transparent: true,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     })
   );
-  facePlane.position.set(0, 0, -0.575 * S);
-  facePlane.rotation.y = Math.PI; // Face toward -Z forward direction
+  facePlane.position.set(0, 0.02 * S, 0);
 
-  headGroup.add(head, headCapTop, headCapBottom, facePlane);
+  headGroup.add(head, facePlane);
 
   // Optional 3D Headgear / Hat attached to headGroup (หัว)
   if (outfit.hatType !== 'none') {
@@ -1624,6 +1738,7 @@ export function createPlayerAvatar(
 
   return {
     root,
+    torso,
     leftArm: leftArmPivot,
     rightArm: rightArmPivot,
     leftLeg: leftLegPivot,
@@ -1638,12 +1753,14 @@ export function createPlayerAvatar(
  */
 export function buildHumanoidBoneRig(
   humanoid: HumanoidConfig,
-  objectId: string
+  objectId: string,
+  options?: { classicNeutral?: boolean }
 ): { group: THREE.Group; bones: Map<string, THREE.Object3D> } {
   const root = new THREE.Group();
   root.userData.isHumanoidRig = true;
   const boneMap = new Map<string, THREE.Object3D>();
   const S = 0.5;
+  const useNeutral = Boolean(options?.classicNeutral);
 
   // First pass: create pivot groups & meshes
   for (const def of humanoid.bones) {
@@ -1653,14 +1770,20 @@ export function buildHumanoidBoneRig(
     pivot.userData = { boneId: def.id, basePos: pivot.position.clone() };
 
     const mat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(def.color || '#2563eb'),
-      roughness: 0.48,
-      metalness: 0.05,
+      color: new THREE.Color(useNeutral ? '#c9cdd3' : def.color || '#c9cdd3'),
+      roughness: 0.62,
+      metalness: 0.02,
     });
     const isHead = def.name.toLowerCase().includes('head');
     const geo = isHead
-      ? new THREE.CylinderGeometry(def.size[0] * 0.5 * S, def.size[0] * 0.5 * S, def.size[1] * S, 18)
-      : new RoundedBoxGeometry(def.size[0] * S, def.size[1] * S, def.size[2] * S, 2, 0.08 * S);
+      ? createClassicR6HeadGeometry(def.size[0] * 0.46 * S, def.size[1] * 0.96 * S, 32)
+      : new RoundedBoxGeometry(
+          Math.max(0.05, def.size[0] * 0.985 * S),
+          Math.max(0.05, def.size[1] * 0.985 * S),
+          Math.max(0.05, def.size[2] * 0.985 * S),
+          3,
+          0.05 * S
+        );
 
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = true;
@@ -1670,16 +1793,29 @@ export function buildHumanoidBoneRig(
     pivot.add(mesh);
 
     if (isHead) {
+      const headRadius = def.size[0] * 0.46 * S;
+      const faceArc = Math.PI * 0.48;
       const facePlane = new THREE.Mesh(
-        new THREE.PlaneGeometry(def.size[0] * 0.8 * S, def.size[1] * 0.8 * S),
+        new THREE.CylinderGeometry(
+          headRadius + 0.006 * S,
+          headRadius + 0.006 * S,
+          def.size[1] * 0.58 * S,
+          24,
+          1,
+          true,
+          Math.PI - faceArc * 0.5,
+          faceArc
+        ),
         new THREE.MeshBasicMaterial({
-          map: getR6FaceTexture(),
+          map: getR6FaceTexture('classic'),
           transparent: true,
           depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
         })
       );
-      facePlane.position.set(0, 0, -def.size[2] * 0.52 * S);
-      facePlane.rotation.y = Math.PI;
+      facePlane.position.set(0, 0.02 * S, 0);
       pivot.add(facePlane);
     }
 
@@ -1698,7 +1834,7 @@ export function buildHumanoidBoneRig(
     }
   }
 
-  // Lift rig so feet rest nicely above base Y=0
+  // Lift rig so feet rest flush at base Y=0
   root.position.y = 1.5;
   return { group: root, bones: boneMap };
 }
@@ -1716,19 +1852,32 @@ export interface SharedPrimitiveGeometries {
   torus?: THREE.BufferGeometry;
   arch?: THREE.BufferGeometry;
   stairs?: THREE.BufferGeometry;
+  truss?: THREE.BufferGeometry;
 }
 
 export function buildSceneObjectGroup(
   obj: SceneObject,
   sharedGeos: SharedPrimitiveGeometries,
   studTexture: THREE.CanvasTexture | null,
-  options?: { bakeStaticLights?: boolean; cutters?: SceneObject[]; isPlaying?: boolean }
+  options?: {
+    bakeStaticLights?: boolean;
+    cutters?: SceneObject[];
+    isPlaying?: boolean;
+    realisticLighting?: boolean;
+    isSoftwareGl?: boolean;
+    specularBoost?: number;
+    maxAnisotropy?: number;
+  }
 ): THREE.Group {
   const group = new THREE.Group();
   group.name = obj.id;
   group.userData = { objectId: obj.id };
 
   const wantsShadow = obj.castShadow !== false;
+  const isReal = Boolean(options?.realisticLighting);
+  const isSwGl = Boolean(options?.isSoftwareGl);
+  const specBoost = Math.max(0.2, options?.specularBoost ?? (isReal ? 1.2 : 1.0));
+  const maxAniso = options?.maxAnisotropy ?? 4;
 
   // If a Humanoid node is attached, render its hierarchical Bone Rig directly on this parent object
   if (obj.humanoid?.enabled) {
@@ -1761,6 +1910,8 @@ export function buildSceneObjectGroup(
         return sharedGeos.arch || createArchGeometry();
       case 'stairs':
         return sharedGeos.stairs || createStairsGeometry();
+      case 'truss':
+        return sharedGeos.truss || createTrussGeometry();
       default:
         return sharedGeos.box;
     }
@@ -1810,49 +1961,159 @@ export function buildSceneObjectGroup(
     return group;
   }
 
-  const mat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(obj.material.color),
-    roughness: obj.material.roughness,
-    metalness: obj.material.metalness,
-    transparent: obj.material.opacity < 0.99,
-    opacity: obj.material.opacity,
-    emissive: obj.material.emissive ? new THREE.Color(obj.material.emissive) : new THREE.Color('#000000'),
-    emissiveIntensity: obj.material.emissiveIntensity ?? 0,
-  });
+  const isWater = isWaterObject(obj);
+  const isGlassSurface =
+    !isWater &&
+    (obj.textureId === 'glass' ||
+      obj.surfacePreset === 'glass' ||
+      (obj.material.opacity < 0.88 && obj.material.metalness < 0.35 && obj.material.roughness < 0.45));
+  const refl = obj.material.reflectance;
+  const cc = obj.material.clearcoat;
+  const ccr = obj.material.clearcoatRoughness;
+  const usePhysicalPbr =
+    isReal &&
+    !isWater &&
+    (isGlassSurface ||
+      obj.material.metalness >= 0.4 ||
+      obj.material.roughness <= 0.38 ||
+      obj.textureId === 'metal' ||
+      (refl !== undefined && refl > 0.25) ||
+      (cc !== undefined && cc > 0.08));
+
+  const tileMode = obj.textureTileMode || 'world';
+  const texOffX = obj.textureOffset?.[0] ?? 0;
+  const texOffY = obj.textureOffset?.[1] ?? 0;
+
+  let mat: THREE.MeshStandardMaterial;
+  if (isWater) {
+    mat = createWaterVolumeMaterial(obj, maxAniso, {
+      realisticMode: isReal,
+      specularBoost: specBoost,
+    });
+  } else if (usePhysicalPbr) {
+    const canTransmit = isGlassSurface && !isSwGl && obj.material.opacity < 0.96;
+    const reflMul = refl !== undefined ? Math.max(0.1, refl) : 1.0;
+    const physMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(obj.material.color),
+      roughness: isGlassSurface ? Math.min(0.14, Math.max(0.015, obj.material.roughness)) : obj.material.roughness,
+      metalness: isGlassSurface ? 0.02 : obj.material.metalness,
+      transparent: obj.material.opacity < 0.99 || isGlassSurface,
+      opacity: canTransmit ? Math.max(0.86, obj.material.opacity) : obj.material.opacity,
+      emissive: obj.material.emissive ? new THREE.Color(obj.material.emissive) : new THREE.Color('#000000'),
+      emissiveIntensity: obj.material.emissiveIntensity ?? 0,
+      ior: isGlassSurface ? 1.52 : 1.48,
+      reflectivity: refl !== undefined ? Math.max(0, Math.min(2.5, refl * 1.35)) : 1.0,
+      clearcoat: cc !== undefined ? Math.max(0, Math.min(1, cc)) : isGlassSurface ? 1.0 : obj.material.roughness <= 0.28 ? 0.85 : 0.35,
+      clearcoatRoughness: ccr !== undefined ? Math.max(0.01, Math.min(1, ccr)) : isGlassSurface ? 0.025 : 0.08,
+      specularIntensity: (isGlassSurface ? 1.35 : 1.15) * specBoost * (0.7 + reflMul * 0.4),
+      specularColor: new THREE.Color('#ffffff'),
+      anisotropy: obj.textureId === 'metal' || obj.material.metalness >= 0.65 ? 0.72 : 0,
+      envMapIntensity: (isGlassSurface ? 2.25 : obj.material.metalness >= 0.5 ? 1.9 : 1.45) * specBoost * (0.75 + reflMul * 0.35),
+      side: isGlassSurface ? THREE.DoubleSide : THREE.FrontSide,
+    });
+    if (canTransmit) {
+      physMat.transmission = THREE.MathUtils.clamp(1.0 - obj.material.opacity * 0.55, 0.35, 0.92);
+      physMat.thickness = Math.max(0.35, Math.min(2.0, Math.min(obj.scale[0], obj.scale[2])));
+      physMat.attenuationColor = new THREE.Color(obj.material.color);
+      physMat.attenuationDistance = 4.5;
+    }
+    mat = physMat;
+  } else {
+    mat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(obj.material.color),
+      roughness: obj.material.roughness,
+      metalness: obj.material.metalness,
+      transparent: obj.material.opacity < 0.99,
+      opacity: obj.material.opacity,
+      emissive: obj.material.emissive ? new THREE.Color(obj.material.emissive) : new THREE.Color('#000000'),
+      emissiveIntensity: obj.material.emissiveIntensity ?? 0,
+      envMapIntensity:
+        (obj.material.metalness >= 0.5 ? 1.5 : obj.material.roughness <= 0.25 ? 1.25 : 0.95) *
+        (isReal ? specBoost : 1.0) *
+        (refl !== undefined ? 0.65 + refl * 0.7 : 1.0),
+    });
+  }
 
   const cutters = options?.cutters;
   let csgGeo: THREE.BufferGeometry | null = null;
-  if (obj.csgRecipe && obj.csgRecipe.parts.length >= 2) {
-    csgGeo = buildCsgRecipeGeometry(obj, cutters);
-  } else if (cutters && cutters.length > 0 && isCsgSupportedObject(obj)) {
-    csgGeo = buildSubtractedGeometry(obj, cutters);
+  if (!isWater) {
+    if (obj.csgRecipe && obj.csgRecipe.parts.length >= 2) {
+      csgGeo = buildCsgRecipeGeometry(obj, cutters);
+    } else if (cutters && cutters.length > 0 && isCsgSupportedObject(obj)) {
+      csgGeo = buildSubtractedGeometry(obj, cutters);
+    }
   }
 
-  const repX = obj.textureRepeat ? Math.max(0.25, obj.textureRepeat[0]) : 1;
-  const repY = obj.textureRepeat ? Math.max(0.25, obj.textureRepeat[1]) : 1;
+  const manualRepeat: [number, number] | undefined = obj.textureRepeat
+    ? [Math.max(0.05, obj.textureRepeat[0]), Math.max(0.05, obj.textureRepeat[1])]
+    : undefined;
+  const repX = tileMode === 'stretch' ? 1 : manualRepeat ? manualRepeat[0] : Math.max(1, obj.scale[0] / 3.5);
+  const repY = tileMode === 'stretch' ? 1 : manualRepeat ? manualRepeat[1] : Math.max(1, obj.scale[2] / 3.5);
 
-  // Apply built-in procedural texture (if chosen) to primitive solids
+  const attachPbrDetailMaps = (texId: BuiltinTextureId, useUnitRepeat: boolean) => {
+    if (!isReal) return;
+    const pbr = getBuiltinPbrMaps(texId, maxAniso);
+    if (!pbr) return;
+    const nMap = pbr.normalMap.clone();
+    nMap.wrapS = THREE.RepeatWrapping;
+    nMap.wrapT = THREE.RepeatWrapping;
+    nMap.anisotropy = maxAniso;
+    nMap.repeat.set(useUnitRepeat ? 1 : repX, useUnitRepeat ? 1 : repY);
+    nMap.offset.set(texOffX, texOffY);
+    nMap.needsUpdate = true;
+
+    const rMap = pbr.roughnessMap.clone();
+    rMap.wrapS = THREE.RepeatWrapping;
+    rMap.wrapT = THREE.RepeatWrapping;
+    rMap.anisotropy = maxAniso;
+    rMap.repeat.set(useUnitRepeat ? 1 : repX, useUnitRepeat ? 1 : repY);
+    rMap.offset.set(texOffX, texOffY);
+    rMap.needsUpdate = true;
+
+    mat.normalMap = nMap;
+    const nScale = texId === 'brick' || texId === 'studs' ? 0.85 : texId === 'wood' ? 0.72 : 0.55;
+    mat.normalScale = new THREE.Vector2(nScale, nScale);
+    mat.roughnessMap = rMap;
+  };
+
+  // Apply built-in procedural texture (if chosen) to primitive solids — world-tiled by default so stretching repeats cleanly
   const applyPrimitiveTexture = (isBlock: boolean) => {
+    if (isWater) return;
     if (obj.customTextureAssetId) {
-      // Actual image texture loads asynchronously in EngineViewport
+      // Actual image texture loads asynchronously in EngineViewport with world-tiled UVs
       group.userData.pendingCustomTexture = {
         assetId: obj.customTextureAssetId,
-        repeatX: repX,
-        repeatY: repY,
+        repeatX: tileMode === 'stretch' ? 1 : manualRepeat ? manualRepeat[0] : 1,
+        repeatY: tileMode === 'stretch' ? 1 : manualRepeat ? manualRepeat[1] : 1,
+        manualRepeat: Boolean(manualRepeat),
+        tileMode,
+        offsetX: texOffX,
+        offsetY: texOffY,
       };
       return;
     }
     if (obj.textureId === 'none') return;
     if (obj.textureId) {
-      const baseTex = getBuiltinTexture(obj.textureId as BuiltinTextureId);
+      const tid = obj.textureId as BuiltinTextureId;
+      const baseTex = getBuiltinTexture(tid, maxAniso);
       if (baseTex) {
         const cloned = baseTex.clone();
-        cloned.needsUpdate = true;
-        cloned.repeat.set(
-          obj.textureRepeat ? repX : Math.max(1, Math.round(obj.scale[0] / 3.2)),
-          obj.textureRepeat ? repY : Math.max(1, Math.round(obj.scale[2] / 3.2))
+        cloned.wrapS = THREE.RepeatWrapping;
+        cloned.wrapT = THREE.RepeatWrapping;
+        cloned.anisotropy = maxAniso;
+        // For box geometries with world-tiling UVs already carry world-space tile dimensions, so keep repeat 1x1
+        const useUnitRepeat = Boolean(
+          tileMode === 'stretch' || (tileMode === 'world' && isBlock && !csgGeo && !obj.bevelRadius)
         );
+        if (useUnitRepeat) {
+          cloned.repeat.set(1, 1);
+        } else {
+          cloned.repeat.set(repX, repY);
+        }
+        cloned.offset.set(texOffX, texOffY);
+        cloned.needsUpdate = true;
         mat.map = cloned;
+        attachPbrDetailMaps(tid, useUnitRepeat);
         if (obj.textureId === 'water' || obj.textureId === 'glass') {
           mat.transparent = true;
         }
@@ -1862,17 +2123,54 @@ export function buildSceneObjectGroup(
     // Preserve classic default stud baseplate on large untextured blocks
     if (isBlock && !csgGeo && !obj.bevelRadius && studTexture && obj.scale[0] >= 3 && obj.scale[2] >= 3) {
       const topMap = studTexture.clone();
+      topMap.wrapS = THREE.RepeatWrapping;
+      topMap.wrapT = THREE.RepeatWrapping;
+      topMap.anisotropy = maxAniso;
+      topMap.repeat.set(tileMode === 'custom' && manualRepeat ? manualRepeat[0] : 1, tileMode === 'custom' && manualRepeat ? manualRepeat[1] : 1);
+      topMap.offset.set(texOffX, texOffY);
       topMap.needsUpdate = true;
-      topMap.repeat.set(
-        Math.max(1, Math.round(obj.scale[0] / 3.5)),
-        Math.max(1, Math.round(obj.scale[2] / 3.5))
-      );
       mat.map = topMap;
       mat.polygonOffset = false;
+      attachPbrDetailMaps('studs', tileMode !== 'custom');
     }
   };
 
-  if (csgGeo) {
+  if (isWater) {
+    const waterGeo = applyWorldTiledBoxUVs(sharedGeos.box, obj.scale[0], obj.scale[1], obj.scale[2], 6.0, manualRepeat);
+    const mesh = new THREE.Mesh(waterGeo, mat);
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 1;
+    mesh.layers.enable(1);
+    mesh.userData = { objectId: obj.id, isWater: true };
+    group.add(mesh);
+
+    // Underwater solar caustics projection plane near pool bottom in Realistic mode
+    if (isReal) {
+      const cTex = getSharedWaterCausticTexture(maxAniso).clone();
+      cTex.wrapS = THREE.RepeatWrapping;
+      cTex.wrapT = THREE.RepeatWrapping;
+      cTex.repeat.set(Math.max(1, obj.scale[0] / 4.5), Math.max(1, obj.scale[2] / 4.5));
+      cTex.needsUpdate = true;
+      const cMat = new THREE.MeshBasicMaterial({
+        map: cTex,
+        color: new THREE.Color('#7dd3fc'),
+        transparent: true,
+        opacity: 0.28,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      cMat.userData.isWaterCausticOverlay = true;
+      cMat.userData.waterWaveSpeed = obj.waterWaveSpeed ?? 1.0;
+      const causticMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), cMat);
+      causticMesh.rotation.x = -Math.PI * 0.5;
+      causticMesh.position.y = -0.485;
+      causticMesh.renderOrder = 1;
+      causticMesh.userData = { objectId: obj.id, isWaterCaustic: true };
+      group.add(causticMesh);
+    }
+  } else if (csgGeo) {
     applyPrimitiveTexture(false);
     const mesh = new THREE.Mesh(csgGeo, mat);
     mesh.castShadow = wantsShadow && !(obj.id === 'baseplate_main');
@@ -1882,8 +2180,17 @@ export function buildSceneObjectGroup(
     group.add(mesh);
   } else if (obj.type === 'block') {
     const bevel = obj.bevelRadius && obj.bevelRadius > 0.005 ? Math.min(0.32, obj.bevelRadius) : 0;
-    const geo = bevel > 0 ? new RoundedBoxGeometry(1, 1, 1, 3, bevel) : sharedGeos.box;
+    const baseGeo = bevel > 0 ? new RoundedBoxGeometry(1, 1, 1, 3, bevel) : sharedGeos.box;
     applyPrimitiveTexture(true);
+    const shouldTileBox =
+      bevel <= 0 &&
+      tileMode === 'world' &&
+      (Boolean(obj.customTextureAssetId) ||
+        (Boolean(obj.textureId) && obj.textureId !== 'none') ||
+        (Boolean(studTexture) && obj.scale[0] >= 3 && obj.scale[2] >= 3));
+    const geo = shouldTileBox
+      ? applyWorldTiledBoxUVs(baseGeo, obj.scale[0], obj.scale[1], obj.scale[2], 3.5, manualRepeat)
+      : baseGeo;
     const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = wantsShadow && !(obj.id === 'baseplate_main');
     mesh.receiveShadow = true;
@@ -1898,7 +2205,8 @@ export function buildSceneObjectGroup(
     obj.type === 'cone' ||
     obj.type === 'torus' ||
     obj.type === 'arch' ||
-    obj.type === 'stairs'
+    obj.type === 'stairs' ||
+    obj.type === 'truss'
   ) {
     applyPrimitiveTexture(false);
     const mesh = new THREE.Mesh(resolveSharedGeo(obj.type), mat);
@@ -2134,6 +2442,8 @@ export function buildSceneObjectGroup(
     }
   }
 
+  attachPartEffectsAndDecals(obj, group, maxAniso);
+
   group.position.set(obj.position[0], obj.position[1], obj.position[2]);
   group.rotation.set(obj.rotation[0], obj.rotation[1], obj.rotation[2]);
   group.scale.set(obj.scale[0], obj.scale[1], obj.scale[2]);
@@ -2152,11 +2462,16 @@ export function disposeObjectGroup(group: THREE.Object3D) {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       mats.forEach((m) => {
         const std = m as THREE.MeshStandardMaterial;
-        if (std.map && !std.map.userData.shared) {
-          std.map.dispose();
-        }
+        if (std.map && !std.map.userData.shared) std.map.dispose();
+        if (std.normalMap && !std.normalMap.userData.shared) std.normalMap.dispose();
+        if (std.roughnessMap && !std.roughnessMap.userData.shared) std.roughnessMap.dispose();
         m.dispose();
       });
+    } else if ((child as THREE.Points).isPoints) {
+      const pts = child as THREE.Points;
+      pts.geometry.dispose();
+      const mats = Array.isArray(pts.material) ? pts.material : [pts.material];
+      mats.forEach((m) => m.dispose());
     } else if ((child as THREE.LineSegments).isLineSegments) {
       const lines = child as THREE.LineSegments;
       lines.geometry.dispose();

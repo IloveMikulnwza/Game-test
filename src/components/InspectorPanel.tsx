@@ -1,5 +1,23 @@
-import { ArrowDownToLine, Bone, Copy, Crosshair, Layers, Lightbulb, Plus, RotateCcw, Scissors, Trash2, User } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  Bone,
+  Copy,
+  Crosshair,
+  ImagePlus,
+  Layers,
+  Lightbulb,
+  Music,
+  Play,
+  Plus,
+  RotateCcw,
+  Scissors,
+  Sparkles,
+  Trash2,
+  User,
+  Waves,
+} from 'lucide-react';
 import { useState } from 'react';
+import { BUILTIN_SOUND_CATALOG, resolveSoundByInput, resolveTextureByInput } from '../engine/assetIds.ts';
 import {
   createDefaultHumanoid,
   createId,
@@ -8,8 +26,21 @@ import {
   MAX_BONES_PER_HUMANOID,
 } from '../engine/coreKernel.ts';
 import { isCsgSupportedObject, objectsMayOverlap } from '../engine/csgUtils.ts';
+import { playSoundByIdOrName } from '../engine/soundEngine.ts';
 import { getTexturePreviewDataUrl, TEXTURE_LIBRARY } from '../engine/textureLibrary.ts';
-import type { BoneDef, HumanoidConfig, LightKind, SceneObject, Vec3 } from '../engine/types.ts';
+import type {
+  BoneDef,
+  DecalFace,
+  HumanoidConfig,
+  LightKind,
+  PartDecalConfig,
+  PartEffectConfig,
+  PartEffectType,
+  PartSoundConfig,
+  SceneObject,
+  TextureTileMode,
+  Vec3,
+} from '../engine/types.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
 import { STUDIO_TEXTURE_LABEL_KEYS, type TranslationKey } from '../i18n/translations.ts';
 import { NumericSlider } from './NumericSlider.tsx';
@@ -130,6 +161,11 @@ export function InspectorPanel({
   const [arrayAxis, setArrayAxis] = useState<'x' | 'y' | 'z'>('x');
   const [arrayCount, setArrayCount] = useState<number>(3);
   const [arrayGap, setArrayGap] = useState<number>(0.5);
+  const [quickTexInput, setQuickTexInput] = useState('');
+  const [newDecalFace, setNewDecalFace] = useState<DecalFace>('front');
+  const [newDecalInput, setNewDecalInput] = useState('');
+  const [newSoundInput, setNewSoundInput] = useState('101001');
+  const [newEffectType, setNewEffectType] = useState<PartEffectType>('particle');
 
   if (selectedObjects.length > 1) {
     const selIds = selectedObjects.map((o) => o.id);
@@ -345,8 +381,8 @@ export function InspectorPanel({
 
   const handleArrayDuplicate = () => {
     if (!onDuplicateBatch) return;
-    const count = Math.max(2, Math.min(10, Math.round(arrayCount)));
-    const gap = Math.max(0, Math.min(10, arrayGap));
+    const count = Math.max(2, Math.min(60, Math.round(arrayCount)));
+    const gap = Math.max(-50, arrayGap);
     const axisIdx = arrayAxis === 'x' ? 0 : arrayAxis === 'y' ? 1 : 2;
     const step = Math.max(0.1, selectedObject.scale[axisIdx]) + gap;
     const copies: SceneObject[] = [];
@@ -697,9 +733,8 @@ export function InspectorPanel({
                   <input
                     type="number"
                     min={2}
-                    max={10}
                     value={arrayCount}
-                    onChange={(e) => setArrayCount(Math.max(2, Math.min(10, Number(e.target.value) || 2)))}
+                    onChange={(e) => setArrayCount(Math.max(2, Number(e.target.value) || 2))}
                     className="w-full bg-[#0f1217] border border-[#282e3a] rounded px-1.5 py-1 text-slate-200 font-mono-num outline-none"
                   />
                 </label>
@@ -707,11 +742,9 @@ export function InspectorPanel({
                   <span className="text-slate-500">{t('studio.spacing')}</span>
                   <input
                     type="number"
-                    min={0}
-                    max={10}
                     step={0.25}
                     value={arrayGap}
-                    onChange={(e) => setArrayGap(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
+                    onChange={(e) => setArrayGap(Number.isFinite(Number(e.target.value)) ? Number(e.target.value) : 0)}
                     className="w-full bg-[#0f1217] border border-[#282e3a] rounded px-1.5 py-1 text-slate-200 font-mono-num outline-none"
                   />
                 </label>
@@ -959,43 +992,110 @@ export function InspectorPanel({
                 );
               })}
             </div>
+            <div className="flex gap-1">
+              <input
+                type="text"
+                value={quickTexInput}
+                onChange={(e) => setQuickTexInput(e.target.value)}
+                placeholder="ใส่ Texture ID (เช่น 100011, 200001)"
+                className="flex-1 min-w-0 bg-[#111317] border border-[#282e3a] focus:border-sky-500 rounded px-2 py-1 text-[10px] font-mono-num text-slate-100 outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const res = resolveTextureByInput(quickTexInput.trim());
+                  if (!res) return;
+                  if (res.builtinTextureId) {
+                    onUpdate(selectedObject.id, { textureId: res.builtinTextureId, customTextureAssetId: undefined });
+                  } else if (res.customAssetId) {
+                    onUpdate(selectedObject.id, { customTextureAssetId: res.customAssetId, textureId: undefined });
+                  }
+                  setQuickTexInput('');
+                }}
+                className="px-2 py-1 rounded bg-[#20242d] hover:bg-sky-600/25 text-[10px] text-sky-200 cursor-pointer shrink-0"
+              >
+                ใช้ ID
+              </button>
+            </div>
             {(selectedObject.textureId && selectedObject.textureId !== 'none') ||
             selectedObject.customTextureAssetId ? (
-              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-2 py-1">
-                  <span className="text-slate-400">{t('studio.repeatX')}</span>
-                  <input
-                    type="number"
-                    min={0.5}
-                    max={24}
-                    step={0.5}
-                    value={selectedObject.textureRepeat?.[0] ?? 1}
-                    onChange={(e) => {
-                      const val = Math.max(0.5, Math.min(24, Number(e.target.value) || 1));
-                      onUpdate(selectedObject.id, {
-                        textureRepeat: [val, selectedObject.textureRepeat?.[1] ?? 1],
-                      });
-                    }}
-                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
-                  />
-                </label>
-                <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-2 py-1">
-                  <span className="text-slate-400">{t('studio.repeatY')}</span>
-                  <input
-                    type="number"
-                    min={0.5}
-                    max={24}
-                    step={0.5}
-                    value={selectedObject.textureRepeat?.[1] ?? 1}
-                    onChange={(e) => {
-                      const val = Math.max(0.5, Math.min(24, Number(e.target.value) || 1));
-                      onUpdate(selectedObject.id, {
-                        textureRepeat: [selectedObject.textureRepeat?.[0] ?? 1, val],
-                      });
-                    }}
-                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
-                  />
-                </label>
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                  <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-2 py-1">
+                    <span className="text-slate-400">{t('studio.repeatX')}</span>
+                    <input
+                      type="number"
+                      step={0.25}
+                      value={selectedObject.textureRepeat?.[0] ?? 1}
+                      onChange={(e) => {
+                        const val = Math.max(0.01, Number(e.target.value) || 1);
+                        onUpdate(selectedObject.id, {
+                          textureRepeat: [val, selectedObject.textureRepeat?.[1] ?? 1],
+                        });
+                      }}
+                      className="w-12 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-2 py-1">
+                    <span className="text-slate-400">{t('studio.repeatY')}</span>
+                    <input
+                      type="number"
+                      step={0.25}
+                      value={selectedObject.textureRepeat?.[1] ?? 1}
+                      onChange={(e) => {
+                        const val = Math.max(0.01, Number(e.target.value) || 1);
+                        onUpdate(selectedObject.id, {
+                          textureRepeat: [selectedObject.textureRepeat?.[0] ?? 1, val],
+                        });
+                      }}
+                      className="w-12 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                    />
+                  </label>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                  <label className="flex flex-col bg-[#111317] border border-[#282e3a] rounded px-1.5 py-1">
+                    <span className="text-[9px] text-slate-500">Tile Mode</span>
+                    <select
+                      value={selectedObject.textureTileMode || 'world'}
+                      onChange={(e) =>
+                        onUpdate(selectedObject.id, { textureTileMode: e.target.value as TextureTileMode })
+                      }
+                      className="bg-transparent text-slate-100 outline-none text-[10px]"
+                    >
+                      <option value="world">World Tile</option>
+                      <option value="stretch">Stretch</option>
+                      <option value="custom">Custom UV</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-1.5 py-1">
+                    <span className="text-slate-500">OffX</span>
+                    <input
+                      type="number"
+                      step={0.05}
+                      value={selectedObject.textureOffset?.[0] ?? 0}
+                      onChange={(e) =>
+                        onUpdate(selectedObject.id, {
+                          textureOffset: [Number(e.target.value) || 0, selectedObject.textureOffset?.[1] ?? 0],
+                        })
+                      }
+                      className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between bg-[#111317] border border-[#282e3a] rounded px-1.5 py-1">
+                    <span className="text-slate-500">OffY</span>
+                    <input
+                      type="number"
+                      step={0.05}
+                      value={selectedObject.textureOffset?.[1] ?? 0}
+                      onChange={(e) =>
+                        onUpdate(selectedObject.id, {
+                          textureOffset: [selectedObject.textureOffset?.[0] ?? 0, Number(e.target.value) || 0],
+                        })
+                      }
+                      className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                    />
+                  </label>
+                </div>
               </div>
             ) : null}
           </div>
@@ -1023,9 +1123,47 @@ export function InspectorPanel({
           />
 
           <NumericSlider
+            label="การสะท้อนเงา (Reflectance)"
+            value={selectedObject.material.reflectance ?? 0.5}
+            min={0}
+            max={1.5}
+            step={0.05}
+            decimals={2}
+            accentClass="accent-cyan-400"
+            labelClassName="text-[11px] text-slate-400"
+            onChange={(v) => updateMat({ reflectance: v })}
+          />
+
+          <NumericSlider
+            label="เคลือบเงา (Clearcoat)"
+            value={selectedObject.material.clearcoat ?? 0}
+            min={0}
+            max={1}
+            step={0.05}
+            decimals={2}
+            accentClass="accent-sky-400"
+            labelClassName="text-[11px] text-slate-400"
+            onChange={(v) => updateMat({ clearcoat: v })}
+          />
+
+          {(selectedObject.material.clearcoat ?? 0) > 0.01 && (
+            <NumericSlider
+              label="ความขรุขระเคลือบเงา (Coat Roughness)"
+              value={selectedObject.material.clearcoatRoughness ?? 0.12}
+              min={0}
+              max={1}
+              step={0.05}
+              decimals={2}
+              accentClass="accent-sky-400"
+              labelClassName="text-[11px] text-slate-400"
+              onChange={(v) => updateMat({ clearcoatRoughness: v })}
+            />
+          )}
+
+          <NumericSlider
             label={t('studio.opacity')}
             value={selectedObject.material.opacity}
-            min={0.15}
+            min={0.05}
             max={1}
             step={0.05}
             decimals={2}
@@ -1058,6 +1196,430 @@ export function InspectorPanel({
           </label>
         </section>
 
+        {/* Part VFX Effects (Particles, Fire, Smoke, Volumetric Beam, Highlight) */}
+        <section className="space-y-2.5 pt-4 border-t border-[#282e3a]">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <h3 className="text-xs font-semibold text-slate-200">เอฟเฟคพาร์ท (VFX / Volumetrics)</h3>
+            </div>
+            <span className="text-[10px] font-mono-num text-slate-500">{selectedObject.effects?.length || 0}</span>
+          </div>
+          <div className="flex gap-1.5">
+            <select
+              value={newEffectType}
+              onChange={(e) => setNewEffectType(e.target.value as PartEffectType)}
+              className="flex-1 bg-[#111317] border border-[#282e3a] rounded px-2 py-1 text-[11px] text-slate-200 outline-none"
+            >
+              <option value="particle">ParticleEmitter (ละอองอนุภาค)</option>
+              <option value="volumetric_cone">Volumetric Beam (ลำแสง)</option>
+              <option value="fire">Fire (เปลวไฟ)</option>
+              <option value="smoke">Smoke (ควันฟุ้ง)</option>
+              <option value="sparkles">Sparkles (ประกายวิ้ง)</option>
+              <option value="beam">Energy Beam (ลำแสงแนวดิ่ง)</option>
+              <option value="highlight">Highlight (เรืองขอบ)</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                const nextEffect: PartEffectConfig = {
+                  id: createId('vfx'),
+                  type: newEffectType,
+                  enabled: true,
+                  color:
+                    newEffectType === 'fire'
+                      ? '#fb923c'
+                      : newEffectType === 'smoke'
+                      ? '#cbd5e1'
+                      : newEffectType === 'volumetric_cone'
+                      ? '#fde68a'
+                      : '#38bdf8',
+                  intensity: 1,
+                  rate: 24,
+                  size: 1,
+                  speed: 1,
+                };
+                onUpdate(selectedObject.id, {
+                  effects: [...(selectedObject.effects || []), nextEffect],
+                });
+              }}
+              className="px-2.5 py-1 rounded bg-amber-600/25 hover:bg-amber-600/35 border border-amber-500/40 text-[11px] text-amber-200 font-medium cursor-pointer shrink-0"
+            >
+              + เพิ่ม VFX
+            </button>
+          </div>
+          {(selectedObject.effects || []).map((ef) => (
+            <div key={ef.id} className="p-2 rounded bg-[#12151c] border border-[#282e3a] space-y-2 text-[10px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-amber-200 uppercase">{ef.type}</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={ef.color || '#38bdf8'}
+                    onChange={(e) =>
+                      onUpdate(selectedObject.id, {
+                        effects: (selectedObject.effects || []).map((item) =>
+                          item.id === ef.id ? { ...item, color: e.target.value } : item
+                        ),
+                      })
+                    }
+                    className="w-5 h-5 rounded border border-[#282e3a] bg-transparent cursor-pointer"
+                  />
+                  <input
+                    type="checkbox"
+                    checked={ef.enabled !== false}
+                    onChange={(e) =>
+                      onUpdate(selectedObject.id, {
+                        effects: (selectedObject.effects || []).map((item) =>
+                          item.id === ef.id ? { ...item, enabled: e.target.checked } : item
+                        ),
+                      })
+                    }
+                    className="accent-amber-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdate(selectedObject.id, {
+                        effects: (selectedObject.effects || []).filter((item) => item.id !== ef.id),
+                      })
+                    }
+                    className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                  <span className="text-slate-500">Int</span>
+                  <input
+                    type="number"
+                    step={0.1}
+                    value={ef.intensity ?? 1}
+                    onChange={(e) =>
+                      onUpdate(selectedObject.id, {
+                        effects: (selectedObject.effects || []).map((item) =>
+                          item.id === ef.id ? { ...item, intensity: Number(e.target.value) || 0 } : item
+                        ),
+                      })
+                    }
+                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                  />
+                </label>
+                <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                  <span className="text-slate-500">Size</span>
+                  <input
+                    type="number"
+                    step={0.1}
+                    value={ef.size ?? 1}
+                    onChange={(e) =>
+                      onUpdate(selectedObject.id, {
+                        effects: (selectedObject.effects || []).map((item) =>
+                          item.id === ef.id ? { ...item, size: Number(e.target.value) || 0.2 } : item
+                        ),
+                      })
+                    }
+                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                  />
+                </label>
+                <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                  <span className="text-slate-500">Rate</span>
+                  <input
+                    type="number"
+                    step={2}
+                    value={ef.rate ?? 20}
+                    onChange={(e) =>
+                      onUpdate(selectedObject.id, {
+                        effects: (selectedObject.effects || []).map((item) =>
+                          item.id === ef.id ? { ...item, rate: Number(e.target.value) || 1 } : item
+                        ),
+                      })
+                    }
+                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                  />
+                </label>
+              </div>
+            </div>
+          ))}
+        </section>
+
+        {/* 3D Surface Decals */}
+        <section className="space-y-2.5 pt-4 border-t border-[#282e3a]">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <ImagePlus className="w-3.5 h-3.5 text-sky-400" />
+              <h3 className="text-xs font-semibold text-slate-200">ภาพแปะผิว 3D (Decals)</h3>
+            </div>
+            <span className="text-[10px] font-mono-num text-slate-500">{selectedObject.decals?.length || 0}</span>
+          </div>
+          <div className="flex gap-1">
+            <select
+              value={newDecalFace}
+              onChange={(e) => setNewDecalFace(e.target.value as DecalFace)}
+              className="bg-[#111317] border border-[#282e3a] rounded px-1.5 py-1 text-[10px] text-slate-200 outline-none"
+            >
+              <option value="front">Front</option>
+              <option value="back">Back</option>
+              <option value="top">Top</option>
+              <option value="bottom">Bottom</option>
+              <option value="left">Left</option>
+              <option value="right">Right</option>
+            </select>
+            <input
+              type="text"
+              value={newDecalInput}
+              onChange={(e) => setNewDecalInput(e.target.value)}
+              placeholder="Asset ID / 100012"
+              className="flex-1 min-w-0 bg-[#111317] border border-[#282e3a] rounded px-2 py-1 text-[10px] font-mono-num text-slate-100 outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const raw = newDecalInput.trim() || 'neon_grid';
+                const resolved = resolveTextureByInput(raw);
+                const decal: PartDecalConfig = {
+                  id: createId('decal'),
+                  face: newDecalFace,
+                  assetId: resolved?.customAssetId,
+                  textureId: resolved?.builtinTextureId || (!resolved?.customAssetId ? raw : undefined),
+                  opacity: 1,
+                };
+                onUpdate(selectedObject.id, { decals: [...(selectedObject.decals || []), decal] });
+                setNewDecalInput('');
+              }}
+              className="px-2 py-1 rounded bg-sky-600/25 hover:bg-sky-600/35 border border-sky-500/40 text-[10px] text-sky-200 cursor-pointer shrink-0"
+            >
+              + แปะ
+            </button>
+          </div>
+          {(selectedObject.decals || []).map((dc) => (
+            <div key={dc.id} className="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-[#12151c] border border-[#282e3a] text-[10px]">
+              <div className="min-w-0">
+                <span className="font-semibold text-sky-300 uppercase mr-1.5">{dc.face}</span>
+                <span className="text-slate-300 font-mono-num truncate">
+                  {dc.textureId || dc.assetId || dc.imageUrl || 'image'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdate(selectedObject.id, {
+                    decals: (selectedObject.decals || []).filter((item) => item.id !== dc.id),
+                  })
+                }
+                className="text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
+        </section>
+
+        {/* Attached Part Sounds */}
+        <section className="space-y-2.5 pt-4 border-t border-[#282e3a]">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <Music className="w-3.5 h-3.5 text-emerald-400" />
+              <h3 className="text-xs font-semibold text-slate-200">เสียงประจำพาร์ท (Sounds)</h3>
+            </div>
+            <span className="text-[10px] font-mono-num text-slate-500">{selectedObject.sounds?.length || 0}</span>
+          </div>
+          <div className="flex gap-1">
+            <select
+              value={newSoundInput}
+              onChange={(e) => setNewSoundInput(e.target.value)}
+              className="flex-1 min-w-0 bg-[#111317] border border-[#282e3a] rounded px-2 py-1 text-[10px] text-slate-100 outline-none"
+            >
+              {BUILTIN_SOUND_CATALOG.map((s) => (
+                <option key={s.id} value={String(s.numericId)}>
+                  #{s.numericId} · {s.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                const snd = resolveSoundByInput(newSoundInput);
+                if (!snd) return;
+                const entry: PartSoundConfig = {
+                  id: createId('snd'),
+                  name: snd.label,
+                  soundId: snd.presetId || snd.customAssetId || newSoundInput,
+                  numericId: snd.numericId,
+                  volume: 0.7,
+                  pitch: 1,
+                  loop: false,
+                  playOnStart: true,
+                };
+                onUpdate(selectedObject.id, { sounds: [...(selectedObject.sounds || []), entry] });
+              }}
+              className="px-2 py-1 rounded bg-emerald-600/25 hover:bg-emerald-600/35 border border-emerald-500/40 text-[10px] text-emerald-200 cursor-pointer shrink-0"
+            >
+              + เสียง
+            </button>
+          </div>
+          {(selectedObject.sounds || []).map((sd) => (
+            <div key={sd.id} className="p-2 rounded bg-[#12151c] border border-[#282e3a] space-y-1.5 text-[10px]">
+              <div className="flex items-center justify-between gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => playSoundByIdOrName(sd.soundId || sd.assetId || sd.name, { volume: sd.volume, pitch: sd.pitch })}
+                  className="text-emerald-300 hover:text-emerald-200 cursor-pointer shrink-0"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                </button>
+                <span className="flex-1 truncate font-medium text-slate-200">
+                  {sd.name} {sd.numericId ? `#${sd.numericId}` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate(selectedObject.id, {
+                      sounds: (selectedObject.sounds || []).filter((item) => item.id !== sd.id),
+                    })
+                  }
+                  className="text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[9px] text-slate-400">
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(sd.playOnStart)}
+                    onChange={(e) =>
+                      onUpdate(selectedObject.id, {
+                        sounds: (selectedObject.sounds || []).map((item) =>
+                          item.id === sd.id ? { ...item, playOnStart: e.target.checked } : item
+                        ),
+                      })
+                    }
+                    className="accent-emerald-400"
+                  />
+                  <span>เล่นตอนเริ่ม</span>
+                </label>
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(sd.loop)}
+                    onChange={(e) =>
+                      onUpdate(selectedObject.id, {
+                        sounds: (selectedObject.sounds || []).map((item) =>
+                          item.id === sd.id ? { ...item, loop: e.target.checked } : item
+                        ),
+                      })
+                    }
+                    className="accent-emerald-400"
+                  />
+                  <span>วนซ้ำ (Loop)</span>
+                </label>
+                <label className="flex items-center gap-1">
+                  <span>Vol</span>
+                  <input
+                    type="number"
+                    step={0.1}
+                    value={sd.volume ?? 0.7}
+                    onChange={(e) =>
+                      onUpdate(selectedObject.id, {
+                        sounds: (selectedObject.sounds || []).map((item) =>
+                          item.id === sd.id ? { ...item, volume: Number(e.target.value) || 0 } : item
+                        ),
+                      })
+                    }
+                    className="w-9 bg-[#0e1117] border border-[#282e3a] rounded px-1 text-right text-slate-100 font-mono-num"
+                  />
+                </label>
+              </div>
+            </div>
+          ))}
+        </section>
+
+        {/* Water Volume Toggle & Controls */}
+        <section className="space-y-2.5 pt-4 border-t border-[#282e3a]">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <Waves className="w-3.5 h-3.5 text-sky-400" />
+              <h3 className="text-xs font-semibold text-slate-200">น้ำและการว่ายน้ำ (Water)</h3>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(selectedObject.isWater || selectedObject.type === 'water')}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                onUpdate(selectedObject.id, {
+                  isWater: enabled,
+                  ...(enabled
+                    ? {
+                        collidable: false,
+                        castShadow: false,
+                        material: {
+                          ...selectedObject.material,
+                          color:
+                            selectedObject.material.color === '#64748b'
+                              ? '#0ea5e9'
+                              : selectedObject.material.color,
+                          opacity:
+                            selectedObject.material.opacity > 0.85
+                              ? 0.62
+                              : selectedObject.material.opacity,
+                          roughness: 0.08,
+                        },
+                      }
+                    : {
+                        collidable: true,
+                        material: {
+                          ...selectedObject.material,
+                          opacity: 1,
+                        },
+                      }),
+                });
+              }}
+              className="accent-sky-400 w-4 h-4"
+            />
+          </div>
+          {(selectedObject.isWater || selectedObject.type === 'water') && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2.5 space-y-2.5">
+              <p className="text-[10px] text-sky-200/90 leading-relaxed">
+                ผู้เล่นสามารถลงไปว่ายน้ำในพาร์ตนี้ได้จริง (Space ว่ายขึ้น · C/Ctrl ดำน้ำ)
+              </p>
+              <NumericSlider
+                label="ความแรงคลื่นน้ำ"
+                value={selectedObject.waterWaveStrength ?? 0.55}
+                min={0}
+                max={2}
+                step={0.05}
+                decimals={2}
+                accentClass="accent-sky-400"
+                labelClassName="text-[11px] text-slate-300"
+                onChange={(v) => onUpdate(selectedObject.id, { waterWaveStrength: v })}
+              />
+              <NumericSlider
+                label="ความเร็วคลื่นน้ำ"
+                value={selectedObject.waterWaveSpeed ?? 1.0}
+                min={0}
+                max={4}
+                step={0.1}
+                decimals={1}
+                unit="x"
+                accentClass="accent-sky-400"
+                labelClassName="text-[11px] text-slate-300"
+                onChange={(v) => onUpdate(selectedObject.id, { waterWaveSpeed: v })}
+              />
+              <label className="flex items-center justify-between text-[11px] text-slate-300">
+                <span>สีน้ำลึก (Deep Color)</span>
+                <input
+                  type="color"
+                  value={selectedObject.waterDeepColor || '#0369a1'}
+                  onChange={(e) => onUpdate(selectedObject.id, { waterDeepColor: e.target.value })}
+                  className="w-7 h-6 rounded border border-[#282e3a] bg-transparent cursor-pointer"
+                />
+              </label>
+            </div>
+          )}
+        </section>
+
         {/* Physics & Gameplay */}
         <section className="space-y-2.5 pt-4 border-t border-[#282e3a]">
           <h3 className="text-xs font-semibold text-slate-200">{t('studio.physicsBehavior')}</h3>
@@ -1079,18 +1641,25 @@ export function InspectorPanel({
               className="accent-blue-500 w-4 h-4"
             />
           </label>
+          <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
+            <span>ตรวจจับการสัมผัส (CanTouch)</span>
+            <input
+              type="checkbox"
+              checked={selectedObject.canTouch !== false}
+              onChange={(e) => onUpdate(selectedObject.id, { canTouch: e.target.checked })}
+              className="accent-blue-500 w-4 h-4"
+            />
+          </label>
 
           <div className="grid grid-cols-2 gap-2 pt-1">
             <label className="block space-y-1">
               <span className="text-[11px] text-slate-400">{t('studio.mass')}</span>
               <input
                 type="number"
-                min={0.1}
-                max={500}
                 step={0.5}
                 value={selectedObject.mass ?? 1}
                 onChange={(e) =>
-                  onUpdate(selectedObject.id, { mass: Math.max(0.1, Number(e.target.value) || 1) })
+                  onUpdate(selectedObject.id, { mass: Math.max(0.01, Number(e.target.value) || 1) })
                 }
                 className="w-full bg-[#111317] border border-[#282e3a] rounded px-2 py-1 text-xs font-mono-num text-slate-100 outline-none"
               />
@@ -1099,19 +1668,26 @@ export function InspectorPanel({
               <span className="text-[11px] text-slate-400">{t('studio.friction')}</span>
               <input
                 type="number"
-                min={0}
-                max={1}
                 step={0.05}
                 value={selectedObject.friction ?? 0.5}
                 onChange={(e) =>
                   onUpdate(selectedObject.id, {
-                    friction: Math.max(0, Math.min(1, Number(e.target.value) || 0)),
+                    friction: Number.isFinite(Number(e.target.value)) ? Number(e.target.value) : 0.5,
                   })
                 }
                 className="w-full bg-[#111317] border border-[#282e3a] rounded px-2 py-1 text-xs font-mono-num text-slate-100 outline-none"
               />
             </label>
           </div>
+          <label className="block space-y-1">
+            <span className="text-[11px] text-slate-400">Collision Group</span>
+            <input
+              type="text"
+              value={selectedObject.collisionGroup || 'Default'}
+              onChange={(e) => onUpdate(selectedObject.id, { collisionGroup: e.target.value.slice(0, 32) })}
+              className="w-full bg-[#111317] border border-[#282e3a] rounded px-2.5 py-1 text-xs text-slate-100 outline-none"
+            />
+          </label>
 
           <label className="block space-y-1 pt-1">
             <span className="text-[11px] text-slate-400 font-medium">{t('studio.triggerTag')}</span>

@@ -3,14 +3,19 @@ import {
   CheckCircle2,
   Database,
   Download,
+  Edit3,
   Globe,
+  KeyRound,
   LogOut,
   MapPin,
+  Plus,
   Settings,
   ShieldCheck,
+  Shirt,
   Sparkles,
   Trash2,
   User,
+  UserCheck,
   X,
   AlertCircle,
 } from 'lucide-react';
@@ -19,10 +24,16 @@ import {
   type AccountSettings,
   type AppLanguage,
   type AuthUser,
+  type SavedAccountEntry,
   type ScriptLanguage,
 } from '../engine/types.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
 import { clearGameCache, getGameCacheStats, type GameCacheStats } from '../storage/gameCache.ts';
+import {
+  loadSavedAccounts,
+  removeSavedAccount,
+  upsertSavedAccount,
+} from '../storage/identity.ts';
 import { DownloadCenterButtons } from './DownloadCenterButtons.tsx';
 import { NumericSlider } from './NumericSlider.tsx';
 
@@ -33,8 +44,9 @@ interface AccountSettingsModalProps {
   authToken: string | null;
   settings: AccountSettings;
   onClose: () => void;
-  onAuthChange: (user: AuthUser | null, token: string | null) => void;
+  onAuthChange: (user: AuthUser | null, token: string | null, savedPassword?: string) => void;
   onUpdateSettings: (next: AccountSettings) => void;
+  onOpenWardrobe?: () => void;
   onDownloadGameBundle?: () => void;
   onToast: (msg: string) => void;
 }
@@ -48,6 +60,7 @@ export function AccountSettingsModal({
   onClose,
   onAuthChange,
   onUpdateSettings,
+  onOpenWardrobe,
   onDownloadGameBundle,
   onToast,
 }: AccountSettingsModalProps) {
@@ -65,6 +78,16 @@ export function AccountSettingsModal({
   const [mode, setMode] = useState<'register' | 'login'>('register');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberPassword, setRememberPassword] = useState(true);
+  const [showAddAccountForm, setShowAddAccountForm] = useState(false);
+  const [savedAccounts, setSavedAccounts] = useState<SavedAccountEntry[]>(() => loadSavedAccounts());
+
+  // Edit Profile / Change Password State
+  const [editOpen, setEditOpen] = useState(false);
+  const [editUsername, setEditUsername] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [nameStatus, setNameStatus] = useState<{ checking: boolean; available?: boolean; reason?: string }>({
@@ -76,13 +99,19 @@ export function AccountSettingsModal({
     if (open) {
       setTab(initialTab);
       setError(null);
+      setShowAddAccountForm(false);
+      setEditOpen(false);
+      setEditUsername(user?.username || '');
+      setCurrentPassword('');
+      setNewPassword('');
+      setSavedAccounts(loadSavedAccounts());
       getGameCacheStats().then(setCacheStats);
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, user]);
 
   // Live unique username availability check when registering
   useEffect(() => {
-    if (!open || mode !== 'register' || user) return;
+    if (!open || mode !== 'register' || (user && !showAddAccountForm)) return;
     const cleaned = username.trim();
     if (cleaned.length === 0) {
       setNameStatus({ checking: false });
@@ -99,7 +128,7 @@ export function AccountSettingsModal({
       }
     }, 320);
     return () => window.clearTimeout(timer);
-  }, [username, mode, open, user]);
+  }, [username, mode, open, user, showAddAccountForm]);
 
   if (!open) return null;
 
@@ -111,25 +140,158 @@ export function AccountSettingsModal({
     setSubmitting(true);
     try {
       const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
+      const cleanName = username.trim();
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password, settings }),
+        body: JSON.stringify({ username: cleanName, password, settings }),
       });
       const data = (await res.json()) as { token?: string; user?: AuthUser; error?: string };
       if (!res.ok || !data.token || !data.user) {
         setError(data.error || t('account.actionFailed'));
         return;
       }
-      onAuthChange(data.user, data.token);
+      const nextSaved = upsertSavedAccount({
+        userId: data.user.id,
+        username: data.user.username,
+        token: data.token,
+        savedPassword: rememberPassword ? password : '',
+        rememberedPassword: rememberPassword ? password : '',
+        outfitSnapshot: data.user.settings?.equippedOutfit,
+        lastUsedAt: Date.now(),
+      });
+      setSavedAccounts(nextSaved);
+      onAuthChange(data.user, data.token, rememberPassword ? password : undefined);
       if (data.user.settings) {
         onUpdateSettings(data.user.settings);
       }
       setPassword('');
+      setUsername('');
+      setShowAddAccountForm(false);
       onToast(
-        (mode === 'register' ? t('account.registerSuccess') : t('account.welcomeBack'))
-          .replace('{username}', data.user.username)
+        (mode === 'register' ? t('account.registerSuccess') : t('account.welcomeBack')).replace(
+          '{username}',
+          data.user.username
+        )
       );
+    } catch {
+      setError(t('account.connectionFailed'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleQuickSwitchAccount = async (entry: SavedAccountEntry) => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      // 1) Try saved token first via /api/auth/me
+      if (entry.token) {
+        const meRes = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${entry.token}` },
+        });
+        if (meRes.ok) {
+          const meData = (await meRes.json()) as { token: string; user: AuthUser };
+          const nextSaved = upsertSavedAccount({
+            userId: meData.user.id,
+            username: meData.user.username,
+            token: meData.token,
+            savedPassword: entry.savedPassword || entry.rememberedPassword,
+            outfitSnapshot: meData.user.settings?.equippedOutfit,
+            lastUsedAt: Date.now(),
+          });
+          setSavedAccounts(nextSaved);
+          onAuthChange(meData.user, meData.token);
+          if (meData.user.settings) onUpdateSettings(meData.user.settings);
+          setShowAddAccountForm(false);
+          onToast(`สลับมาใช้บัญชี "${meData.user.username}" แล้ว`);
+          return;
+        }
+      }
+      // 2) Fallback: auto-login using remembered password if available
+      const storedPass = entry.savedPassword || entry.rememberedPassword;
+      if (storedPass) {
+        const loginRes = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: entry.username, password: storedPass }),
+        });
+        const loginData = (await loginRes.json()) as { token?: string; user?: AuthUser; error?: string };
+        if (loginRes.ok && loginData.token && loginData.user) {
+          const nextSaved = upsertSavedAccount({
+            userId: loginData.user.id,
+            username: loginData.user.username,
+            token: loginData.token,
+            savedPassword: storedPass,
+            outfitSnapshot: loginData.user.settings?.equippedOutfit,
+            lastUsedAt: Date.now(),
+          });
+          setSavedAccounts(nextSaved);
+          onAuthChange(loginData.user, loginData.token, storedPass);
+          if (loginData.user.settings) onUpdateSettings(loginData.user.settings);
+          setShowAddAccountForm(false);
+          onToast(`เข้าสู่ระบบ "${loginData.user.username}" เรียบร้อย`);
+          return;
+        }
+      }
+      // 3) Otherwise pre-fill login form for user
+      setMode('login');
+      setUsername(entry.username);
+      setPassword('');
+      setShowAddAccountForm(true);
+      setError(`กรุณากรอกรหัสผ่านของ "${entry.username}" เพื่อต่ออายุเซสชัน`);
+    } catch {
+      setError(t('account.connectionFailed'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleProfileSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken || !user) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      const payload: Record<string, string> = {};
+      if (editUsername.trim() && editUsername.trim() !== user.username) {
+        payload.username = editUsername.trim();
+      }
+      if (newPassword.trim()) {
+        payload.currentPassword = currentPassword;
+        payload.newPassword = newPassword.trim();
+      }
+      if (Object.keys(payload).length === 0) {
+        setEditOpen(false);
+        return;
+      }
+      const res = await fetch('/api/auth/profile', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { token?: string; user?: AuthUser; error?: string };
+      if (!res.ok || !data.user || !data.token) {
+        setError(data.error || 'บันทึกข้อมูลบัญชีไม่สำเร็จ');
+        return;
+      }
+      const updatedList = upsertSavedAccount({
+        userId: data.user.id,
+        username: data.user.username,
+        token: data.token,
+        ...(newPassword.trim() ? { savedPassword: newPassword.trim(), rememberedPassword: newPassword.trim() } : {}),
+        outfitSnapshot: data.user.settings?.equippedOutfit,
+        lastUsedAt: Date.now(),
+      });
+      setSavedAccounts(updatedList);
+      onAuthChange(data.user, data.token, newPassword.trim() || undefined);
+      setCurrentPassword('');
+      setNewPassword('');
+      setEditOpen(false);
+      onToast(`อัปเดตข้อมูลบัญชี "${data.user.username}" เรียบร้อย`);
     } catch {
       setError(t('account.connectionFailed'));
     } finally {
@@ -180,7 +342,7 @@ export function AccountSettingsModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-slate-400 hover:bg-[#222734] hover:text-white"
+            className="rounded-md p-1 text-slate-400 hover:bg-[#222734] hover:text-white cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -230,28 +392,217 @@ export function AccountSettingsModal({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {tab === 'account' && (
             <div className="space-y-4">
-              {user ? (
-                <div className="space-y-4">
-                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <div className="text-xs text-emerald-300">{t('account.loggedIn')}</div>
-                        <div className="mt-0.5 text-lg font-semibold text-white">{user.username}</div>
-                        <div className="mt-1 text-[11px] text-slate-300">
+              {user && !showAddAccountForm && (
+                <div className="space-y-3">
+                  <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium text-emerald-300">{t('account.loggedIn')}</div>
+                        <div className="mt-0.5 text-lg font-bold text-white truncate">{user.username}</div>
+                        <div className="mt-0.5 text-[11px] text-slate-300">
                           {t('account.securityInfo')}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={handleLogout}
-                        className="flex items-center gap-1.5 rounded-md border border-[#3a4254] bg-[#1e2330] px-3 py-1.5 text-xs text-slate-200 hover:bg-[#2a3142]"
+                        className="flex items-center gap-1.5 rounded-md border border-[#3a4254] bg-[#1e2330] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-[#2a3142] shrink-0 cursor-pointer"
                       >
                         <LogOut className="h-3.5 w-3.5" /> {t('account.logout')}
                       </button>
                     </div>
+
+                    {/* Quick Actions for Current Account: Wardrobe, Edit Profile, Switch/Create Account */}
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {onOpenWardrobe && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenWardrobe();
+                          }}
+                          className="flex items-center gap-1.5 rounded-md bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          <Shirt className="h-3.5 w-3.5" />
+                          <span>แต่งตัวละคร (Wardrobe)</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditUsername(user.username);
+                          setEditOpen((p) => !p);
+                          setError(null);
+                        }}
+                        className="flex items-center gap-1.5 rounded-md border border-[#3a4254] bg-[#1a1f2b] hover:bg-[#252c3d] px-3 py-1.5 text-xs font-medium text-slate-200 cursor-pointer"
+                      >
+                        <Edit3 className="h-3.5 w-3.5 text-amber-300" />
+                        <span>แก้ไขชื่อ / รหัสผ่าน</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddAccountForm(true);
+                          setMode('register');
+                          setError(null);
+                        }}
+                        className="flex items-center gap-1.5 rounded-md border border-[#3a4254] bg-[#1a1f2b] hover:bg-[#252c3d] px-3 py-1.5 text-xs font-medium text-sky-300 cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>สร้าง / เพิ่มบัญชีอื่น</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Edit Username & Password Form */}
+                  {editOpen && (
+                    <form
+                      onSubmit={handleProfileSave}
+                      className="rounded-lg border border-[#2c3444] bg-[#10131a] p-4 space-y-3"
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                        <KeyRound className="h-3.5 w-3.5" />
+                        <span>แก้ไขบัญชี "{user.username}"</span>
+                      </div>
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-slate-300">ชื่อผู้ใช้ใหม่</span>
+                        <input
+                          type="text"
+                          value={editUsername}
+                          onChange={(e) => setEditUsername(e.target.value)}
+                          maxLength={20}
+                          required
+                          className="w-full rounded-md border border-[#2c3342] bg-[#0e1117] px-3 py-1.5 text-xs text-white outline-none focus:border-sky-500"
+                        />
+                      </label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-slate-300">รหัสผ่านเดิม (ถ้าเปลี่ยนรหัส)</span>
+                          <input
+                            type="password"
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                            placeholder="รหัสผ่านปัจจุบัน"
+                            className="w-full rounded-md border border-[#2c3342] bg-[#0e1117] px-3 py-1.5 text-xs text-white outline-none focus:border-sky-500"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] text-slate-300">รหัสผ่านใหม่ (6+ ตัว)</span>
+                          <input
+                            type="password"
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            minLength={newPassword ? 6 : undefined}
+                            placeholder="เว้นว่างถ้าไม่เปลี่ยน"
+                            className="w-full rounded-md border border-[#2c3342] bg-[#0e1117] px-3 py-1.5 text-xs text-white outline-none focus:border-sky-500"
+                          />
+                        </label>
+                      </div>
+                      {error && (
+                        <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                          {error}
+                        </div>
+                      )}
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditOpen(false)}
+                          className="rounded-md px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+                        >
+                          ยกเลิก
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={submitting}
+                          className="rounded-md bg-amber-600 hover:bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                        >
+                          {submitting ? 'กำลังบันทึก...' : 'บันทึกการเปลี่ยนแปลง'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
+
+              {/* Remembered Accounts Vault */}
+              {savedAccounts.length > 0 && (
+                <div className="rounded-lg border border-[#262d3d] bg-[#10131a] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                      <UserCheck className="h-3.5 w-3.5 text-sky-400" />
+                      <span>บัญชีที่จำไว้ในเครื่อง ({savedAccounts.length})</span>
+                    </div>
+                    {user && showAddAccountForm && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddAccountForm(false)}
+                        className="text-[11px] text-sky-400 hover:underline cursor-pointer"
+                      >
+                        กลับบัญชีปัจจุบัน
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                    {savedAccounts.map((acc) => {
+                      const isCurrent = user?.id === acc.userId;
+                      const hasPass = Boolean(acc.savedPassword || acc.rememberedPassword);
+                      return (
+                        <div
+                          key={acc.userId}
+                          className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
+                            isCurrent
+                              ? 'border-emerald-500/45 bg-emerald-500/10'
+                              : 'border-[#252b38] bg-[#141822]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-white truncate">{acc.username}</span>
+                              {isCurrent && (
+                                <span className="px-1.5 py-0.5 rounded-[4px] bg-emerald-500/20 text-[10px] font-medium text-emerald-300">
+                                  ใช้งานอยู่
+                                </span>
+                              )}
+                              {hasPass && (
+                                <span className="text-[10px] text-slate-400 font-mono-num">
+                                  · จำรหัสแล้ว
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!isCurrent && (
+                              <button
+                                type="button"
+                                disabled={submitting}
+                                onClick={() => handleQuickSwitchAccount(acc)}
+                                className="rounded bg-blue-600 hover:bg-blue-500 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50 cursor-pointer"
+                              >
+                                สลับบัญชี
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = removeSavedAccount(acc.userId);
+                                setSavedAccounts(next);
+                                onToast(`ลบบัญชี "${acc.username}" ออกจากรายการที่จำไว้แล้ว`);
+                              }}
+                              className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                              title="ลบออกจากรายการจำบัญชี"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-              ) : (
+              )}
+
+              {/* Register / Login Form (shown when signed out OR adding another account) */}
+              {(!user || showAddAccountForm) && (
                 <form onSubmit={handleAuthSubmit} className="space-y-4">
                   <div className="flex gap-2 rounded-lg bg-[#0d1016] p-1 text-xs">
                     <button
@@ -260,7 +611,7 @@ export function AccountSettingsModal({
                         setMode('register');
                         setError(null);
                       }}
-                      className={`flex-1 rounded-md py-1.5 font-medium ${
+                      className={`flex-1 rounded-md py-1.5 font-medium cursor-pointer ${
                         mode === 'register' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -272,7 +623,7 @@ export function AccountSettingsModal({
                         setMode('login');
                         setError(null);
                       }}
-                      className={`flex-1 rounded-md py-1.5 font-medium ${
+                      className={`flex-1 rounded-md py-1.5 font-medium cursor-pointer ${
                         mode === 'login' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -321,6 +672,16 @@ export function AccountSettingsModal({
                     />
                   </label>
 
+                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rememberPassword}
+                      onChange={(e) => setRememberPassword(e.target.checked)}
+                      className="accent-blue-500"
+                    />
+                    <span>จำบัญชีและรหัสผ่านนี้ไว้ในเครื่อง (สลับบัญชี & แต่งตัวได้ตลอด)</span>
+                  </label>
+
                   {error && (
                     <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
                       {error}
@@ -330,7 +691,7 @@ export function AccountSettingsModal({
                   <button
                     type="submit"
                     disabled={submitting || (mode === 'register' && nameStatus.available === false)}
-                    className="w-full rounded-md bg-blue-600 py-2.5 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                    className="w-full rounded-md bg-blue-600 py-2.5 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer"
                   >
                     {submitting
                       ? t('account.processing')
@@ -409,6 +770,34 @@ export function AccountSettingsModal({
                       persistSettingPatch({ ...settings, showOtherPlayers: e.target.checked })
                     }
                     className="accent-blue-500"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 pt-1 border-t border-[#252b38]">
+                  <div>
+                    <div className="text-slate-200">คมชัดเฉพาะจุดบนจอ (Focus Sharpness)</div>
+                    <div className="text-[10px] text-slate-400">เร่งความคมชัดจุดที่มองและลดภาระวัตถุที่อยู่นอกระยะ</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.focusSharpnessEnabled !== false}
+                    onChange={(e) =>
+                      persistSettingPatch({ ...settings, focusSharpnessEnabled: e.target.checked })
+                    }
+                    className="accent-sky-400 shrink-0"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-amber-200 font-medium">โหมดรีด FPS สูงสุด (Max FPS Mode)</div>
+                    <div className="text-[10px] text-slate-400">ลดความละเอียดเงาและอนิเมชั่นไกล เพื่อเฟรมเรตลื่นที่สุด</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.maxFpsMode)}
+                    onChange={(e) =>
+                      persistSettingPatch({ ...settings, maxFpsMode: e.target.checked })
+                    }
+                    className="accent-amber-400 shrink-0"
                   />
                 </label>
                 <label className="flex items-center justify-between gap-3">

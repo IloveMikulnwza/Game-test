@@ -75,6 +75,7 @@ const SUPPORTED_EXACT_SHAPES = new Set([
   'torus',
   'arch',
   'stairs',
+  'truss',
   'spawn',
   'prop_tree',
   'model',
@@ -163,6 +164,438 @@ export function buildCachedCollider(
   };
 }
 
+export interface RobloxClimbContact {
+  /** Horizontal unit normal pointing FROM the climbable surface TOWARD the player */
+  normalX: number;
+  normalZ: number;
+  /** Highest solid rung top Y detected within the current reach window */
+  rungTopY: number;
+  /** Lowest solid rung bottom Y for the grabbed rung */
+  rungBottomY: number;
+  /** Ideal player center XZ distance snapped tightly against the climbable face */
+  surfaceX: number;
+  surfaceZ: number;
+  /** Measured effective vertical thickness of the grabbed rung/edge (studs) */
+  thickness: number;
+  /** World ID of the primary collider being gripped */
+  colliderId: string;
+}
+
+export const MIN_CLIMB_THICKNESS = 0.08;
+export const MAX_CLIMB_THICKNESS = 0.5;
+
+const _climbProbe = new THREE.Vector3();
+const _climbNormalMat = new THREE.Matrix3();
+const _climbTmpVec = new THREE.Vector3();
+
+function isPointInsideAnyClimbableCollider(
+  worldPt: THREE.Vector3,
+  colliders: CachedCollider[],
+  collectedIds: Set<string>,
+  preferredCol?: CachedCollider
+): CachedCollider | null {
+  if (
+    preferredCol &&
+    preferredCol.obj.collidable &&
+    !collectedIds.has(preferredCol.obj.id) &&
+    preferredCol.obj.type !== 'trigger' &&
+    preferredCol.obj.type !== 'collectible' &&
+    preferredCol.obj.type !== 'spawn' &&
+    preferredCol.obj.type !== 'prop_tree'
+  ) {
+    if (isPointInsideEffectiveCollider(worldPt, preferredCol, 0.008)) {
+      return preferredCol;
+    }
+  }
+  for (let i = 0; i < colliders.length; i++) {
+    const col = colliders[i];
+    const o = col.obj;
+    if (
+      !o.collidable ||
+      collectedIds.has(o.id) ||
+      o.type === 'trigger' ||
+      o.type === 'collectible' ||
+      o.type === 'spawn' ||
+      o.type === 'prop_tree' ||
+      o.negate
+    ) {
+      continue;
+    }
+    const dx = worldPt.x - col.center.x;
+    const dy = worldPt.y - col.center.y;
+    const dz = worldPt.z - col.center.z;
+    const maxR = col.radius + 0.08;
+    if (dx * dx + dy * dy + dz * dz > maxR * maxR) continue;
+    if (isPointInsideEffectiveCollider(worldPt, col, 0.008)) {
+      return col;
+    }
+  }
+  return null;
+}
+
+/**
+ * Measures the effective solid vertical thickness around `(x, y, z)` on a given collider.
+ * Returns null if the band is too thin (< 0.08 studs) or too thick (>= 0.5 studs).
+ */
+function measureRungVerticalSpan(
+  x: number,
+  y: number,
+  z: number,
+  col: CachedCollider
+): { bottomY: number; topY: number; thickness: number } | null {
+  const step = 0.025;
+  const maxProbe = MAX_CLIMB_THICKNESS + 0.06;
+
+  let topY = y;
+  let exceededTop = false;
+  for (let d = step; d <= maxProbe; d += step) {
+    _climbProbe.set(x, y + d, z);
+    if (isPointInsideEffectiveCollider(_climbProbe, col, 0.002)) {
+      topY = y + d;
+    } else {
+      exceededTop = true;
+      break;
+    }
+  }
+  if (!exceededTop) return null;
+
+  let bottomY = y;
+  let exceededBottom = false;
+  for (let d = step; d <= maxProbe; d += step) {
+    _climbProbe.set(x, y - d, z);
+    if (isPointInsideEffectiveCollider(_climbProbe, col, 0.002)) {
+      bottomY = y - d;
+    } else {
+      exceededBottom = true;
+      break;
+    }
+  }
+  if (!exceededBottom) return null;
+
+  // Refine top and bottom bounds with 4 binary search steps for crisp 0.5-stud precision
+  let lo = topY;
+  let hi = topY + step;
+  for (let b = 0; b < 4; b++) {
+    const mid = (lo + hi) * 0.5;
+    _climbProbe.set(x, mid, z);
+    if (isPointInsideEffectiveCollider(_climbProbe, col, 0.002)) lo = mid;
+    else hi = mid;
+  }
+  topY = lo;
+
+  lo = bottomY - step;
+  hi = bottomY;
+  for (let b = 0; b < 4; b++) {
+    const mid = (lo + hi) * 0.5;
+    _climbProbe.set(x, mid, z);
+    if (isPointInsideEffectiveCollider(_climbProbe, col, 0.002)) hi = mid;
+    else lo = mid;
+  }
+  bottomY = hi;
+
+  const thickness = topY - bottomY;
+  if (thickness < MIN_CLIMB_THICKNESS || thickness >= MAX_CLIMB_THICKNESS) {
+    return null;
+  }
+  return { bottomY, topY, thickness };
+}
+
+/**
+ * Brand-new Roblox-style climb surface detector.
+ * Detects any collidable bar, rung, truss edge, or thin horizontal ledge in front of the avatar that:
+ * 1. Has vertical grab thickness strictly within [0.08, 0.5) studs (too tiny -> cannot climb, thick wall >= 0.5 -> cannot climb).
+ * 2. Forms a continuous reachable line touching BOTH left arm and right arm across the avatar's arm span.
+ */
+export function detectRobloxClimbSurface(
+  feetPos: THREE.Vector3,
+  yaw: number,
+  scale: number,
+  colliders: CachedCollider[],
+  collectedIds: Set<string>,
+  overrideDirX?: number,
+  overrideDirZ?: number,
+  isAlreadyClimbing = false
+): RobloxClimbContact | null {
+  const s = Math.max(0.25, scale);
+  // Avatar local forward is -Z -> world forward = (-sin(yaw), 0, -cos(yaw))
+  let fwdX = overrideDirX !== undefined ? overrideDirX : -Math.sin(yaw);
+  let fwdZ = overrideDirZ !== undefined ? overrideDirZ : -Math.cos(yaw);
+  const fLen = Math.hypot(fwdX, fwdZ);
+  if (fLen < 1e-4) return null;
+  fwdX /= fLen;
+  fwdZ /= fLen;
+
+  // Lateral right axis perpendicular to forward on XZ
+  const rightX = -fwdZ;
+  const rightZ = fwdX;
+
+  // Arm span probe offsets (must span continuously to touch BOTH left and right arms)
+  const armSpan = 0.50 * s;
+  const lateralOffsets = [-armSpan, -armSpan * 0.5, 0, armSpan * 0.5, armSpan];
+  const minDist = 0.14 * s;
+  const maxDist = 0.92 * s;
+  const distStep = 0.08 * s;
+
+  // Vertical scan across torso/arms/reach height (bottom-up so the climber detects lower rungs cleanly too)
+  const yMin = feetPos.y + 0.42 * s;
+  const yMax = feetPos.y + 2.42 * s;
+  const yStep = 0.12 * s;
+
+  // 1) Dedicated Climb Truss ('truss') parts: climbable smoothly on all 4 side faces, while top cap stays standable
+  let bestTruss: RobloxClimbContact | null = null;
+  let bestTrussDist = Infinity;
+  for (let i = 0; i < colliders.length; i++) {
+    const col = colliders[i];
+    const o = col.obj;
+    if (o.type !== 'truss' || !o.collidable || collectedIds.has(o.id) || o.negate) continue;
+
+    // Transform feet & torso probe into truss local space [-0.5, 0.5]^3
+    _climbProbe.set(feetPos.x, feetPos.y + 1.0 * s, feetPos.z).applyMatrix4(col.invMatrix);
+    const sx = Math.max(0.001, col.scale.x);
+    const sy = Math.max(0.001, col.scale.y);
+    const sz = Math.max(0.001, col.scale.z);
+    const reachX = (0.95 * s) / sx;
+    const reachZ = (0.95 * s) / sz;
+    const topWorldY = col.center.y + 0.5 * sy;
+    const botWorldY = col.center.y - 0.5 * sy;
+
+    if (!isAlreadyClimbing) {
+      // If standing on or right near the top of the truss (or strictly inside its top footprint), do not suck into climb
+      if (feetPos.y >= topWorldY - 0.28 * s) continue;
+      if (Math.abs(_climbProbe.x) < 0.44 && Math.abs(_climbProbe.z) < 0.44) continue;
+    }
+
+    if (feetPos.y > topWorldY + 0.15 || feetPos.y + 2.35 * s < botWorldY) continue;
+    if (Math.abs(_climbProbe.x) > 0.5 + reachX || Math.abs(_climbProbe.z) > 0.5 + reachZ) continue;
+
+    // Check which side face is closest to the player
+    const dxAbs = Math.max(0, Math.abs(_climbProbe.x) - 0.5) * sx;
+    const dzAbs = Math.max(0, Math.abs(_climbProbe.z) - 0.5) * sz;
+    const horizDist = Math.hypot(dxAbs, dzAbs);
+    if (horizDist > 0.95 * s) continue;
+
+    // Require player to be pushing roughly toward this truss face
+    let localNx = 0;
+    let localNz = 0;
+    if (dxAbs >= dzAbs) {
+      localNx = _climbProbe.x >= 0 ? 1 : -1;
+    } else {
+      localNz = _climbProbe.z >= 0 ? 1 : -1;
+    }
+    _climbNormalMat.getNormalMatrix(col.worldMatrix);
+    _climbTmpVec.set(localNx, 0, localNz).applyMatrix3(_climbNormalMat);
+    _climbTmpVec.y = 0;
+    const nLen = Math.hypot(_climbTmpVec.x, _climbTmpVec.z);
+    if (nLen < 1e-4) continue;
+    const outNx = _climbTmpVec.x / nLen;
+    const outNz = _climbTmpVec.z / nLen;
+    const dotToward = fwdX * -outNx + fwdZ * -outNz;
+    if (dotToward < 0.45) continue;
+
+    if (horizDist < bestTrussDist) {
+      bestTrussDist = horizDist;
+      bestTruss = {
+        normalX: outNx,
+        normalZ: outNz,
+        rungTopY: topWorldY,
+        rungBottomY: botWorldY,
+        surfaceX: feetPos.x + fwdX * Math.max(0.15, horizDist),
+        surfaceZ: feetPos.z + fwdZ * Math.max(0.15, horizDist),
+        thickness: 0.25,
+        colliderId: o.id,
+      };
+    }
+  }
+  if (bestTruss) return bestTruss;
+
+  // 2) General thin horizontal bar/rung scan (must touch BOTH arms & thickness in [0.08, 0.5) studs)
+  let bestContact: RobloxClimbContact | null = null;
+  let bestScore = Infinity;
+
+  for (let d = minDist; d <= maxDist; d += distStep) {
+    const baseProbeX = feetPos.x + fwdX * d;
+    const baseProbeZ = feetPos.z + fwdZ * d;
+
+    for (let y = yMin; y <= yMax; y += yStep) {
+      // Fast center check first
+      _climbProbe.set(baseProbeX, y, baseProbeZ);
+      const centerCol = isPointInsideAnyClimbableCollider(_climbProbe, colliders, collectedIds);
+      if (!centerCol) continue;
+
+      const centerSpan = measureRungVerticalSpan(baseProbeX, y, baseProbeZ, centerCol);
+      if (!centerSpan) continue;
+      if (!isAlreadyClimbing && centerSpan.topY <= feetPos.y + 0.28 * s) continue;
+
+      const midY = (centerSpan.bottomY + centerSpan.topY) * 0.5;
+      // Confirm the climbable thin bar spans continuously across BOTH left arm and right arm
+      let allArmsHit = true;
+      for (let li = 0; li < lateralOffsets.length; li++) {
+        const lat = lateralOffsets[li];
+        if (lat === 0) continue;
+        const px = baseProbeX + rightX * lat;
+        const pz = baseProbeZ + rightZ * lat;
+        _climbProbe.set(px, midY, pz);
+        const armCol = isPointInsideAnyClimbableCollider(_climbProbe, colliders, collectedIds, centerCol);
+        if (!armCol) {
+          allArmsHit = false;
+          break;
+        }
+        const armSpanCheck = measureRungVerticalSpan(px, midY, pz, armCol);
+        if (!armSpanCheck) {
+          allArmsHit = false;
+          break;
+        }
+      }
+
+      if (!allArmsHit) continue;
+
+      // Prefer closest face distance and mid-chest rung height
+      const chestDist = Math.abs(midY - (feetPos.y + 1.55 * s));
+      const score = d * 2.0 + chestDist * 0.35;
+      if (score < bestScore) {
+        bestScore = score;
+        // Outward normal points from climb bar back toward the player
+        bestContact = {
+          normalX: -fwdX,
+          normalZ: -fwdZ,
+          rungTopY: centerSpan.topY,
+          rungBottomY: centerSpan.bottomY,
+          surfaceX: baseProbeX - fwdX * 0.04 * s,
+          surfaceZ: baseProbeZ - fwdZ * 0.04 * s,
+          thickness: centerSpan.thickness,
+          colliderId: centerCol.obj.id,
+        };
+      }
+      // Track highest reachable rung top for smooth top-out mantle
+      if (bestContact && centerSpan.topY > bestContact.rungTopY) {
+        bestContact.rungTopY = centerSpan.topY;
+      }
+    }
+    if (bestContact && d >= minDist + distStep * 2) break;
+  }
+
+  return bestContact;
+}
+
+/**
+ * Exact ratio of avatar leg height (0.99 * scale) that can be stepped up automatically.
+ */
+export const ONE_THIRD_LEG_STEP_RATIO = 1 / 3;
+
+/**
+ * Returns the maximum world-space step height (1/3 of R6 leg height) for a given avatar scale.
+ */
+export function getLegStepUpHeight(scale: number): number {
+  const s = Math.max(0.25, scale);
+  return 0.99 * ONE_THIRD_LEG_STEP_RATIO * s;
+}
+
+const _slopeLocalUp = new THREE.Vector3();
+
+/**
+ * Checks whether a collider's top surface near the given world point is a walkable slope
+ * or low edge/ridge (supports wedges, corner wedges, stairs, and rotated block/model ramps
+ * with world normal.y >= 0.40). Uses exact local-space plane math with edge margin so walking
+ * or jumping near sharp edges/corners/ridges of an inclined surface NEVER pushes legs outward.
+ */
+export function isColliderWalkableTopNear(
+  col: CachedCollider,
+  worldX: number,
+  partBottomY: number,
+  worldZ: number,
+  stepUpHeight: number,
+  footEdgePad = 0.30
+): boolean {
+  if (col.cutters.length > 0 || (col.csgParts && col.csgParts.length > 0)) {
+    return false;
+  }
+  const type = col.obj.type;
+  const sx = Math.max(0.001, col.scale.x);
+  const sy = Math.max(0.001, col.scale.y);
+  const sz = Math.max(0.001, col.scale.z);
+  const padX = footEdgePad / sx;
+  const padZ = footEdgePad / sz;
+  const aboveTol = stepUpHeight + 0.14;
+  const belowTol = 0.44;
+
+  if (type === 'wedge' || type === 'corner_wedge') {
+    _tmpLocal.set(worldX, partBottomY, worldZ).applyMatrix4(col.invMatrix);
+    // Expanded footprint so sharp edges, ridges, and corners stay recognized as walkable slope top
+    if (
+      _tmpLocal.x < -0.5 - padX ||
+      _tmpLocal.x > 0.5 + padX ||
+      _tmpLocal.z < -0.5 - padZ ||
+      _tmpLocal.z > 0.5 + padZ
+    ) {
+      return false;
+    }
+
+    // Verify at least one active slope face normal is walkable in world space (normal.y >= 0.40)
+    _climbNormalMat.getNormalMatrix(col.worldMatrix);
+    const lenX = Math.hypot(sy, sx);
+    _slopeLocalUp.set(-sy / lenX, sx / lenX, 0).applyMatrix3(_climbNormalMat).normalize();
+    if (_slopeLocalUp.y < 0) _slopeLocalUp.negate();
+    let slopeWalkable = _slopeLocalUp.y >= 0.40;
+
+    if (!slopeWalkable && type === 'corner_wedge') {
+      const lenZ = Math.hypot(sy, sz);
+      _slopeLocalUp.set(0, sz / lenZ, -sy / lenZ).applyMatrix3(_climbNormalMat).normalize();
+      if (_slopeLocalUp.y < 0) _slopeLocalUp.negate();
+      slopeWalkable = _slopeLocalUp.y >= 0.40;
+    }
+    if (!slopeWalkable) return false;
+
+    const clampedX = Math.max(-0.5, Math.min(0.5, _tmpLocal.x));
+    const clampedZ = Math.max(-0.5, Math.min(0.5, _tmpLocal.z));
+    const slopeTopLocalY =
+      type === 'corner_wedge' ? Math.min(clampedX, clampedZ) : clampedX;
+    const verticalDist = (slopeTopLocalY - _tmpLocal.y) * sy;
+
+    return verticalDist <= aboveTol && verticalDist >= -belowTol;
+  }
+
+  if (type === 'block' || type === 'model' || type === 'stairs' || type === 'truss') {
+    _climbNormalMat.getNormalMatrix(col.worldMatrix);
+    _climbTmpVec.set(0, 1, 0).applyMatrix3(_climbNormalMat).normalize();
+    if (_climbTmpVec.y < 0) _climbTmpVec.negate();
+
+    // Tilted ramp (0.40 <= up.y < 0.998) OR low step-able flat surface / stairs / truss top
+    const isTiltedRamp = _climbTmpVec.y >= 0.40 && _climbTmpVec.y < 0.998;
+    const isFlatWalkable = _climbTmpVec.y >= 0.998;
+    if (!isTiltedRamp && !isFlatWalkable) return false;
+
+    _tmpLocal.set(worldX, partBottomY, worldZ).applyMatrix4(col.invMatrix);
+    if (
+      _tmpLocal.x < -0.5 - padX ||
+      _tmpLocal.x > 0.5 + padX ||
+      _tmpLocal.z < -0.5 - padZ ||
+      _tmpLocal.z > 0.5 + padZ
+    ) {
+      return false;
+    }
+
+    if (type === 'stairs' && isFlatWalkable) {
+      const normX = Math.max(0, Math.min(0.9999, _tmpLocal.x + 0.5));
+      const stepIdx = Math.min(3, Math.floor(normX * 4));
+      const stepTopLocalY = -0.5 + (stepIdx + 1) * 0.25;
+      const verticalDist = (stepTopLocalY - _tmpLocal.y) * sy;
+      return verticalDist <= aboveTol && verticalDist >= -belowTol;
+    }
+
+    const localTopDist = (0.5 - _tmpLocal.y) * sy;
+    if (isTiltedRamp) {
+      return localTopDist <= aboveTol + 0.14 && localTopDist >= -belowTol;
+    }
+    if (type === 'truss') {
+      return localTopDist <= stepUpHeight + 0.10 && localTopDist >= -0.32;
+    }
+    // Flat elevated step/curb: only treat as walkable top-bypass when within step-up height
+    return localTopDist <= stepUpHeight + 0.04 && localTopDist >= -0.25;
+  }
+
+  return false;
+}
+
 export function isWideLowStepCandidate(
   col: CachedCollider,
   feetPos: THREE.Vector3,
@@ -176,7 +609,7 @@ export function isWideLowStepCandidate(
   const halfHeight = (Math.abs(e[1]) + Math.abs(e[5]) + Math.abs(e[9])) * 0.5;
   const topY = col.center.y + halfHeight;
   const stepHeight = topY - feetPos.y;
-  if (stepHeight <= 0.02 || stepHeight > maxStepHeight + 0.02) return false;
+  if (stepHeight <= 0.02 || stepHeight > maxStepHeight + 0.06) return false;
 
   const lateralX = Math.cos(yaw);
   const lateralZ = -Math.sin(yaw);
@@ -187,7 +620,7 @@ export function isWideLowStepCandidate(
       Math.abs(lateralX * e[8] + lateralZ * e[10]));
   const lateralOffset =
     (col.center.x - feetPos.x) * lateralX + (col.center.z - feetPos.z) * lateralZ;
-  const armSpanHalf = 0.92 * Math.max(0.25, avatarScale);
+  const armSpanHalf = 0.5 * Math.max(0.25, avatarScale);
 
   return lateralOffset - halfWidth <= -armSpanHalf && lateralOffset + halfWidth >= armSpanHalf;
 }
@@ -961,7 +1394,9 @@ function resolveOrientedPartBoxHorizontalVsCollider(
   partTopY: number,
   yaw: number,
   col: CachedCollider,
-  outPush: THREE.Vector3
+  outPush: THREE.Vector3,
+  isLeg = false,
+  stepUpHeight = 0.35
 ): boolean {
   outPush.set(0, 0, 0);
   if (partTopY <= partBottomY + 0.02) return false;
@@ -981,20 +1416,15 @@ function resolveOrientedPartBoxHorizontalVsCollider(
   const maxR = col.radius + maxHalf * 1.45 + (partTopY - partBottomY) * 0.55;
   if (dx * dx + dy * dy + dz * dz > maxR * maxR) return false;
 
-  // Let ground probes handle ramp height while avoiding horizontal collision against its walkable face.
+  // Walkable slope & low-edge check ONLY for leg hitboxes so legs never push players outward/downhill
+  // when standing, walking near sharp corners/ridges, or jumping on wedges/corner_wedges/tilted ramps,
+  // while torso/arms/head remain solidly blocked by walls and tall wedge back faces.
   if (
-    (col.obj.type === 'wedge' || col.obj.type === 'corner_wedge') &&
-    col.cutters.length === 0 &&
-    (!col.csgParts || col.csgParts.length === 0)
+    isLeg &&
+    (isColliderWalkableTopNear(col, partCx, partBottomY, partCz, stepUpHeight, Math.max(0.32, maxHalf * 1.35)) ||
+      isColliderWalkableTopNear(col, nextPos.x, nextPos.y, nextPos.z, stepUpHeight, Math.max(0.32, maxHalf * 1.35)))
   ) {
-    const pushTest = _tmpWorld;
-    _tmpPos.set(partCx, partBottomY + 0.04, partCz);
-    if (computeUncutPushWorld(_tmpPos, col, Math.min(halfW, halfD), pushTest)) {
-      const len = pushTest.length();
-      if (len > 1e-5 && Math.abs(pushTest.y) / len > 0.45) {
-        return false;
-      }
-    }
+    return false;
   }
 
   const sampleYs = [partBottomY + 0.02, partMidY, partTopY - 0.02];
@@ -1179,7 +1609,8 @@ export function resolveAvatarPartsHorizontalVsCollider(
   col: CachedCollider,
   allowStepUp = true,
   includeHead = true,
-  outPush?: THREE.Vector3
+  outPush?: THREE.Vector3,
+  ignoreLowerBodyForGroundSlope = false
 ): boolean {
   if (outPush) outPush.set(0, 0, 0);
 
@@ -1198,6 +1629,9 @@ export function resolveAvatarPartsHorizontalVsCollider(
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     if (!includeHead && part.name === 'head') continue;
+    // Skip leg hitboxes against the exact walkable floor/ramp object the player is currently standing on
+    // so standing or walking on inclined surfaces never pushes the player downhill.
+    if (ignoreLowerBodyForGroundSlope && part.isLeg) continue;
     if (
       resolveOrientedPartBoxHorizontalVsCollider(
         nextPos,
@@ -1209,7 +1643,9 @@ export function resolveAvatarPartsHorizontalVsCollider(
         nextPos.y + part.topY,
         yaw,
         col,
-        _partPushTmp
+        _partPushTmp,
+        Boolean(part.isLeg),
+        stepUpHeight
       )
     ) {
       totalX += _partPushTmp.x;

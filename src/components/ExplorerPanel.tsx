@@ -23,8 +23,9 @@ import {
   Cone,
   Donut,
   Layers,
+  Waves,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { SceneObject, SceneObjectType } from '../engine/types.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
 import type { TranslationKey } from '../i18n/translations.ts';
@@ -42,6 +43,7 @@ interface ExplorerPanelProps {
   onToggleLock: (id: string) => void;
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
+  onObjectContextMenu?: (payload: { objectId: string; clientX: number; clientY: number }) => void;
 }
 
 const ADD_OPTIONS: { type: SceneObjectType; labelKey: TranslationKey; icon: typeof Box }[] = [
@@ -54,6 +56,8 @@ const ADD_OPTIONS: { type: SceneObjectType; labelKey: TranslationKey; icon: type
   { type: 'torus', labelKey: 'studio.toolTorus', icon: Donut },
   { type: 'arch', labelKey: 'studio.toolArch', icon: Landmark },
   { type: 'stairs', labelKey: 'studio.toolStairs', icon: Layers },
+  { type: 'truss', labelKey: 'studio.toolTruss', icon: Layers },
+  { type: 'water', labelKey: 'studio.toolBlock', icon: Waves },
   { type: 'spawn', labelKey: 'studio.toolSpawn', icon: Flag },
   { type: 'trigger', labelKey: 'studio.toolTrigger', icon: Sparkles },
   { type: 'collectible', labelKey: 'studio.toolItem', icon: Gem },
@@ -77,7 +81,10 @@ function iconForType(type: SceneObjectType) {
     case 'arch':
       return Landmark;
     case 'stairs':
+    case 'truss':
       return Layers;
+    case 'water':
+      return Waves;
     case 'spawn':
       return Flag;
     case 'trigger':
@@ -108,6 +115,7 @@ export function ExplorerPanel({
   onToggleLock,
   onDuplicate,
   onDelete,
+  onObjectContextMenu,
 }: ExplorerPanelProps) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
@@ -126,6 +134,8 @@ export function ExplorerPanel({
       (o) => o.name.toLowerCase().includes(q) || o.type.toLowerCase().includes(q) || (o.triggerTag || '').toLowerCase().includes(q)
     );
   }, [objects, query]);
+
+  const touchHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   return (
     <aside className="flex flex-col h-full bg-[#181b22] w-full shrink-0 select-none">
@@ -183,8 +193,8 @@ export function ExplorerPanel({
               }}
               className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded bg-[#20242d] hover:bg-blue-600/20 hover:text-blue-300 text-slate-300 transition-colors text-[11px] cursor-pointer"
             >
-              <Icon className="w-3.5 h-3.5" />
-              <span className="truncate max-w-full">{t(labelKey)}</span>
+              <Icon className={`w-3.5 h-3.5 ${type === 'water' ? 'text-sky-400' : ''}`} />
+              <span className="truncate max-w-full">{type === 'water' ? 'น้ำ (Water)' : t(labelKey)}</span>
             </button>
           ))}
         </div>
@@ -234,6 +244,35 @@ export function ExplorerPanel({
                     onSelect(obj.id);
                   }
                 }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onSelect(obj.id);
+                  onObjectContextMenu?.({ objectId: obj.id, clientX: e.clientX, clientY: e.clientY });
+                }}
+                onTouchStart={(e) => {
+                  if (!onObjectContextMenu || e.touches.length !== 1) return;
+                  const t0 = e.touches[0];
+                  const cx = t0.clientX;
+                  const cy = t0.clientY;
+                  if (touchHoldTimerRef.current) clearTimeout(touchHoldTimerRef.current);
+                  touchHoldTimerRef.current = setTimeout(() => {
+                    onSelect(obj.id);
+                    onObjectContextMenu({ objectId: obj.id, clientX: cx, clientY: cy });
+                  }, 440);
+                }}
+                onTouchMove={() => {
+                  if (touchHoldTimerRef.current) {
+                    clearTimeout(touchHoldTimerRef.current);
+                    touchHoldTimerRef.current = null;
+                  }
+                }}
+                onTouchEnd={() => {
+                  if (touchHoldTimerRef.current) {
+                    clearTimeout(touchHoldTimerRef.current);
+                    touchHoldTimerRef.current = null;
+                  }
+                }}
                 className={`group flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer transition-colors ${
                   active
                     ? isPrimary
@@ -269,13 +308,28 @@ export function ExplorerPanel({
                 >
                   {obj.name}
                 </span>
+                {(obj.effects?.length || 0) > 0 && (
+                  <span className="text-[9px] font-mono-num font-semibold text-amber-300 bg-amber-500/15 border border-amber-500/35 px-1 rounded-[3px] shrink-0">
+                    VFX
+                  </span>
+                )}
+                {(obj.decals?.length || 0) > 0 && (
+                  <span className="text-[9px] font-mono-num font-semibold text-sky-300 bg-sky-500/15 border border-sky-500/35 px-1 rounded-[3px] shrink-0">
+                    IMG
+                  </span>
+                )}
+                {(obj.sounds?.length || 0) > 0 && (
+                  <span className="text-[9px] font-mono-num font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/35 px-1 rounded-[3px] shrink-0">
+                    SFX
+                  </span>
+                )}
                 {obj.negate && (
-                  <span className="text-[9px] font-mono-num font-semibold text-rose-300 bg-rose-500/20 border border-rose-500/35 px-1 rounded shrink-0">
+                  <span className="text-[9px] font-mono-num font-semibold text-rose-300 bg-rose-500/20 border border-rose-500/35 px-1 rounded-[3px] shrink-0">
                     NEG
                   </span>
                 )}
                 {obj.csgRecipe && (
-                  <span className="text-[9px] font-mono-num font-semibold text-cyan-300 bg-cyan-500/20 border border-cyan-500/35 px-1 rounded shrink-0">
+                  <span className="text-[9px] font-mono-num font-semibold text-cyan-300 bg-cyan-500/20 border border-cyan-500/35 px-1 rounded-[3px] shrink-0">
                     {obj.csgRecipe.operation === 'intersect' ? 'ISECT' : 'UNION'}
                   </span>
                 )}

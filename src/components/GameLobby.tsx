@@ -1,12 +1,17 @@
 import {
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
+  Clock,
+  Copy,
   FolderOpen,
   Globe,
   Home,
+  KeyRound,
   Lock,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Shirt,
@@ -28,9 +33,14 @@ import type {
   FriendRequest,
   LeaderboardEntry,
   ProjectPackage,
+  TeamCreateConfig,
 } from '../engine/types.ts';
-import { isProjectOwnedBy, type CreatorIdentity } from '../storage/identity.ts';
-import type { LocalProjectSummary } from '../storage/localStore.ts';
+import {
+  isProjectOwnedBy,
+  type CreatorIdentity,
+  type RecentlyPlayedEntry,
+} from '../storage/identity.ts';
+import { loadProjectLocal, type LocalProjectSummary } from '../storage/localStore.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
 import { localizeGameDescription, localizeGameTitle } from '../i18n/translations.ts';
 import { AvatarThumbnail } from './AvatarThumbnail.tsx';
@@ -47,15 +57,36 @@ interface WebPublishedSummary {
   description: string;
   ownerId: string;
   ownerName: string;
+  leaderId?: string;
   thumbnail?: string;
+  access?: string;
+  genre?: string;
   maxPlayersPerServer: number;
+  isReleasedImmediately?: boolean;
+  releaseAt?: number;
+  isReleased?: boolean;
+  publishedAt?: number;
+}
+
+function formatReleaseCountdown(releaseAt?: number): string {
+  if (!releaseAt || releaseAt <= Date.now()) return 'พร้อมเปิดเล่น';
+  const diffMs = releaseAt - Date.now();
+  const totalMins = Math.max(1, Math.ceil(diffMs / 60000));
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) return `เปิดใน ${days} วัน ${hours} ชม.`;
+  if (hours > 0) return `เปิดใน ${hours} ชม. ${mins} นาที`;
+  return `เปิดใน ${mins} นาที`;
 }
 
 interface GameLobbyProps {
   creator: CreatorIdentity;
   authUser?: AuthUser | null;
+  authToken?: string | null;
   starterGames: ProjectPackage[];
   localProjects: LocalProjectSummary[];
+  recentlyPlayed?: RecentlyPlayedEntry[];
   friends?: FriendRecord[];
   friendRequests?: FriendRequest[];
   equippedOutfit?: AvatarOutfitConfig;
@@ -66,8 +97,11 @@ interface GameLobbyProps {
   onEditLocal: (id: string) => void;
   onConfigureLocal?: (id: string) => void;
   onCreateNew: () => void;
+  onCreateFromTemplate?: (template: ProjectPackage) => void;
+  onOpenTeamProject?: (teamProject: ProjectPackage, team: TeamCreateConfig) => void;
   onOpenStorage: () => void;
   onOpenWardrobe?: () => void;
+  onOpenAnimationsStudio?: () => void;
   onOpenAccount?: () => void;
   onOpenSettings?: () => void;
   onOpenLanguage?: () => void;
@@ -77,7 +111,7 @@ interface GameLobbyProps {
   onToast?: (text: string) => void;
 }
 
-type LobbyTab = 'for_you' | 'charts' | 'mine';
+type LobbyTab = 'for_you' | 'charts' | 'mine' | 'studio';
 
 type SelectedGameDetail =
   | {
@@ -89,6 +123,8 @@ type SelectedGameDetail =
       thumbnail: string;
       maxPlayers: number;
       owned: false;
+      isReleased?: boolean;
+      releaseAt?: number;
       raw: ProjectPackage;
     }
   | {
@@ -100,6 +136,8 @@ type SelectedGameDetail =
       thumbnail: string;
       maxPlayers: number;
       owned: boolean;
+      isReleased?: boolean;
+      releaseAt?: number;
       raw: LocalProjectSummary;
     }
   | {
@@ -111,6 +149,8 @@ type SelectedGameDetail =
       thumbnail: string;
       maxPlayers: number;
       owned: boolean;
+      isReleased: boolean;
+      releaseAt?: number;
       raw: WebPublishedSummary;
     };
 
@@ -183,11 +223,15 @@ function SquareGameTile({
   name,
   thumbnail,
   playerCount,
+  subtitle,
+  lockedReleaseText,
   onClick,
 }: {
   name: string;
   thumbnail: string;
   playerCount: number;
+  subtitle?: string;
+  lockedReleaseText?: string | null;
   onClick: () => void;
 }) {
   return (
@@ -196,21 +240,30 @@ function SquareGameTile({
       onClick={onClick}
       className="group w-[124px] sm:w-[152px] lg:w-[172px] shrink-0 snap-start text-left flex flex-col gap-2 cursor-pointer focus:outline-none"
     >
-      <div className="aspect-square w-full rounded-xl overflow-hidden bg-[#0d0f14] border border-[#202633] group-hover:border-[#00a2ff] transition-all duration-200 group-hover:shadow-lg group-hover:shadow-[#00a2ff]/20">
+      <div className="aspect-square w-full relative rounded-xl overflow-hidden bg-[#0d0f14] border border-[#202633] group-hover:border-[#00a2ff] transition-all duration-200 group-hover:shadow-lg group-hover:shadow-[#00a2ff]/20">
         <img
           src={thumbnail || THUMB_BLANK}
           alt={name}
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
         />
+        {lockedReleaseText && (
+          <div className="absolute inset-x-0 bottom-0 px-2 py-1 bg-black/85 border-t border-amber-500/40 text-[10px] font-semibold text-amber-300 flex items-center gap-1">
+            <Clock className="w-3 h-3 shrink-0" />
+            <span className="truncate">{lockedReleaseText}</span>
+          </div>
+        )}
       </div>
       <div className="px-0.5 space-y-0.5 min-w-0">
         <div className="text-[13px] sm:text-sm font-semibold text-white truncate group-hover:text-[#00a2ff] transition-colors">
           {name}
         </div>
-        <div className="flex items-center gap-1 text-xs text-slate-400 font-mono-num">
-          <Users className="w-3.5 h-3.5 text-[#ff2a3c] shrink-0" />
-          <span>{playerCount}</span>
+        <div className="flex items-center justify-between gap-1 text-xs text-slate-400 font-mono-num">
+          <span className="flex items-center gap-1 truncate">
+            <Users className="w-3.5 h-3.5 text-[#ff2a3c] shrink-0" />
+            <span>{playerCount}</span>
+          </span>
+          {subtitle && <span className="text-[10px] text-slate-500 truncate">{subtitle}</span>}
         </div>
       </div>
     </button>
@@ -273,8 +326,10 @@ function WideSpotlightTile({
 export function GameLobby({
   creator,
   authUser,
+  authToken,
   starterGames,
   localProjects,
+  recentlyPlayed = [],
   friends = [],
   friendRequests = [],
   equippedOutfit,
@@ -285,8 +340,11 @@ export function GameLobby({
   onEditLocal,
   onConfigureLocal,
   onCreateNew,
+  onCreateFromTemplate,
+  onOpenTeamProject,
   onOpenStorage,
   onOpenWardrobe,
+  onOpenAnimationsStudio,
   onOpenAccount,
   onOpenSettings,
   onOpenLanguage,
@@ -304,14 +362,20 @@ export function GameLobby({
     () => new Map()
   );
   const [webGames, setWebGames] = useState<WebPublishedSummary[]>([]);
+  const [teamInviteInput, setTeamInviteInput] = useState('');
+  const [teamBusy, setTeamBusy] = useState(false);
+  const [activeTeamInfo, setActiveTeamInfo] = useState<TeamCreateConfig | null>(null);
+  const [activeTeamProjectId, setActiveTeamProjectId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     const loadRooms = async () => {
       try {
+        const headers: Record<string, string> = {};
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const [roomsRes, webRes] = await Promise.all([
           fetch('/api/rooms'),
-          fetch('/api/published-games'),
+          fetch('/api/published-games', { headers }),
         ]);
         if (roomsRes.ok) {
           const data = (await roomsRes.json()) as {
@@ -341,7 +405,7 @@ export function GameLobby({
       active = false;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [authToken]);
 
   useEffect(() => {
     if (!selectedDetail) return;
@@ -397,18 +461,43 @@ export function GameLobby({
     return base;
   }, [webGames, normalizedQuery, activeTab, liveRooms, language]);
 
-  const savedOnly = useMemo(() => {
-    const base = localProjects.filter((p) => !starterIds.has(p.id));
+  const myCreatedGames = useMemo(() => {
+    const base = localProjects.filter((p) => !starterIds.has(p.id) && checkOwned(p.ownerId));
     if (!normalizedQuery) return base;
     return base.filter((p) => {
       const locName = localizeGameTitle(p.id, p.name, language).toLowerCase();
       return p.name.toLowerCase().includes(normalizedQuery) || locName.includes(normalizedQuery);
     });
-  }, [localProjects, starterIds, normalizedQuery, language]);
+  }, [localProjects, starterIds, normalizedQuery, language, creator.id, isOwned]);
 
-  // Unified list of playable games for the Roblox-style Top Spotlight + Pair Grid
+  const recentPlayedFiltered = useMemo(() => {
+    const base = recentlyPlayed.filter((entry) => entry && entry.id);
+    if (!normalizedQuery) return base;
+    return base.filter((entry) => entry.name.toLowerCase().includes(normalizedQuery));
+  }, [recentlyPlayed, normalizedQuery]);
+
+  // Unified list of playable games for the Top Spotlight + Pair Grid
   const allDiscoverable: SelectedGameDetail[] = useMemo(() => {
     const list: SelectedGameDetail[] = [
+      ...filteredWebGames
+        .filter((g) => g.isReleased !== false)
+        .map((g) => ({
+          kind: 'web' as const,
+          id: g.id,
+          name: localizeGameTitle(g.id, g.name, language),
+          description: localizeGameDescription(
+            g.id,
+            g.description || t('lobby.webDesc'),
+            language
+          ),
+          ownerName: g.ownerName || 'KoraBox Creator',
+          thumbnail: g.thumbnail || THUMB_BLANK,
+          maxPlayers: liveRooms.get(g.id)?.maxPlayers ?? g.maxPlayersPerServer ?? 12,
+          owned: checkOwned(g.ownerId),
+          isReleased: g.isReleased !== false,
+          releaseAt: g.releaseAt,
+          raw: g,
+        })),
       ...filteredStarters.map((game) => ({
         kind: 'starter' as const,
         id: game.id,
@@ -423,22 +512,8 @@ export function GameLobby({
         maxPlayers:
           liveRooms.get(game.id)?.maxPlayers ?? game.systems.chat.maxPlayersPerServer ?? 12,
         owned: false as const,
+        isReleased: true,
         raw: game,
-      })),
-      ...filteredWebGames.map((g) => ({
-        kind: 'web' as const,
-        id: g.id,
-        name: localizeGameTitle(g.id, g.name, language),
-        description: localizeGameDescription(
-          g.id,
-          g.description || t('lobby.webDesc'),
-          language
-        ),
-        ownerName: g.ownerName || 'KoraBox Creator',
-        thumbnail: g.thumbnail || THUMB_BLANK,
-        maxPlayers: liveRooms.get(g.id)?.maxPlayers ?? g.maxPlayersPerServer ?? 12,
-        owned: checkOwned(g.ownerId),
-        raw: g,
       })),
     ];
     if (activeTab === 'charts') {
@@ -449,6 +524,110 @@ export function GameLobby({
 
   const heroGame = allDiscoverable[0] ?? null;
   const secondarySpotlights = allDiscoverable.slice(1, 5);
+
+  const handleJoinTeamByCode = async () => {
+    if (!authUser || !authToken) {
+      onOpenAccount?.();
+      onToast?.('กรุณาเข้าสู่ระบบก่อนเข้าร่วมทีมสร้างเกม');
+      return;
+    }
+    const cleanCode = teamInviteInput.trim().toUpperCase();
+    if (cleanCode.length < 4) {
+      onToast?.('กรุณากรอกรหัสเชิญทีมที่ถูกต้อง');
+      return;
+    }
+    setTeamBusy(true);
+    try {
+      const res = await fetch('/api/studio/team/join', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ code: cleanCode }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        team?: TeamCreateConfig;
+        project?: ProjectPackage | null;
+      };
+      if (!res.ok || !data.ok || !data.team) {
+        onToast?.(data.error || 'เข้าร่วมทีมไม่สำเร็จ');
+        return;
+      }
+      setActiveTeamInfo(data.team);
+      setTeamInviteInput('');
+      if (data.project && onOpenTeamProject) {
+        onToast?.(`เข้าร่วมทีม "${data.team.leaderName}" สำเร็จ! กำลังเปิด Studio...`);
+        onOpenTeamProject(data.project, data.team);
+      } else {
+        onToast?.(`เข้าร่วมทีมรหัส ${data.team.inviteCode} แล้ว (รอหัวหน้าทีมส่งสแนปช็อตโปรเจกต์)`);
+      }
+    } catch {
+      onToast?.('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ทีมได้');
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
+  const handleGenerateTeamInvite = async (projectId: string, rotate = false) => {
+    if (!authUser || !authToken) {
+      onOpenAccount?.();
+      onToast?.('กรุณาเข้าสู่ระบบก่อนสร้างรหัสทีม');
+      return;
+    }
+    setTeamBusy(true);
+    try {
+      const loaded = await loadProjectLocal(projectId);
+      if (!loaded) {
+        onToast?.('ไม่พบข้อมูลโปรเจกต์ในเครื่อง');
+        return;
+      }
+      const res = await fetch('/api/studio/team/create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          projectId: loaded.id,
+          projectName: loaded.name,
+          project: loaded,
+          rotate,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string; team?: TeamCreateConfig };
+      if (!res.ok || !data.ok || !data.team) {
+        onToast?.(data.error || 'สร้างรหัสทีมไม่สำเร็จ');
+        return;
+      }
+      setActiveTeamInfo(data.team);
+      setActiveTeamProjectId(loaded.id);
+      onToast?.(`รหัสเชิญทีม: ${data.team.inviteCode}`);
+    } catch {
+      onToast?.('เชื่อมต่อเซิร์ฟเวอร์ทีมไม่สำเร็จ');
+    } finally {
+      setTeamBusy(false);
+    }
+  };
+
+  const handlePlayRecentEntry = (entry: RecentlyPlayedEntry) => {
+    const starterMatch = starterGames.find((g) => g.id === entry.id);
+    if (starterMatch) {
+      onPlayStarter(starterMatch);
+      return;
+    }
+    if (entry.source === 'local') {
+      onPlayLocal(entry.id);
+      return;
+    }
+    if (onPlayPublishedWeb) {
+      onPlayPublishedWeb(entry.id);
+      return;
+    }
+    onPlayLocal(entry.id);
+  };
 
   const openFriendProfile = (friend: FriendRecord) => {
     if (onViewFriendProfile) {
@@ -472,13 +651,13 @@ export function GameLobby({
     <div className="min-h-dvh w-full max-w-dvw flex flex-col bg-[#07080b] text-[#f8fafc] overflow-x-hidden">
       {/* Top Bar: Left Brand + Desktop Nav Pills | Right Search, Avatar/Settings, Create */}
       <header className="sticky top-0 z-30 shrink-0 bg-[#0d0f14]/95 backdrop-blur-md select-none">
-        <div className="min-h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-4 safe-px safe-pt py-1.5 sm:py-0">
-          {/* Left: K Logo + KoraBox Wordmark + Desktop Pill Tabs */}
-          <div className="flex items-center gap-3 sm:gap-5 min-w-0">
+        <div className="min-h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-3 safe-px safe-pt py-1.5 sm:py-0">
+          {/* Left: K Logo + KoraBox Wordmark + Wide Desktop Pill Tabs (xl+) */}
+          <div className="flex items-center gap-3 xl:gap-4 min-w-0 flex-1 overflow-hidden">
             <button
               type="button"
               onClick={() => setActiveTab('for_you')}
-              className="flex items-center gap-2.5 shrink-0 cursor-pointer"
+              className="flex items-center gap-2 sm:gap-2.5 shrink-0 cursor-pointer"
             >
               <img
                 src={KORABOX_GAME_LOGO}
@@ -490,12 +669,12 @@ export function GameLobby({
               </span>
             </button>
 
-            {/* Desktop Roblox-style top navigation */}
-            <nav className="hidden md:flex items-center gap-1.5">
+            {/* Wide desktop inline navigation (xl+ prevents overlap on landscape phones & tablets) */}
+            <nav className="hidden xl:flex items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <button
                 type="button"
                 onClick={() => setActiveTab('for_you')}
-                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'for_you'
                     ? 'bg-white text-black'
                     : 'text-slate-300 hover:text-white hover:bg-[#141821]'
@@ -507,7 +686,7 @@ export function GameLobby({
               <button
                 type="button"
                 onClick={() => setActiveTab('charts')}
-                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'charts'
                     ? 'bg-white text-black'
                     : 'text-slate-300 hover:text-white hover:bg-[#141821]'
@@ -520,22 +699,33 @@ export function GameLobby({
                 <button
                   type="button"
                   onClick={onOpenWardrobe}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-slate-300 hover:text-white hover:bg-[#141821] transition-colors whitespace-nowrap cursor-pointer"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-[#141821] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Shirt className="w-3.5 h-3.5 text-[#00a2ff]" />
                   <span>{t('nav.avatar')}</span>
+                </button>
+              )}
+              {onOpenAnimationsStudio && (
+                <button
+                  type="button"
+                  onClick={onOpenAnimationsStudio}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-amber-200 hover:text-white hover:bg-[#141821] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Animations Studio"
+                >
+                  <Clapperboard className="w-3.5 h-3.5 text-[#f59e0b]" />
+                  <span>Animations Studio</span>
                 </button>
               )}
               {onOpenFriends && (
                 <button
                   type="button"
                   onClick={onOpenFriends}
-                  className="relative flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-slate-300 hover:text-white hover:bg-[#141821] transition-colors whitespace-nowrap cursor-pointer"
+                  className="relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-[#141821] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Users className="w-3.5 h-3.5 text-[#ff2a3c]" />
                   <span>{t('nav.connect')}</span>
                   {friendRequests.length > 0 && (
-                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#ff2a3c] text-[10px] font-bold text-white">
+                    <span className="ml-0.5 px-1.5 py-0.5 rounded bg-[#ff2a3c] text-[10px] font-bold text-white">
                       {friendRequests.length}
                     </span>
                   )}
@@ -544,7 +734,7 @@ export function GameLobby({
               <button
                 type="button"
                 onClick={() => setActiveTab('mine')}
-                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === 'mine'
                     ? 'bg-white text-black'
                     : 'text-slate-300 hover:text-white hover:bg-[#141821]'
@@ -552,6 +742,18 @@ export function GameLobby({
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>{t('nav.myGames')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('studio')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === 'studio'
+                    ? 'bg-[#00a2ff] text-white'
+                    : 'text-sky-300 hover:text-white hover:bg-[#141821]'
+                }`}
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                <span>Studio Hub & Team</span>
               </button>
             </nav>
           </div>
@@ -561,7 +763,7 @@ export function GameLobby({
             <button
               type="button"
               onClick={() => setSearchOpen((p) => !p)}
-              className={`p-2 rounded-full border transition-colors cursor-pointer shrink-0 ${
+              className={`p-2 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                 searchOpen || searchQuery
                   ? 'bg-[#00a2ff]/20 border-[#00a2ff] text-white'
                   : 'bg-[#141821] hover:bg-[#1d2330] border-[#202633] text-slate-200'
@@ -575,14 +777,14 @@ export function GameLobby({
             <button
               type="button"
               onClick={onOpenStorage}
-              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#141821] hover:bg-[#1d2330] border border-[#202633] text-xs text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141821] hover:bg-[#1d2330] border border-[#202633] text-xs text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
               title={t('nav.openFile')}
             >
               <FolderOpen className="w-3.5 h-3.5 text-[#00a2ff]" />
-              <span className="hidden lg:inline">{t('nav.openFile')}</span>
+              <span className="hidden 2xl:inline">{t('nav.openFile')}</span>
             </button>
 
-            <div className="hidden sm:block">
+            <div className="hidden lg:block shrink-0">
               <PWAInstallButton compact />
             </div>
 
@@ -590,11 +792,11 @@ export function GameLobby({
               <button
                 type="button"
                 onClick={onOpenAccount}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#141821] hover:bg-[#1d2330] border border-[#202633] text-xs text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-[#141821] hover:bg-[#1d2330] border border-[#202633] text-xs text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
                 title={t('nav.account')}
               >
                 <User className="w-3.5 h-3.5 text-[#00a2ff]" />
-                <span className="max-w-[78px] truncate">
+                <span className="hidden sm:inline max-w-[78px] truncate">
                   {authUser ? authUser.username : t('nav.account')}
                 </span>
               </button>
@@ -606,7 +808,7 @@ export function GameLobby({
               <button
                 type="button"
                 onClick={onOpenLanguage}
-                className="flex items-center gap-1 px-2 py-1.5 rounded-full bg-[#141821] hover:bg-[#1d2330] border border-[#202633] text-[11px] font-bold text-[#00a2ff] shrink-0 cursor-pointer"
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#141821] hover:bg-[#1d2330] border border-[#202633] text-[11px] font-bold text-[#00a2ff] shrink-0 cursor-pointer"
                 title={t('settings.tabLanguage')}
               >
                 <Globe className="w-3.5 h-3.5" />
@@ -618,7 +820,7 @@ export function GameLobby({
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="p-2 rounded-full bg-[#141821] hover:bg-[#1d2330] border border-[#202633] text-slate-200 shrink-0 cursor-pointer"
+                className="p-2 rounded-lg bg-[#141821] hover:bg-[#1d2330] border border-[#202633] text-slate-200 shrink-0 cursor-pointer"
                 title={t('nav.settings')}
                 aria-label={t('nav.settings')}
               >
@@ -629,7 +831,7 @@ export function GameLobby({
             <button
               type="button"
               onClick={onCreateNew}
-              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#00a2ff] to-[#ff2a3c] hover:brightness-110 text-xs font-bold text-white transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-[#00a2ff] to-[#ff2a3c] hover:brightness-110 text-xs font-bold text-white transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
               title={t('nav.createGame')}
             >
               <img
@@ -643,11 +845,103 @@ export function GameLobby({
           </div>
         </div>
 
-        {/* Mobile/Tablet Roblox-style 2-Tab Bar: For you / Charts */}
-        <div className="grid grid-cols-2 border-t border-b border-[#202633] bg-[#0d0f14] md:hidden">
+        {/* Landscape phone / tablet secondary scrollable navigation strip (md to xl) */}
+        <nav
+          className="hidden md:flex xl:hidden items-center gap-1.5 safe-px py-1.5 border-t border-[#202633]/80 bg-[#0b0d12] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          aria-label="แถบนำทางหลัก"
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab('for_you')}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'for_you'
+                ? 'bg-white text-black'
+                : 'text-slate-300 hover:text-white hover:bg-[#141821]'
+            }`}
+          >
+            <Home className="w-3.5 h-3.5" />
+            <span>{t('nav.home')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('charts')}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'charts'
+                ? 'bg-white text-black'
+                : 'text-slate-300 hover:text-white hover:bg-[#141821]'
+            }`}
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            <span>{t('nav.charts')}</span>
+          </button>
+          {onOpenWardrobe && (
+            <button
+              type="button"
+              onClick={onOpenWardrobe}
+              className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-[#141821] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Shirt className="w-3.5 h-3.5 text-[#00a2ff]" />
+              <span>{t('nav.avatar')}</span>
+            </button>
+          )}
+          {onOpenAnimationsStudio && (
+            <button
+              type="button"
+              onClick={onOpenAnimationsStudio}
+              className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold text-amber-200 hover:text-white hover:bg-[#141821] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Animations Studio"
+            >
+              <Clapperboard className="w-3.5 h-3.5 text-[#f59e0b]" />
+              <span>Animations Studio</span>
+            </button>
+          )}
+          {onOpenFriends && (
+            <button
+              type="button"
+              onClick={onOpenFriends}
+              className="relative flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-[#141821] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5 text-[#ff2a3c]" />
+              <span>{t('nav.connect')}</span>
+              {friendRequests.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded bg-[#ff2a3c] text-[10px] font-bold text-white">
+                  {friendRequests.length}
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('mine')}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'mine'
+                ? 'bg-white text-black'
+                : 'text-slate-300 hover:text-white hover:bg-[#141821]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{t('nav.myGames')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('studio')}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'studio'
+                ? 'bg-[#00a2ff] text-white'
+                : 'text-sky-300 hover:text-white hover:bg-[#141821]'
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Studio Hub & Team</span>
+          </button>
+        </nav>
+
+        {/* Mobile/Tablet 3-Tab Bar: For you / Charts / Studio Hub */}
+        <div className="grid grid-cols-3 border-t border-b border-[#202633] bg-[#0d0f14] md:hidden">
           {[
             { id: 'for_you' as const, label: t('nav.forYou') },
             { id: 'charts' as const, label: t('nav.topCharts') },
+            { id: 'studio' as const, label: 'Studio & Team' },
           ].map((tab) => {
             const active = activeTab === tab.id || (tab.id === 'for_you' && activeTab === 'mine');
             return (
@@ -655,7 +949,7 @@ export function GameLobby({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`py-2.5 text-xs sm:text-sm font-semibold text-center border-b-2 transition-colors cursor-pointer ${
+                className={`py-2.5 text-xs font-semibold text-center border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'border-[#00a2ff] text-white'
                     : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -697,8 +991,214 @@ export function GameLobby({
       {/* Main Scrollable Discovery Feed */}
       <main className="flex-1 overflow-y-auto safe-px pt-4 sm:pt-6 pb-20 md:pb-8">
         <div className="w-full max-w-[1600px] mx-auto space-y-7">
-          {/* 1) Roblox-style Friends / Connections Circle Row */}
-          {activeTab !== 'mine' && (
+          {/* STUDIO HUB & TEAM CREATE TAB */}
+          {activeTab === 'studio' && (
+            <div className="space-y-6">
+              <section className="rounded-2xl bg-[#0d0f14] border border-[#202633] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex items-start gap-3.5">
+                  <img
+                    src={KORABOX_STUDIO_LOGO}
+                    alt="KoraBox Studio"
+                    className="w-12 h-12 rounded-xl object-cover bg-white border border-[#ff2a3c]/60 shrink-0"
+                  />
+                  <div>
+                    <h1 className="text-lg sm:text-xl font-bold text-white">
+                      KoraBox Studio Hub & Team Create
+                    </h1>
+                    <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                      สร้างแมพใหม่จากเทมเพลตมาตรฐาน หรือเข้าร่วมทีมสร้างเกมแบบเรียลไทม์ด้วยรหัสเชิญ
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onCreateNew}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#00a2ff] to-[#ff2a3c] hover:brightness-110 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>สร้างแผนที่ว่าง (Blank Baseplate)</span>
+                  </button>
+                  {onOpenAnimationsStudio && (
+                    <button
+                      type="button"
+                      onClick={onOpenAnimationsStudio}
+                      className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#141821] hover:bg-[#1c2331] border border-amber-500/40 text-xs font-semibold text-amber-200 cursor-pointer"
+                    >
+                      <Clapperboard className="w-4 h-4 text-amber-400" />
+                      <span>Animations Studio</span>
+                    </button>
+                  )}
+                </div>
+              </section>
+
+              {/* Team Create Join & Invite Panel */}
+              <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-2xl bg-[#0d0f14] border border-[#202633] p-5 space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                    <Users className="w-4 h-4 text-[#00a2ff]" />
+                    <span>เข้าร่วมทีมสร้างเกมด้วยรหัสเชิญ (Join Team Create)</span>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    กรอกรหัสทีมที่เพื่อนส่งให้เพื่อเปิด Studio ร่วมสร้างแมพแบบเรียลไทม์ (การตั้งเวลาเปิดเกมและจำนวนผู้เล่นจะถูกคุมโดยหัวหน้าทีม)
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={teamInviteInput}
+                      onChange={(e) => setTeamInviteInput(e.target.value.toUpperCase())}
+                      placeholder="กรอกรหัสเชิญทีม เช่น KB8F2A"
+                      className="flex-1 bg-[#141821] border border-[#202633] focus:border-[#00a2ff] rounded-lg px-3 py-2 text-xs font-mono-num text-white uppercase outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={teamBusy}
+                      onClick={handleJoinTeamByCode}
+                      className="px-4 py-2 rounded-lg bg-[#00a2ff] hover:bg-[#1ab0ff] disabled:opacity-50 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+                    >
+                      {teamBusy ? 'กำลังเข้า...' : 'เข้าร่วมทีม'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-[#0d0f14] border border-[#202633] p-5 space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-white">
+                    <KeyRound className="w-4 h-4 text-[#ff2a3c]" />
+                    <span>สร้าง / จัดการรหัสเชิญสำหรับเกมของฉัน</span>
+                  </div>
+                  {myCreatedGames.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      ยังไม่มีเกมของคุณ กดสร้างแผนที่ใหม่ก่อนเพื่อรับรหัสเชิญทีม
+                    </p>
+                  ) : (
+                    <div className="space-y-2 max-h-36 overflow-y-auto pr-1">
+                      {myCreatedGames.map((proj) => (
+                        <div
+                          key={proj.id}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#141821] border border-[#202633]"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-white truncate">{proj.name}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {proj.objectCount} ชิ้นส่วน · สูงสุด {proj.maxPlayersPerServer ?? 12} คน
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={teamBusy}
+                              onClick={() => handleGenerateTeamInvite(proj.id, false)}
+                              className="px-2.5 py-1.5 rounded-md bg-[#00a2ff]/20 hover:bg-[#00a2ff]/30 border border-[#00a2ff]/40 text-[11px] font-semibold text-sky-200 cursor-pointer whitespace-nowrap"
+                            >
+                              เปิดรหัสเชิญ
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onEditLocal(proj.id)}
+                              className="px-2.5 py-1.5 rounded-md bg-[#202633] hover:bg-[#2a3242] text-[11px] text-slate-200 cursor-pointer whitespace-nowrap"
+                            >
+                              Studio
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {activeTeamInfo && (
+                    <div className="rounded-xl bg-[#11151d] border border-[#00a2ff]/40 p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="text-[11px] text-slate-400">
+                          รหัสเชิญทีม (หัวหน้าทีม: {activeTeamInfo.leaderName})
+                        </div>
+                        <div className="text-sm font-mono-num font-bold tracking-wider text-sky-300">
+                          {activeTeamInfo.inviteCode}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard?.writeText(activeTeamInfo.inviteCode);
+                              onToast?.(`คัดลอกรหัสเชิญ ${activeTeamInfo.inviteCode} แล้ว`);
+                            } catch {
+                              onToast?.(`รหัสเชิญทีม: ${activeTeamInfo.inviteCode}`);
+                            }
+                          }}
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#00a2ff] hover:bg-[#1ab0ff] text-[11px] font-semibold text-white cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>คัดลอก</span>
+                        </button>
+                        {activeTeamInfo.leaderId === (authUser?.id || creator.id) && activeTeamProjectId && (
+                          <button
+                            type="button"
+                            disabled={teamBusy}
+                            onClick={() => handleGenerateTeamInvite(activeTeamProjectId, true)}
+                            title="สร้างรหัสเชิญใหม่"
+                            className="p-1.5 rounded-md bg-[#141821] hover:bg-[#1c2331] border border-[#202633] text-slate-300 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Studio Starter Templates Gallery */}
+              <section className="space-y-3">
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#00a2ff]" />
+                  <span>แม่แบบสำหรับสร้างเกมใหม่ (Starter Templates)</span>
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {starterGames.map((tpl) => {
+                    const displayTitle = localizeGameTitle(tpl.id, tpl.name, language);
+                    const displayDesc = localizeGameDescription(
+                      tpl.id,
+                      tpl.description || t('lobby.officialDesc'),
+                      language
+                    );
+                    return (
+                      <div
+                        key={tpl.id}
+                        className="rounded-xl bg-[#0d0f14] border border-[#202633] overflow-hidden flex flex-col"
+                      >
+                        <div className="aspect-[16/9] bg-black overflow-hidden">
+                          <img
+                            src={tpl.thumbnail || THUMB_BLANK}
+                            alt={displayTitle}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+                          <div>
+                            <div className="text-sm font-bold text-white truncate">{displayTitle}</div>
+                            <p className="text-[11px] text-slate-400 line-clamp-2 mt-1">{displayDesc}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onCreateFromTemplate ? onCreateFromTemplate(tpl) : onCreateNew()
+                            }
+                            className="w-full py-2 px-3 rounded-lg bg-[#141821] hover:bg-[#00a2ff] border border-[#00a2ff]/40 text-xs font-semibold text-white transition-colors cursor-pointer"
+                          >
+                            ใช้แม่แบบนี้สร้างเกมของฉัน
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* 1) Friends / Connections Circle Row */}
+          {activeTab !== 'mine' && activeTab !== 'studio' && (
             <section className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-1.5">
@@ -763,7 +1263,7 @@ export function GameLobby({
                   </button>
                 )}
 
-                {/* Real Friend Circles (Head + Upper Torso Bust) */}
+                {/* Real Friend Circles */}
                 {friends.map((friend) => {
                   const isOnline = friend.status === 'online' || friend.status === 'ingame';
                   return (
@@ -805,8 +1305,8 @@ export function GameLobby({
             </section>
           )}
 
-          {/* 2) Roblox-style "Recommended For You" Featured Hero + 2-col Grid (For You / Charts) */}
-          {activeTab !== 'mine' && heroGame && (
+          {/* 2) Featured Hero + 2-col Grid (For You / Charts) */}
+          {activeTab !== 'mine' && activeTab !== 'studio' && heroGame && (
             <section className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h1 className="text-lg sm:text-xl font-bold text-white">
@@ -827,7 +1327,7 @@ export function GameLobby({
                   />
                 </div>
 
-                {/* Secondary 2-column Pair Grid next to Featured on Desktop / below on Mobile */}
+                {/* Secondary 2-column Pair Grid */}
                 {secondarySpotlights.length > 0 && (
                   <div className="lg:col-span-6 grid grid-cols-2 gap-3 sm:gap-4">
                     {secondarySpotlights.map((item) => (
@@ -846,75 +1346,141 @@ export function GameLobby({
             </section>
           )}
 
-          {/* 3) Roblox-style "Continue / My Games" Horizontal Square Row */}
-          <GameShelfRow
-            title={activeTab === 'mine' ? t('nav.myGames') : t('lobby.continueAndMine')}
-            icon={
-              <img
-                src={KORABOX_STUDIO_LOGO}
-                alt=""
-                className="w-5 h-5 rounded object-cover bg-white shrink-0"
-              />
-            }
-            count={savedOnly.length}
-          >
-            {/* Create New Studio Square Tile (KS Logo) */}
-            <button
-              type="button"
-              onClick={onCreateNew}
-              className="group w-[124px] sm:w-[152px] lg:w-[172px] shrink-0 snap-start text-left flex flex-col gap-2 cursor-pointer"
+          {/* 3A) SEPARATE ROW: Recently Played Games (เล่นล่าสุด) */}
+          {activeTab !== 'mine' && activeTab !== 'studio' && recentPlayedFiltered.length > 0 && (
+            <GameShelfRow
+              title="เล่นล่าสุด (Recently Played)"
+              icon={<Clock className="w-4 h-4 text-emerald-400 shrink-0" />}
+              count={recentPlayedFiltered.length}
             >
-              <div className="aspect-square w-full rounded-xl border border-dashed border-[#00a2ff]/60 group-hover:border-[#ff2a3c] bg-white overflow-hidden relative flex flex-col items-center justify-center transition-all shadow-sm group-hover:shadow-lg group-hover:shadow-[#ff2a3c]/20">
+              {recentPlayedFiltered.map((entry) => (
+                <SquareGameTile
+                  key={`recent_${entry.id}`}
+                  name={localizeGameTitle(entry.id, entry.name, language)}
+                  thumbnail={entry.thumbnail || THUMB_BLANK}
+                  playerCount={getPlayerCount(entry.id)}
+                  subtitle={entry.ownerName}
+                  onClick={() => handlePlayRecentEntry(entry)}
+                />
+              ))}
+            </GameShelfRow>
+          )}
+
+          {/* 3B) SEPARATE ROW: My Created Games (เกมที่ฉันสร้าง) */}
+          {activeTab !== 'studio' && (
+            <GameShelfRow
+              title={activeTab === 'mine' ? t('nav.myGames') : 'เกมที่ฉันสร้าง (My Created Games)'}
+              icon={
                 <img
                   src={KORABOX_STUDIO_LOGO}
-                  alt="KoraBox Studio"
-                  className="w-full h-full object-contain p-2 transition-transform duration-300 group-hover:scale-105"
+                  alt=""
+                  className="w-5 h-5 rounded object-cover bg-white shrink-0"
                 />
-                <span className="absolute bottom-2 inset-x-2 py-1 rounded-lg bg-black/85 text-[11px] font-bold text-white flex items-center justify-center gap-1 border border-[#00a2ff]/60">
-                  <Plus className="w-3.5 h-3.5 text-[#00a2ff]" />
-                  <span>{t('lobby.newCreate')}</span>
-                </span>
-              </div>
-              <div className="px-0.5 space-y-0.5">
-                <div className="text-[13px] sm:text-sm font-semibold text-white truncate group-hover:text-[#00a2ff] transition-colors">
-                  KoraBox Studio
+              }
+              count={myCreatedGames.length}
+            >
+              {/* Create New Studio Square Tile */}
+              <button
+                type="button"
+                onClick={onCreateNew}
+                className="group w-[124px] sm:w-[152px] lg:w-[172px] shrink-0 snap-start text-left flex flex-col gap-2 cursor-pointer"
+              >
+                <div className="aspect-square w-full rounded-xl border border-dashed border-[#00a2ff]/60 group-hover:border-[#ff2a3c] bg-white overflow-hidden relative flex flex-col items-center justify-center transition-all shadow-sm group-hover:shadow-lg group-hover:shadow-[#ff2a3c]/20">
+                  <img
+                    src={KORABOX_STUDIO_LOGO}
+                    alt="KoraBox Studio"
+                    className="w-full h-full object-contain p-2 transition-transform duration-300 group-hover:scale-105"
+                  />
+                  <span className="absolute bottom-2 inset-x-2 py-1 rounded-lg bg-black/85 text-[11px] font-bold text-white flex items-center justify-center gap-1 border border-[#00a2ff]/60">
+                    <Plus className="w-3.5 h-3.5 text-[#00a2ff]" />
+                    <span>{t('lobby.newCreate')}</span>
+                  </span>
                 </div>
-                <div className="text-xs text-slate-400">{t('lobby.openStudioSub')}</div>
-              </div>
-            </button>
+                <div className="px-0.5 space-y-0.5">
+                  <div className="text-[13px] sm:text-sm font-semibold text-white truncate group-hover:text-[#00a2ff] transition-colors">
+                    KoraBox Studio
+                  </div>
+                  <div className="text-xs text-slate-400">{t('lobby.openStudioSub')}</div>
+                </div>
+              </button>
 
-            {savedOnly.map((item) => {
-              const owned = checkOwned(item.ownerId);
-              const displayTitle = localizeGameTitle(item.id, item.name, language);
-              return (
-                <SquareGameTile
-                  key={item.id}
-                  name={displayTitle}
-                  thumbnail={item.thumbnail || THUMB_BLANK}
-                  playerCount={getPlayerCount(item.id)}
-                  onClick={() =>
-                    setSelectedDetail({
-                      kind: 'local',
-                      id: item.id,
-                      name: displayTitle,
-                      description: owned
-                        ? t('lobby.localOwnedDesc')
-                        : t('lobby.localOtherDesc'),
-                      ownerName: item.ownerName || (owned ? creator.name : 'Creator'),
-                      thumbnail: item.thumbnail || THUMB_BLANK,
-                      maxPlayers:
-                        liveRooms.get(item.id)?.maxPlayers ?? item.maxPlayersPerServer ?? 12,
-                      owned,
-                      raw: item,
-                    })
-                  }
-                />
-              );
-            })}
-          </GameShelfRow>
+              {myCreatedGames.map((item) => {
+                const displayTitle = localizeGameTitle(item.id, item.name, language);
+                return (
+                  <SquareGameTile
+                    key={item.id}
+                    name={displayTitle}
+                    thumbnail={item.thumbnail || THUMB_BLANK}
+                    playerCount={getPlayerCount(item.id)}
+                    onClick={() =>
+                      setSelectedDetail({
+                        kind: 'local',
+                        id: item.id,
+                        name: displayTitle,
+                        description: t('lobby.localOwnedDesc'),
+                        ownerName: item.ownerName || creator.name,
+                        thumbnail: item.thumbnail || THUMB_BLANK,
+                        maxPlayers:
+                          liveRooms.get(item.id)?.maxPlayers ?? item.maxPlayersPerServer ?? 12,
+                        owned: true,
+                        isReleased: true,
+                        raw: item,
+                      })
+                    }
+                  />
+                );
+              })}
+            </GameShelfRow>
+          )}
 
-          {/* 4) Horizontal Square Shelf: All Official & Template Experiences */}
-          {activeTab !== 'mine' && (
+          {/* 4) Horizontal Square Shelf: Online Published Games by Other Creators (with Release Countdown) */}
+          {activeTab !== 'mine' && activeTab !== 'studio' && filteredWebGames.length > 0 && onPlayPublishedWeb && (
+            <GameShelfRow
+              title={t('lobby.onlineCreators')}
+              icon={<Globe className="w-4 h-4 text-[#00a2ff] shrink-0" />}
+              count={filteredWebGames.length}
+            >
+              {filteredWebGames.map((g) => {
+                const displayTitle = localizeGameTitle(g.id, g.name, language);
+                const displayDesc = localizeGameDescription(
+                  g.id,
+                  g.description || t('lobby.webDesc'),
+                  language
+                );
+                const owned = checkOwned(g.ownerId);
+                const released = g.isReleased !== false;
+                const lockedText = !released && !owned ? formatReleaseCountdown(g.releaseAt) : null;
+                return (
+                  <SquareGameTile
+                    key={g.id}
+                    name={displayTitle}
+                    thumbnail={g.thumbnail || THUMB_BLANK}
+                    playerCount={getPlayerCount(g.id)}
+                    subtitle={g.ownerName}
+                    lockedReleaseText={lockedText}
+                    onClick={() =>
+                      setSelectedDetail({
+                        kind: 'web',
+                        id: g.id,
+                        name: displayTitle,
+                        description: displayDesc,
+                        ownerName: g.ownerName || 'KoraBox Creator',
+                        thumbnail: g.thumbnail || THUMB_BLANK,
+                        maxPlayers: liveRooms.get(g.id)?.maxPlayers ?? g.maxPlayersPerServer ?? 12,
+                        owned,
+                        isReleased: released,
+                        releaseAt: g.releaseAt,
+                        raw: g,
+                      })
+                    }
+                  />
+                );
+              })}
+            </GameShelfRow>
+          )}
+
+          {/* 5) Horizontal Square Shelf: Official & Template Experiences */}
+          {activeTab !== 'mine' && activeTab !== 'studio' && (
             <GameShelfRow title={t('lobby.allExperiences')} count={filteredStarters.length}>
               {filteredStarters.map((game) => {
                 const displayTitle = localizeGameTitle(game.id, game.name, language);
@@ -942,46 +1508,8 @@ export function GameLobby({
                           game.systems.chat.maxPlayersPerServer ??
                           12,
                         owned: false,
+                        isReleased: true,
                         raw: game,
-                      })
-                    }
-                  />
-                );
-              })}
-            </GameShelfRow>
-          )}
-
-          {/* 5) Horizontal Square Shelf: Online Published Web Games */}
-          {activeTab !== 'mine' && filteredWebGames.length > 0 && onPlayPublishedWeb && (
-            <GameShelfRow
-              title={t('lobby.onlineCreators')}
-              icon={<Globe className="w-4 h-4 text-[#00a2ff] shrink-0" />}
-              count={filteredWebGames.length}
-            >
-              {filteredWebGames.map((g) => {
-                const displayTitle = localizeGameTitle(g.id, g.name, language);
-                const displayDesc = localizeGameDescription(
-                  g.id,
-                  g.description || t('lobby.webDesc'),
-                  language
-                );
-                return (
-                  <SquareGameTile
-                    key={g.id}
-                    name={displayTitle}
-                    thumbnail={g.thumbnail || THUMB_BLANK}
-                    playerCount={getPlayerCount(g.id)}
-                    onClick={() =>
-                      setSelectedDetail({
-                        kind: 'web',
-                        id: g.id,
-                        name: displayTitle,
-                        description: displayDesc,
-                        ownerName: g.ownerName || 'KoraBox Creator',
-                        thumbnail: g.thumbnail || THUMB_BLANK,
-                        maxPlayers: liveRooms.get(g.id)?.maxPlayers ?? g.maxPlayersPerServer ?? 12,
-                        owned: checkOwned(g.ownerId),
-                        raw: g,
                       })
                     }
                   />
@@ -1145,23 +1673,32 @@ export function GameLobby({
                     </p>
                   </div>
 
-                  {/* Primary Play Button + Owner Studio Actions */}
+                  {/* Primary Play Button + Scheduled Countdown Lock + Owner Studio Actions */}
                   <div className="space-y-2.5 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = selectedDetail;
-                        setSelectedDetail(null);
-                        if (target.kind === 'starter') onPlayStarter(target.raw);
-                        else if (target.kind === 'local') onPlayLocal(target.id);
-                        else if (target.kind === 'web' && onPlayPublishedWeb)
-                          onPlayPublishedWeb(target.id);
-                      }}
-                      className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#00a2ff] hover:bg-[#1ab0ff] text-white text-sm font-bold transition-colors cursor-pointer shadow-lg shadow-[#00a2ff]/25"
-                    >
-                      <Play className="w-5 h-5 fill-current" />
-                      <span>{t('lobby.playGame')}</span>
-                    </button>
+                    {selectedDetail.kind === 'web' && !selectedDetail.isReleased && !selectedDetail.owned ? (
+                      <div className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-bold">
+                        <Clock className="w-4 h-4 shrink-0" />
+                        <span>
+                          ยังไม่ถึงเวลาเปิดให้เล่น ({formatReleaseCountdown(selectedDetail.releaseAt)})
+                        </span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = selectedDetail;
+                          setSelectedDetail(null);
+                          if (target.kind === 'starter') onPlayStarter(target.raw);
+                          else if (target.kind === 'local') onPlayLocal(target.id);
+                          else if (target.kind === 'web' && onPlayPublishedWeb)
+                            onPlayPublishedWeb(target.id);
+                        }}
+                        className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#00a2ff] hover:bg-[#1ab0ff] text-white text-sm font-bold transition-colors cursor-pointer shadow-lg shadow-[#00a2ff]/25"
+                      >
+                        <Play className="w-5 h-5 fill-current" />
+                        <span>{t('lobby.playGame')}</span>
+                      </button>
+                    )}
 
                     {selectedDetail.kind === 'local' && selectedDetail.owned ? (
                       <div className="flex flex-wrap items-center gap-2">

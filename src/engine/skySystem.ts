@@ -3,6 +3,7 @@ import type { LightingSettings, SkyPreset } from './types.ts';
 
 export interface ResolvedLighting {
   skyPreset: SkyPreset;
+  mode: 'basic' | 'realistic';
   skyTopColor: string;
   skyHorizonColor: string;
   skyBottomColor: string;
@@ -18,16 +19,60 @@ export interface ResolvedLighting {
   groundBounceColor: string;
   rimColor: string;
   rimIntensity: number;
+  rimEnabled: boolean;
   envIntensity: number;
   exposure: number;
   fogEnabled: boolean;
+  fogMode: 'none' | 'exp2' | 'linear';
+  fogNear: number;
+  fogFar: number;
   fogColor: string;
   fogDensity: number;
+  volumetricFog: boolean;
+  volumetricDensity: number;
+  volumetricColor: string;
+  lightColorTint: string;
+  ambientTint: string;
   shadowEnabled: boolean;
   shadowSoftness: number;
+  shadowMapResolution: number;
+  shadowBias: number;
+  shadowNormalBias: number;
+  shadowDistance: number;
+  toneMappingMode: 'aces' | 'agx' | 'reinhard' | 'cineon' | 'linear';
+  contrast: number;
+  saturation: number;
+  warmth: number;
+  specularBoost: number;
+  skyReflections: boolean;
 }
 
-export interface SkyPresetDefinition extends Omit<ResolvedLighting, 'shadowEnabled' | 'shadowSoftness'> {
+export interface SkyPresetDefinition
+  extends Omit<
+    ResolvedLighting,
+    | 'mode'
+    | 'shadowEnabled'
+    | 'shadowSoftness'
+    | 'shadowMapResolution'
+    | 'shadowBias'
+    | 'shadowNormalBias'
+    | 'shadowDistance'
+    | 'toneMappingMode'
+    | 'fogMode'
+    | 'fogNear'
+    | 'fogFar'
+    | 'volumetricFog'
+    | 'volumetricDensity'
+    | 'volumetricColor'
+    | 'lightColorTint'
+    | 'ambientTint'
+    | 'rimEnabled'
+    | 'contrast'
+    | 'saturation'
+    | 'warmth'
+    | 'specularBoost'
+    | 'skyReflections'
+  > {
   id: Exclude<SkyPreset, 'custom'>;
   label: string;
 }
@@ -196,8 +241,28 @@ export function resolveLightingFromSettings(l: LightingSettings): ResolvedLighti
       : 'day';
   const base = SKY_PRESETS.find((p) => p.id === legacyPresetId) ?? SKY_PRESETS[0];
 
+  const mode: 'basic' | 'realistic' = l.mode === 'realistic' ? 'realistic' : 'basic';
+  const isReal = mode === 'realistic';
+  const sunCol = new THREE.Color(l.sunColor ?? base.sunColor);
+  const rimCol = new THREE.Color(l.rimColor ?? base.rimColor);
+  const ambCol = new THREE.Color(l.ambientColor ?? base.ambientColor);
+  const bounceCol = new THREE.Color(l.groundBounceColor ?? base.groundBounceColor);
+  const lightTintHex = l.lightColorTint && /^#[0-9a-fA-F]{6}$/.test(l.lightColorTint) ? l.lightColorTint : '#ffffff';
+  const ambientTintHex = l.ambientTint && /^#[0-9a-fA-F]{6}$/.test(l.ambientTint) ? l.ambientTint : '#ffffff';
+  if (lightTintHex.toLowerCase() !== '#ffffff') {
+    const tint = new THREE.Color(lightTintHex);
+    sunCol.multiply(tint);
+    rimCol.multiply(tint);
+  }
+  if (ambientTintHex.toLowerCase() !== '#ffffff') {
+    const aTint = new THREE.Color(ambientTintHex);
+    ambCol.multiply(aTint);
+    bounceCol.multiply(aTint);
+  }
+
   return {
     skyPreset: l.skyPreset ?? base.id,
+    mode,
     skyTopColor: l.skyTopColor ?? base.skyTopColor,
     skyHorizonColor: l.skyHorizonColor ?? base.skyHorizonColor,
     skyBottomColor: l.skyBottomColor ?? base.skyBottomColor,
@@ -206,20 +271,39 @@ export function resolveLightingFromSettings(l: LightingSettings): ResolvedLighti
     sunDiscSize: l.sunDiscSize ?? base.sunDiscSize,
     clockTime: l.clockTime ?? base.clockTime,
     sunAzimuth: l.sunAzimuth ?? base.sunAzimuth,
-    brightness: l.brightness ?? base.brightness,
-    sunColor: l.sunColor ?? base.sunColor,
-    ambientColor: l.ambientColor ?? base.ambientColor,
-    ambientIntensity: l.ambientIntensity ?? base.ambientIntensity,
-    groundBounceColor: l.groundBounceColor ?? base.groundBounceColor,
-    rimColor: l.rimColor ?? base.rimColor,
-    rimIntensity: l.rimIntensity ?? base.rimIntensity,
-    envIntensity: l.envIntensity ?? base.envIntensity,
-    exposure: l.exposure ?? base.exposure,
+    brightness: l.brightness ?? (isReal ? base.brightness * 1.15 : base.brightness),
+    sunColor: `#${sunCol.getHexString()}`,
+    ambientColor: `#${ambCol.getHexString()}`,
+    ambientIntensity: l.ambientIntensity ?? (isReal ? base.ambientIntensity * 0.92 : base.ambientIntensity),
+    groundBounceColor: `#${bounceCol.getHexString()}`,
+    rimColor: `#${rimCol.getHexString()}`,
+    rimIntensity: l.rimIntensity ?? (isReal ? base.rimIntensity * 1.25 : base.rimIntensity),
+    rimEnabled: l.rimEnabled !== false,
+    envIntensity: l.envIntensity ?? (isReal ? Math.max(base.envIntensity, 1.15) : base.envIntensity),
+    exposure: l.exposure ?? (isReal ? base.exposure * 1.04 : base.exposure),
     fogEnabled: l.fogEnabled ?? (l.fogDensity > 0),
+    fogMode: l.fogMode ?? (l.fogEnabled === false ? 'none' : 'exp2'),
+    fogNear: l.fogNear ?? 35,
+    fogFar: l.fogFar ?? 220,
     fogColor: l.fogColor ?? base.fogColor,
     fogDensity: l.fogDensity ?? base.fogDensity,
+    volumetricFog: l.volumetricFog ?? isReal,
+    volumetricDensity: l.volumetricDensity ?? (isReal ? 0.35 : 0),
+    volumetricColor: l.volumetricColor ?? l.fogColor ?? base.skyHorizonColor,
+    lightColorTint: lightTintHex,
+    ambientTint: ambientTintHex,
     shadowEnabled: l.shadowEnabled !== false,
-    shadowSoftness: l.shadowSoftness ?? 2.0,
+    shadowSoftness: l.shadowSoftness ?? (isReal ? 1.45 : 1.8),
+    shadowMapResolution: l.shadowMapResolution ?? (isReal ? 2048 : 1024),
+    shadowBias: l.shadowBias ?? (isReal ? -0.00018 : -0.0004),
+    shadowNormalBias: l.shadowNormalBias ?? (isReal ? 0.014 : 0.02),
+    shadowDistance: l.shadowDistance ?? (isReal ? 32 : 24),
+    toneMappingMode: l.toneMappingMode ?? 'aces',
+    contrast: l.contrast ?? (isReal ? 1.06 : 1.0),
+    saturation: l.saturation ?? (isReal ? 1.08 : 1.0),
+    warmth: l.warmth ?? 0,
+    specularBoost: l.specularBoost ?? (isReal ? 1.2 : 1.0),
+    skyReflections: l.skyReflections ?? isReal,
   };
 }
 

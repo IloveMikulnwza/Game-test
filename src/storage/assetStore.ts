@@ -1,7 +1,10 @@
+import { registerCustomNumericAsset } from '../engine/assetIds.ts';
+
 export type ImportedAssetKind = 'image' | 'audio' | 'model';
 
 export interface ImportedAssetRecord {
   id: string;
+  numericId?: number;
   kind: ImportedAssetKind;
   name: string;
   fileName: string;
@@ -13,6 +16,7 @@ export interface ImportedAssetRecord {
 
 export interface ImportedAssetSummary {
   id: string;
+  numericId: number;
   kind: ImportedAssetKind;
   name: string;
   fileName: string;
@@ -85,8 +89,10 @@ export async function saveImportedAsset(
 
   const baseName = file.name.replace(/\.[^/.]+$/, '').slice(0, 48) || 'Asset';
   const id = `ast_${kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const numericId = registerCustomNumericAsset(id, kind, baseName);
   const record: ImportedAssetRecord = {
     id,
+    numericId,
     kind,
     name: baseName,
     fileName: file.name.slice(0, 96),
@@ -106,9 +112,9 @@ export async function saveImportedAsset(
     });
     db.close();
     objectUrlCache.set(id, URL.createObjectURL(file));
-    const { blob: _ignored, ...summary } = record;
+    const { blob: _ignored, ...rest } = record;
     void _ignored;
-    return { ok: true, asset: summary };
+    return { ok: true, asset: { ...rest, numericId } };
   } catch {
     return { ok: false, error: 'บันทึกไฟล์ลงคลังในเครื่องไม่สำเร็จ' };
   }
@@ -128,7 +134,8 @@ export async function listImportedAssets(): Promise<ImportedAssetSummary[]> {
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
       .map(({ blob: _b, ...summary }) => {
         void _b;
-        return summary;
+        const numericId = registerCustomNumericAsset(summary.id, summary.kind, summary.name, summary.numericId);
+        return { ...summary, numericId };
       });
   } catch {
     return [];

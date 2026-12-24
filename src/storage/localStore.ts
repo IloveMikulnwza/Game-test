@@ -59,6 +59,8 @@ function toSignedPackage(project: ProjectPackage): ProjectPackage {
     lighting: project.lighting,
     quality: project.quality,
     graphicsLevel: project.graphicsLevel,
+    ...(project.experience ? { experience: project.experience } : {}),
+    ...(project.teamCreate ? { teamCreate: project.teamCreate } : {}),
   });
 }
 
