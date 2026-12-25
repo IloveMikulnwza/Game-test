@@ -128,9 +128,19 @@ export type PartEffectType =
   | 'fire'
   | 'smoke'
   | 'sparkles'
+  | 'explosion'
   | 'beam'
   | 'volumetric_cone'
   | 'highlight';
+
+export type PartEffectDirection =
+  | 'up'
+  | 'down'
+  | 'forward'
+  | 'back'
+  | 'left'
+  | 'right'
+  | 'outward';
 
 export interface PartEffectConfig {
   id: string;
@@ -140,10 +150,17 @@ export interface PartEffectConfig {
   secondaryColor?: string;
   intensity?: number;
   size: number;
+  sizeStart?: number;
+  sizeMid?: number;
+  sizeEnd?: number;
   rate: number; // particles/sec or intensity
   speed: number;
   opacity?: number;
   lifetime?: number;
+  spawnDistance?: number;
+  spread?: number;
+  direction?: PartEffectDirection;
+  offset?: Vec3;
   lightEmission?: number;
 }
 
@@ -210,6 +227,12 @@ export interface SceneObject {
   triggerTag?: string;
   itemName?: string;
   itemColor?: string;
+  isTool?: boolean;
+  toolKind?: 'generic' | 'flashlight';
+  toolGripOffset?: Vec3; // hand grip offset relative to right hand
+  toolGripRotation?: Vec3; // hand grip rotation in degrees
+  toolGripScale?: number; // scale multiplier when held
+  toolHideOnPickup?: boolean; // hide world pickup when collected
   instancedGroup?: string;
   humanoid?: HumanoidConfig;
   negate?: boolean;
@@ -290,6 +313,10 @@ export interface LightingSettings {
   volumetricFog?: boolean;
   volumetricDensity?: number;
   volumetricColor?: string;
+  godRaysEnabled?: boolean;
+  godRaysIntensity?: number;
+  godRaysThreshold?: number; // min luminance difference (source - local) required to emit shafts (default 2.0)
+  godRaysDustMotes?: boolean;
   lightColorTint?: string;
   ambientTint?: string;
   shadowSoftness?: number;
@@ -323,6 +350,8 @@ export interface CameraPlayerSystemConfig {
   maxZoom: number;
   firstPersonOnly: boolean;
   allowFirstPersonZoom?: boolean;
+  trueFirstPerson?: boolean;
+  headBobbing?: boolean;
   cameraCollision?: boolean;
   showNameplates: boolean;
   avatarScale: number;
@@ -343,6 +372,7 @@ export interface InventorySystemConfig {
   maxSlots: number;
   allowDrop: boolean;
   stackLimit: number;
+  starterFlashlight?: boolean;
   currencyName?: string;
   startingCurrency?: number;
 }
@@ -392,6 +422,9 @@ export interface InventoryItem {
   name: string;
   color: string;
   count: number;
+  toolKind?: 'generic' | 'flashlight';
+  sourceObjectId?: string;
+  sourceObject?: SceneObject;
 }
 
 export type LogicNodeKind =
@@ -464,6 +497,7 @@ export interface TeamCreateConfig {
   inviteCode: string;
   leaderId: string;
   leaderName: string;
+  allowedUsernames?: string[];
   members?: TeamCreateMember[];
 }
 
@@ -475,6 +509,78 @@ export interface SavedAccountEntry {
   rememberedPassword?: string;
   outfitSnapshot?: AvatarOutfitConfig;
   lastUsedAt: number;
+}
+
+export type GuiElementType =
+  | 'frame'
+  | 'label'
+  | 'button'
+  | 'image'
+  | 'progressbar'
+  | 'input';
+
+export type GuiAnchor =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'middle-left'
+  | 'center'
+  | 'middle-right'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right';
+
+export type GuiActionType =
+  | 'none'
+  | 'emit_event'
+  | 'add_score'
+  | 'heal'
+  | 'damage'
+  | 'respawn'
+  | 'play_sound'
+  | 'toggle_gui'
+  | 'notify';
+
+export interface GuiElement {
+  id: string;
+  name: string;
+  type: GuiElementType;
+  visible: boolean;
+  zIndex: number;
+  anchor: GuiAnchor;
+  x: number; // px offset from anchor
+  y: number; // px offset from anchor
+  width: number; // px (or % when widthUnit === '%')
+  height: number; // px (or % when heightUnit === '%')
+  widthUnit?: 'px' | '%';
+  heightUnit?: 'px' | '%';
+  rotation?: number; // deg
+  opacity: number; // 0..1
+  paddingX?: number;
+  paddingY?: number;
+  text?: string;
+  placeholder?: string;
+  imageUrl?: string;
+  fontSize?: number;
+  fontWeight?: 'normal' | 'medium' | 'semibold' | 'bold' | 'extrabold';
+  textAlign?: 'left' | 'center' | 'right';
+  textColor?: string;
+  backgroundColor?: string;
+  backgroundGradientTo?: string;
+  hoverColor?: string;
+  borderColor?: string;
+  borderWidth?: number;
+  borderStyle?: 'solid' | 'dashed' | 'dotted' | 'none';
+  borderRadius?: number;
+  shadow?: boolean;
+  backdropBlur?: boolean;
+  progressValue?: number; // 0..100
+  progressColor?: string;
+  actionType?: GuiActionType;
+  actionEventName?: string;
+  actionValue?: string;
+  actionTargetGuiId?: string;
+  showInPlay?: boolean;
 }
 
 export interface ProjectPackage {
@@ -491,6 +597,7 @@ export interface ProjectPackage {
   scriptLanguage?: ScriptLanguage;
   animations?: AnimationClip[];
   playerAnimations?: PlayerAnimationSlots;
+  guis?: GuiElement[];
   objects: SceneObject[];
   nodes: LogicNode[];
   edges: LogicEdge[];
@@ -511,7 +618,7 @@ export interface GraphicsProfile {
   viewDistance: number;
   fogMultiplier: number;
   shadowsEnabled: boolean;
-  shadowMapSize: 512 | 1024 | 2048;
+  shadowMapSize: 1024 | 2048 | 4096;
   exposureBoost: number;
   rimMultiplier: number;
 }
@@ -522,8 +629,8 @@ export function deriveGraphicsProfile(level: number): GraphicsProfile {
   const pixelScale = Number((0.65 + t * 1.35).toFixed(2)); // 0.65x..2.00x
   const viewDistance = Math.round(70 + t * 410); // 70m..480m
   const fogMultiplier = Number((1.9 - t * 1.3).toFixed(2)); // heavier fog close at low, clear far at high
-  const shadowsEnabled = clamped >= 4;
-  const shadowMapSize: 512 | 1024 | 2048 = clamped >= 9 ? 2048 : clamped >= 6 ? 1024 : 512;
+  const shadowsEnabled = clamped >= 3;
+  const shadowMapSize: 1024 | 2048 | 4096 = clamped >= 8 ? 4096 : clamped >= 4 ? 2048 : 1024;
   const activeQuality: 'low' | 'medium' | 'high' = clamped <= 3 ? 'low' : clamped <= 7 ? 'medium' : 'high';
   const tierLabel = clamped <= 3 ? 'ประหยัด' : clamped <= 7 ? 'สมดุล' : 'ละเอียด';
   const exposureBoost = Number((0.92 + t * 0.2).toFixed(2));
@@ -807,8 +914,8 @@ export interface AuthUser {
 }
 
 export type AppViewMode = 'lobby' | 'playing' | 'editor' | 'animations-studio';
-export type WorkspaceMode = 'scene' | 'nodes' | 'code' | 'ai' | 'systems';
-export type StudioRibbonTab = 'home' | 'model' | 'logic' | 'ai' | 'systems';
+export type WorkspaceMode = 'scene' | 'nodes' | 'code' | 'gui' | 'ai' | 'systems';
+export type StudioRibbonTab = 'home' | 'model' | 'logic' | 'gui' | 'ai' | 'systems';
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
 
 export interface LockedSubsystemInfo {

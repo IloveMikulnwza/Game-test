@@ -503,7 +503,9 @@ export function AnimationsStudio({
   const [onionOpacity, setOnionOpacity] = useState(0.24);
   const [showMotionPath, setShowMotionPath] = useState(true);
   const [dockTab, setDockTab] = useState<'dopesheet' | 'graph' | 'json'>('dopesheet');
-  const [dockHeight, setDockHeight] = useState(236);
+  const [dockHeight, setDockHeight] = useState(() =>
+    typeof window !== 'undefined' && window.innerHeight < 520 ? 148 : 228
+  );
   const [timeDisplayMode, setTimeDisplayMode] = useState<'frames' | 'seconds'>('frames');
   const [showPresetMenu, setShowPresetMenu] = useState(false);
   const [hiddenBones, setHiddenBones] = useState<Set<string>>(() => new Set());
@@ -513,8 +515,44 @@ export function AnimationsStudio({
   const [activeEventFlash, setActiveEventFlash] = useState<string | null>(null);
   const [draggingKfIndex, setDraggingKfIndex] = useState<number | null>(null);
   const [selectedKfIndex, setSelectedKfIndex] = useState<number | null>(null);
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
+  const [viewportSize, setViewportSize] = useState(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    h: typeof window !== 'undefined' ? window.innerHeight : 720,
+  }));
+  const isCompactWidth = viewportSize.w < 1024;
+  const isShortHeight = viewportSize.h < 520;
+  const [leftOpen, setLeftOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [rightOpen, setRightOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const presetBtnRef = useRef<HTMLButtonElement>(null);
+  const [presetMenuPos, setPresetMenuPos] = useState<{ left: number; top: number } | null>(null);
+
+  useEffect(() => {
+    const onWinResize = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setViewportSize({ w, h });
+      if (w < 1024) {
+        setShowPresetMenu(false);
+      }
+    };
+    window.addEventListener('resize', onWinResize);
+    window.addEventListener('orientationchange', onWinResize);
+    return () => {
+      window.removeEventListener('resize', onWinResize);
+      window.removeEventListener('orientationchange', onWinResize);
+    };
+  }, []);
+
+  const effectiveDockHeight = useMemo(() => {
+    const maxAllowed = isShortHeight
+      ? Math.max(120, Math.floor(viewportSize.h * 0.36))
+      : Math.max(160, Math.floor(viewportSize.h * 0.42));
+    return Math.max(120, Math.min(dockHeight, maxAllowed));
+  }, [dockHeight, isShortHeight, viewportSize.h]);
 
   // Undo / Redo history stacks (up to 60 snapshots)
   const [undoStack, setUndoStack] = useState<AnimationClip[][]>([]);
@@ -1765,41 +1803,42 @@ export function AnimationsStudio({
         onChange={handleImportFile}
       />
 
-      {/* TOP BLENDER-STYLE MENU BAR */}
-      <header className="h-11 shrink-0 flex items-center justify-between gap-2 px-3 bg-[#222327] border-b border-[#34363c] text-xs">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* TOP BLENDER-STYLE MENU BAR (single-row scrollable on compact viewports) */}
+      <header className="h-10 sm:h-11 shrink-0 flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 bg-[#222327] border-b border-[#34363c] text-xs overflow-x-auto whitespace-nowrap">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={onBack}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] text-slate-100 cursor-pointer shrink-0"
+            className="flex items-center gap-1 px-2 py-1 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] text-slate-100 cursor-pointer shrink-0 whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">
+            <span className="hidden md:inline">
               {returnTarget === 'editor' ? 'กลับสตูดิโอ' : 'กลับล็อบบี้'}
             </span>
           </button>
 
-          <div className="flex items-center gap-1.5 px-2 py-0.5 shrink-0">
-            <Clapperboard className="w-4 h-4 text-[#f59e0b]" />
-            <span className="font-bold tracking-tight text-white">Animations Studio</span>
+          <div className="flex items-center gap-1 px-1 sm:px-1.5 py-0.5 shrink-0 whitespace-nowrap">
+            <Clapperboard className="w-4 h-4 text-[#f59e0b] shrink-0" />
+            <span className="font-bold tracking-tight text-white hidden sm:inline">Animations Studio</span>
+            <span className="font-bold tracking-tight text-white sm:hidden">Anim</span>
             {projectName && (
-              <span className="hidden md:inline text-[11px] text-slate-400 truncate max-w-[140px]">
+              <span className="hidden lg:inline text-[11px] text-slate-400 truncate max-w-[130px]">
                 · {projectName}
               </span>
             )}
           </div>
 
-          <div className="h-5 w-px bg-[#34363c] mx-1 hidden sm:block" />
+          <div className="h-5 w-px bg-[#34363c] mx-0.5 hidden sm:block shrink-0" />
 
           {/* Clip Selector */}
-          <div className="flex items-center gap-1 min-w-0">
+          <div className="flex items-center gap-1 shrink-0">
             <select
               value={activeClip?.id || ''}
               onChange={(e) => {
                 setSelectedClipId(e.target.value);
                 setCurrentTime(0);
               }}
-              className="bg-[#18191c] border border-[#3a3c44] rounded px-2 py-1 text-xs text-slate-100 outline-none focus:border-[#f59e0b] max-w-[155px]"
+              className="bg-[#18191c] border border-[#3a3c44] rounded px-1.5 sm:px-2 py-1 text-[11px] sm:text-xs text-slate-100 outline-none focus:border-[#f59e0b] max-w-[110px] sm:max-w-[148px]"
             >
               {clips.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -1811,7 +1850,7 @@ export function AnimationsStudio({
               type="button"
               onClick={handleCreateClip}
               title="สร้างคลิปใหม่"
-              className="p-1.5 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] cursor-pointer"
+              className="p-1 sm:p-1.5 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] cursor-pointer shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -1819,7 +1858,7 @@ export function AnimationsStudio({
               type="button"
               onClick={handleDuplicateClip}
               title="ทำสำเนาคลิป"
-              className="p-1.5 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] cursor-pointer hidden sm:flex"
+              className="p-1 sm:p-1.5 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] cursor-pointer hidden md:flex shrink-0"
             >
               <Copy className="w-3.5 h-3.5" />
             </button>
@@ -1828,51 +1867,48 @@ export function AnimationsStudio({
                 type="button"
                 onClick={handleDeleteClip}
                 title="ลบคลิป"
-                className="p-1.5 rounded bg-[#2e3036] hover:bg-rose-900/60 border border-[#3e4047] text-rose-300 cursor-pointer hidden sm:flex"
+                className="p-1 sm:p-1.5 rounded bg-[#2e3036] hover:bg-rose-900/60 border border-[#3e4047] text-rose-300 cursor-pointer hidden md:flex shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          {/* Starter Presets */}
-          <div className="relative hidden sm:block">
+          {/* Starter Presets (fixed dropdown so header horizontal scroll never clips it) */}
+          <div className="shrink-0">
             <button
+              ref={presetBtnRef}
               type="button"
-              onClick={() => setShowPresetMenu((v) => !v)}
-              className="px-2.5 py-1 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] text-amber-200 cursor-pointer"
+              onClick={() => {
+                if (showPresetMenu) {
+                  setShowPresetMenu(false);
+                } else {
+                  const rect = presetBtnRef.current?.getBoundingClientRect();
+                  if (rect) {
+                    setPresetMenuPos({
+                      left: Math.min(Math.max(8, rect.left), window.innerWidth - 188),
+                      top: rect.bottom + 4,
+                    });
+                  }
+                  setShowPresetMenu(true);
+                }
+              }}
+              className="px-2 py-1 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] text-amber-200 cursor-pointer whitespace-nowrap shrink-0 text-[11px] sm:text-xs"
             >
-              ท่าเริ่มต้น ▾
+              Presets ▾
             </button>
-            {showPresetMenu && (
-              <div
-                className="absolute left-0 top-full mt-1 z-40 w-44 rounded-md border border-[#3e4047] bg-[#222327] shadow-2xl py-1"
-                onMouseLeave={() => setShowPresetMenu(false)}
-              >
-                {STARTER_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => handleApplyPreset(p.id)}
-                    className="w-full text-left px-3 py-1.5 text-xs text-slate-200 hover:bg-[#f59e0b]/20 hover:text-amber-200 cursor-pointer"
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
         </div>
 
         {/* Right: Undo / Redo / Video->Anim / Import / Export File / Export to Studio */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="flex items-center gap-0.5 mr-1">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div className="flex items-center gap-0.5 mr-0.5 shrink-0">
             <button
               type="button"
               disabled={undoStack.length === 0}
               onClick={handleUndo}
               title="ย้อนกลับ (Ctrl+Z)"
-              className="p-1.5 rounded bg-[#2e3036] hover:bg-[#3a3d45] disabled:opacity-35 border border-[#3e4047] text-slate-200 cursor-pointer disabled:cursor-not-allowed"
+              className="p-1 sm:p-1.5 rounded bg-[#2e3036] hover:bg-[#3a3d45] disabled:opacity-35 border border-[#3e4047] text-slate-200 cursor-pointer disabled:cursor-not-allowed shrink-0"
             >
               <Undo2 className="w-3.5 h-3.5" />
             </button>
@@ -1881,7 +1917,7 @@ export function AnimationsStudio({
               disabled={redoStack.length === 0}
               onClick={handleRedo}
               title="ทำซ้ำ (Ctrl+Y / Ctrl+Shift+Z)"
-              className="p-1.5 rounded bg-[#2e3036] hover:bg-[#3a3d45] disabled:opacity-35 border border-[#3e4047] text-slate-200 cursor-pointer disabled:cursor-not-allowed"
+              className="p-1 sm:p-1.5 rounded bg-[#2e3036] hover:bg-[#3a3d45] disabled:opacity-35 border border-[#3e4047] text-slate-200 cursor-pointer disabled:cursor-not-allowed shrink-0"
             >
               <Redo2 className="w-3.5 h-3.5" />
             </button>
@@ -1892,46 +1928,91 @@ export function AnimationsStudio({
               setVideoError(null);
               setVideoModalOpen(true);
             }}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-violet-600/30 hover:bg-violet-600/45 border border-violet-500/50 text-violet-100 cursor-pointer font-medium"
+            className="flex items-center gap-1 px-2 py-1 rounded bg-violet-600/30 hover:bg-violet-600/45 border border-violet-500/50 text-violet-100 cursor-pointer font-medium whitespace-nowrap shrink-0"
             title="แปลงวิดีโอเป็นอนิเมชั่น R6"
           >
-            <Video className="w-3.5 h-3.5 text-violet-300" />
-            <span className="hidden md:inline">วิดีโอ → อนิเมชั่น</span>
+            <Video className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+            <span className="hidden lg:inline">วิดีโอ → อนิเมชั่น</span>
           </button>
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] text-slate-200 cursor-pointer"
+            className="flex items-center gap-1 px-2 py-1 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
             title="นำเข้าไฟล์อนิเมชั่น (.koranim.json)"
           >
-            <Upload className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">นำเข้า</span>
+            <Upload className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden xl:inline">นำเข้า</span>
           </button>
           <button
             type="button"
             onClick={handleExportFile}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] text-slate-200 cursor-pointer"
+            className="flex items-center gap-1 px-2 py-1 rounded bg-[#2e3036] hover:bg-[#3a3d45] border border-[#3e4047] text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
             title="ดาวน์โหลดไฟล์ .koranim.json"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">ไฟล์ .koranim</span>
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden xl:inline">ไฟล์ .koranim</span>
           </button>
           <button
             type="button"
             onClick={handleSaveToLibraryAndExportStudio}
-            className="flex items-center gap-1.5 px-3 py-1 rounded bg-[#e87d0d] hover:bg-[#f59e0b] text-black font-bold cursor-pointer shadow"
+            className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1 rounded bg-[#e87d0d] hover:bg-[#f59e0b] text-black font-bold cursor-pointer shadow whitespace-nowrap shrink-0"
           >
-            <Save className="w-3.5 h-3.5" />
+            <Save className="w-3.5 h-3.5 shrink-0" />
             <span>ส่งเข้าสตูดิโอ</span>
           </button>
         </div>
       </header>
 
-      {/* MIDDLE: Outliner | 3D Viewport | Properties */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      {/* Fixed-position Preset Dropdown Menu (never clipped or wrapped inside header) */}
+      {showPresetMenu && presetMenuPos && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setShowPresetMenu(false)}
+          />
+          <div
+            style={{ left: `${presetMenuPos.left}px`, top: `${presetMenuPos.top}px` }}
+            className="fixed z-50 w-44 rounded-md border border-[#3e4047] bg-[#222327] shadow-2xl py-1"
+          >
+            {STARTER_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  handleApplyPreset(p.id);
+                  setShowPresetMenu(false);
+                }}
+                className="w-full text-left px-3 py-1.5 text-xs text-slate-200 hover:bg-[#f59e0b]/20 hover:text-amber-200 cursor-pointer"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* MIDDLE: Outliner | 3D Viewport | Properties (overlay drawers on compact widths) */}
+      <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        {/* Tap backdrop when overlay drawer is open on compact viewports */}
+        {isCompactWidth && (leftOpen || rightOpen) && (
+          <div
+            className="absolute inset-0 z-20 bg-black/45"
+            onClick={() => {
+              setLeftOpen(false);
+              setRightOpen(false);
+            }}
+          />
+        )}
+
         {/* LEFT OUTLINER */}
         {leftOpen && (
-          <aside className="w-56 shrink-0 flex flex-col bg-[#222327] border-r border-[#34363c] text-xs overflow-hidden">
+          <aside
+            className={`${
+              isCompactWidth
+                ? 'absolute inset-y-0 left-0 z-30 w-[min(256px,78vw)] shadow-2xl'
+                : 'w-56 shrink-0'
+            } flex flex-col bg-[#222327] border-r border-[#34363c] text-xs overflow-hidden`}
+          >
             <div className="px-2.5 py-1.5 bg-[#292b30] border-b border-[#34363c] flex items-center justify-between font-semibold text-[11px] text-slate-300">
               <span>โครงกระดูก (Outliner)</span>
               <button
@@ -2077,30 +2158,40 @@ export function AnimationsStudio({
         <main className="flex-1 min-w-0 relative bg-[#27292e]">
           <div ref={mountRef} className="w-full h-full" />
 
-          {!leftOpen && (
+          {(!leftOpen || isCompactWidth) && (
             <button
               type="button"
-              onClick={() => setLeftOpen(true)}
-              className="absolute top-3 left-3 z-20 p-1.5 rounded bg-[#222327]/90 border border-[#3e4047] text-slate-200 hover:text-white cursor-pointer"
+              onClick={() => {
+                if (isCompactWidth) setRightOpen(false);
+                setLeftOpen(true);
+              }}
+              className="absolute top-2 left-2 z-10 flex items-center gap-1 px-2 py-1.5 rounded bg-[#222327]/92 border border-[#3e4047] text-slate-200 hover:text-white cursor-pointer text-[10px] font-medium"
               title="เปิด Outliner"
             >
               <ChevronRight className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Bones</span>
             </button>
           )}
-          {!rightOpen && (
+          {(!rightOpen || isCompactWidth) && (
             <button
               type="button"
-              onClick={() => setRightOpen(true)}
-              className="absolute top-3 right-3 z-20 p-1.5 rounded bg-[#222327]/90 border border-[#3e4047] text-slate-200 hover:text-white cursor-pointer"
+              onClick={() => {
+                if (isCompactWidth) setLeftOpen(false);
+                setRightOpen(true);
+              }}
+              className="absolute top-2 right-2 z-10 flex items-center gap-1 px-2 py-1.5 rounded bg-[#222327]/92 border border-[#3e4047] text-slate-200 hover:text-white cursor-pointer text-[10px] font-medium"
               title="เปิด Inspector"
             >
+              <span className="hidden sm:inline">Pose</span>
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
           )}
 
           {/* Left Floating Blender Tool Shelf */}
           <div
-            className={`absolute ${leftOpen ? 'left-2.5' : 'left-11'} top-2.5 z-20 flex flex-col gap-1 bg-[#222327]/92 backdrop-blur border border-[#3e4047] rounded-md p-1 shadow-xl`}
+            className={`absolute left-2 ${
+              !leftOpen || isCompactWidth ? 'top-11' : 'top-2.5'
+            } bottom-auto max-h-[calc(100%-56px)] overflow-y-auto z-10 flex flex-col gap-0.5 sm:gap-1 bg-[#222327]/92 border border-[#3e4047] rounded-md p-0.5 sm:p-1 shadow-xl`}
           >
             {(
               [
@@ -2179,45 +2270,55 @@ export function AnimationsStudio({
             </button>
           </div>
 
-          {/* Top-right Camera Axis Presets (Blender Numpad Style) */}
+          {/* Top-right Camera Axis Presets (compact & non-overlapping) */}
           <div
-            className={`absolute top-2.5 ${rightOpen ? 'right-2.5' : 'right-11'} z-20 flex items-center gap-0.5 bg-[#222327]/92 backdrop-blur border border-[#3e4047] rounded-md p-0.5 text-[10px]`}
+            className={`absolute top-2 ${
+              !rightOpen || isCompactWidth ? 'right-11 sm:right-[70px]' : 'right-2.5'
+            } z-10 flex items-center gap-0.5 bg-[#222327]/92 border border-[#3e4047] rounded-md p-0.5 text-[10px] max-w-[calc(100%-96px)] overflow-x-auto whitespace-nowrap`}
           >
             {(
               [
-                { id: 'front', label: 'Front (1)' },
-                { id: 'side', label: 'Side (3)' },
-                { id: 'top', label: 'Top (7)' },
-                { id: 'threeQuarter', label: '3/4' },
+                { id: 'front', label: 'Front', keyHint: '(1)' },
+                { id: 'side', label: 'Side', keyHint: '(3)' },
+                { id: 'top', label: 'Top', keyHint: '(7)' },
+                { id: 'threeQuarter', label: '3/4', keyHint: '' },
               ] as const
             ).map((v) => (
               <button
                 key={v.id}
                 type="button"
                 onClick={() => setCameraView(v.id)}
-                className="px-2 py-1 rounded text-slate-300 hover:bg-[#34363c] hover:text-white cursor-pointer"
+                className="px-1.5 sm:px-2 py-1 rounded text-slate-300 hover:bg-[#34363c] hover:text-white cursor-pointer shrink-0"
               >
                 {v.label}
+                {v.keyHint && <span className="hidden lg:inline ml-0.5">{v.keyHint}</span>}
               </button>
             ))}
           </div>
 
           {/* Active Event Flash */}
           {activeEventFlash && (
-            <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded bg-[#e87d0d] text-black font-bold text-xs shadow-lg">
+            <div className="pointer-events-none absolute top-12 left-1/2 -translate-x-1/2 z-10 px-3 py-1 rounded bg-[#e87d0d] text-black font-bold text-xs shadow-lg whitespace-nowrap">
               EVENT: {activeEventFlash}
             </div>
           )}
 
-          {/* Subtle bottom HUD */}
-          <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 z-10 px-2.5 py-0.5 rounded bg-[#18191c]/80 border border-[#34363c] text-[10px] text-slate-300 font-mono whitespace-nowrap">
-            {activeBone?.name} · {formatTime(currentTime)} / {formatTime(clipDuration)} · Space Play · I Key · G/R/S Gizmo · 1/3/7 View
+          {/* Subtle bottom HUD (compact, never overlaps panels) */}
+          <div className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 z-10 px-2 py-0.5 rounded bg-[#18191c]/82 border border-[#34363c] text-[9px] sm:text-[10px] text-slate-300 font-mono whitespace-nowrap max-w-[calc(100%-24px)] truncate">
+            {activeBone?.name} · {formatTime(currentTime)}/{formatTime(clipDuration)}
+            <span className="hidden md:inline"> · Space Play · I Key · G/R/S Gizmo · 1/3/7 View</span>
           </div>
         </main>
 
         {/* RIGHT TRANSFORM & POSE INSPECTOR */}
         {rightOpen && (
-          <aside className="w-[268px] shrink-0 flex flex-col bg-[#222327] border-l border-[#34363c] text-xs overflow-y-auto">
+          <aside
+            className={`${
+              isCompactWidth
+                ? 'absolute inset-y-0 right-0 z-30 w-[min(268px,84vw)] shadow-2xl'
+                : 'w-[268px] shrink-0'
+            } flex flex-col bg-[#222327] border-l border-[#34363c] text-xs overflow-y-auto`}
+          >
             <div className="px-2.5 py-1.5 bg-[#292b30] border-b border-[#34363c] flex items-center justify-between font-semibold text-[11px] text-slate-300 sticky top-0 z-10">
               <span>Transform &amp; Pose</span>
               <button
@@ -2559,30 +2660,31 @@ export function AnimationsStudio({
         className="h-1.5 shrink-0 bg-[#1a1b1f] hover:bg-[#e87d0d]/70 border-t border-[#34363c] cursor-ns-resize transition-colors"
       />
       <section
-        style={{ height: `${dockHeight}px` }}
+        style={{ height: `${effectiveDockHeight}px` }}
         className="shrink-0 flex flex-col bg-[#1e1f24] overflow-hidden"
       >
-        {/* Dock Header & Transport */}
-        <div className="h-9 shrink-0 px-2.5 flex items-center justify-between gap-2 bg-[#25272d] border-b border-[#34363c] text-xs">
-          <div className="flex items-center gap-1">
+        {/* Dock Header & Transport (single-row scrollable so tabs & buttons never wrap or clip) */}
+        <div className="h-9 shrink-0 px-2 flex items-center justify-between gap-2 bg-[#25272d] border-b border-[#34363c] text-xs overflow-x-auto whitespace-nowrap">
+          <div className="flex items-center gap-1 shrink-0">
             {(
               [
-                { id: 'dopesheet', label: 'Dope Sheet' },
-                { id: 'graph', label: 'Graph Editor (F-Curves)' },
-                { id: 'json', label: 'JSON' },
+                { id: 'dopesheet', short: 'Dope', full: 'Dope Sheet' },
+                { id: 'graph', short: 'Graph', full: 'Graph Editor (F-Curves)' },
+                { id: 'json', short: 'JSON', full: 'JSON' },
               ] as const
             ).map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setDockTab(t.id)}
-                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer shrink-0 whitespace-nowrap ${
                   dockTab === t.id
                     ? 'bg-[#e87d0d] text-black font-semibold'
                     : 'text-slate-300 hover:bg-[#34363c]'
                 }`}
               >
-                {t.label}
+                <span className="sm:hidden">{t.short}</span>
+                <span className="hidden sm:inline">{t.full}</span>
               </button>
             ))}
           </div>
@@ -2666,11 +2768,21 @@ export function AnimationsStudio({
             </select>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAutoKey((v) => !v)}
+              className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer shrink-0 whitespace-nowrap ${
+                autoKey ? 'bg-rose-600 text-white' : 'bg-[#2e3036] text-slate-300'
+              }`}
+              title="บันทึกคีย์เฟรมอัตโนมัติ"
+            >
+              ● Auto-Key
+            </button>
             <button
               type="button"
               onClick={handleDeleteSelectedKey}
-              className="px-2 py-1 rounded bg-[#2e3036] hover:bg-rose-900/60 text-rose-300 text-[10px] cursor-pointer"
+              className="px-2 py-1 rounded bg-[#2e3036] hover:bg-rose-900/60 text-rose-300 text-[10px] cursor-pointer shrink-0 whitespace-nowrap"
               title="ลบคีย์เฟรมที่เลือก (Delete)"
             >
               ลบ Key
@@ -2683,8 +2795,8 @@ export function AnimationsStudio({
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {/* Ruler row */}
             <div className="flex shrink-0 bg-[#18191c] border-b border-[#34363c]">
-              <div className="w-40 shrink-0 px-2.5 py-1 text-[10px] font-semibold text-slate-400 border-r border-[#34363c]">
-                Channel / Bone
+              <div className="w-24 sm:w-40 shrink-0 px-2 sm:px-2.5 py-1 text-[10px] font-semibold text-slate-400 border-r border-[#34363c] truncate">
+                Bone
               </div>
               <div
                 ref={rulerRef}
@@ -2720,7 +2832,7 @@ export function AnimationsStudio({
             <div className="flex-1 overflow-y-auto divide-y divide-[#2a2c32]">
               {/* Summary Row */}
               <div className="flex h-6 bg-[#24262c]">
-                <div className="w-40 shrink-0 px-2.5 flex items-center text-[10px] font-semibold text-amber-200 border-r border-[#34363c]">
+                <div className="w-24 sm:w-40 shrink-0 px-2 sm:px-2.5 flex items-center text-[10px] font-semibold text-amber-200 border-r border-[#34363c] truncate">
                   Summary
                 </div>
                 <div className="flex-1 relative">
@@ -2754,7 +2866,7 @@ export function AnimationsStudio({
                       isSel ? 'bg-[#e87d0d]/12' : 'hover:bg-[#25272d]'
                     }`}
                   >
-                    <div className="w-40 shrink-0 px-2.5 flex items-center justify-between text-[11px] border-r border-[#34363c] cursor-pointer">
+                    <div className="w-24 sm:w-40 shrink-0 px-2 sm:px-2.5 flex items-center justify-between text-[11px] border-r border-[#34363c] cursor-pointer">
                       <span className={`truncate ${isSel ? 'text-amber-200 font-medium' : 'text-slate-300'}`}>
                         {bone.name}
                       </span>

@@ -35,6 +35,7 @@ import type {
   LightKind,
   PartDecalConfig,
   PartEffectConfig,
+  PartEffectDirection,
   PartEffectType,
   PartSoundConfig,
   SceneObject,
@@ -88,7 +89,7 @@ const MATERIAL_PRESETS: {
   { id: 'plastic', labelKey: 'studio.presetPlastic', label: 'พลาสติก', roughness: 0.42, metalness: 0.08, opacity: 1, emissiveIntensity: 0 },
   { id: 'metal', labelKey: 'studio.presetMetal', label: 'โลหะ', roughness: 0.22, metalness: 0.88, opacity: 1, emissiveIntensity: 0 },
   { id: 'glossy', labelKey: 'studio.presetGlossy', label: 'มันวาว', roughness: 0.14, metalness: 0.35, opacity: 1, emissiveIntensity: 0 },
-  { id: 'glass', labelKey: 'studio.presetGlass', label: 'กระจก', roughness: 0.08, metalness: 0.15, opacity: 0.38, emissiveIntensity: 0 },
+  { id: 'glass', labelKey: 'studio.presetGlass', label: 'กระจก', roughness: 0.04, metalness: 0.0, opacity: 0.38, emissiveIntensity: 0 },
   { id: 'neon', labelKey: 'studio.presetNeon', label: 'เรืองแสง', roughness: 0.25, metalness: 0.05, opacity: 1, emissiveIntensity: 1.35 },
   { id: 'wood', labelKey: 'studio.presetWood', label: 'ไม้', roughness: 0.82, metalness: 0.02, opacity: 1, emissiveIntensity: 0 },
   { id: 'concrete', labelKey: 'studio.presetConcrete', label: 'คอนกรีต', roughness: 0.94, metalness: 0.02, opacity: 1, emissiveIntensity: 0 },
@@ -883,10 +884,12 @@ export function InspectorPanel({
                   onClick={() =>
                     onUpdate(selectedObject.id, {
                       surfacePreset: preset.id,
+                      ...(preset.id === 'glass' ? { castShadow: false } : {}),
                       material: {
                         ...selectedObject.material,
                         roughness: preset.roughness,
                         metalness: preset.metalness,
+                        ...(preset.id === 'glass' ? { reflectance: 0.5, clearcoat: 0.9, clearcoatRoughness: 0.02 } : {}),
                         opacity: preset.opacity ?? selectedObject.material.opacity,
                         emissive:
                           preset.id === 'neon'
@@ -1212,32 +1215,47 @@ export function InspectorPanel({
               className="flex-1 bg-[#111317] border border-[#282e3a] rounded px-2 py-1 text-[11px] text-slate-200 outline-none"
             >
               <option value="particle">ParticleEmitter (ละอองอนุภาค)</option>
-              <option value="volumetric_cone">Volumetric Beam (ลำแสง)</option>
               <option value="fire">Fire (เปลวไฟ)</option>
               <option value="smoke">Smoke (ควันฟุ้ง)</option>
+              <option value="explosion">Explosion (ระเบิด)</option>
               <option value="sparkles">Sparkles (ประกายวิ้ง)</option>
+              <option value="volumetric_cone">Volumetric Beam (ลำแสง)</option>
               <option value="beam">Energy Beam (ลำแสงแนวดิ่ง)</option>
               <option value="highlight">Highlight (เรืองขอบ)</option>
             </select>
             <button
               type="button"
               onClick={() => {
+                const isSmoke = newEffectType === 'smoke';
+                const isFire = newEffectType === 'fire';
+                const isExplosion = newEffectType === 'explosion';
                 const nextEffect: PartEffectConfig = {
                   id: createId('vfx'),
                   type: newEffectType,
                   enabled: true,
-                  color:
-                    newEffectType === 'fire'
-                      ? '#fb923c'
-                      : newEffectType === 'smoke'
-                      ? '#cbd5e1'
-                      : newEffectType === 'volumetric_cone'
-                      ? '#fde68a'
-                      : '#38bdf8',
+                  color: isFire
+                    ? '#fb923c'
+                    : isSmoke
+                    ? '#cbd5e1'
+                    : isExplosion
+                    ? '#f97316'
+                    : newEffectType === 'volumetric_cone'
+                    ? '#fde68a'
+                    : '#38bdf8',
+                  secondaryColor: isExplosion ? '#64748b' : isFire ? '#ef4444' : undefined,
                   intensity: 1,
-                  rate: 24,
-                  size: 1,
-                  speed: 1,
+                  rate: isExplosion ? 32 : 24,
+                  size: isSmoke || isExplosion ? 1.2 : 0.9,
+                  sizeStart: isSmoke ? 0.65 : isExplosion ? 0.5 : 0.7,
+                  sizeMid: isSmoke ? 1.35 : isExplosion ? 1.65 : 1.0,
+                  sizeEnd: isSmoke ? 1.95 : isExplosion ? 2.1 : 0.25,
+                  speed: isExplosion ? 3.2 : isFire ? 2.1 : isSmoke ? 1.35 : 1.4,
+                  lifetime: isSmoke ? 2.6 : isExplosion ? 1.25 : isFire ? 1.05 : 1.6,
+                  spawnDistance: newEffectType === 'sparkles' ? 0.55 : isExplosion ? 0.25 : 0.2,
+                  spread: isExplosion ? 1.85 : isSmoke ? 0.55 : isFire ? 0.36 : 0.6,
+                  direction: isExplosion ? 'outward' : 'up',
+                  offset: [0, 0, 0],
+                  opacity: isSmoke ? 0.6 : 0.88,
                 };
                 onUpdate(selectedObject.id, {
                   effects: [...(selectedObject.effects || []), nextEffect],
@@ -1248,100 +1266,226 @@ export function InspectorPanel({
               + เพิ่ม VFX
             </button>
           </div>
-          {(selectedObject.effects || []).map((ef) => (
-            <div key={ef.id} className="p-2 rounded bg-[#12151c] border border-[#282e3a] space-y-2 text-[10px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-amber-200 uppercase">{ef.type}</span>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    value={ef.color || '#38bdf8'}
-                    onChange={(e) =>
-                      onUpdate(selectedObject.id, {
-                        effects: (selectedObject.effects || []).map((item) =>
-                          item.id === ef.id ? { ...item, color: e.target.value } : item
-                        ),
-                      })
-                    }
-                    className="w-5 h-5 rounded border border-[#282e3a] bg-transparent cursor-pointer"
-                  />
-                  <input
-                    type="checkbox"
-                    checked={ef.enabled !== false}
-                    onChange={(e) =>
-                      onUpdate(selectedObject.id, {
-                        effects: (selectedObject.effects || []).map((item) =>
-                          item.id === ef.id ? { ...item, enabled: e.target.checked } : item
-                        ),
-                      })
-                    }
-                    className="accent-amber-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdate(selectedObject.id, {
-                        effects: (selectedObject.effects || []).filter((item) => item.id !== ef.id),
-                      })
-                    }
-                    className="text-slate-500 hover:text-rose-400 cursor-pointer"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
+          {(selectedObject.effects || []).map((ef) => {
+            const patchEffect = (patch: Partial<PartEffectConfig>) => {
+              onUpdate(selectedObject.id, {
+                effects: (selectedObject.effects || []).map((item) =>
+                  item.id === ef.id ? { ...item, ...patch } : item
+                ),
+              });
+            };
+            const isMeshVfx =
+              ef.type === 'volumetric_cone' || ef.type === 'beam' || ef.type === 'highlight';
+            const off = ef.offset || [0, 0, 0];
+            return (
+              <div key={ef.id} className="p-2 rounded bg-[#12151c] border border-[#282e3a] space-y-2 text-[10px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-amber-200 uppercase">{ef.type}</span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      title="สีหลัก (เริ่มต้น)"
+                      value={ef.color || '#38bdf8'}
+                      onChange={(e) => patchEffect({ color: e.target.value })}
+                      className="w-5 h-5 rounded border border-[#282e3a] bg-transparent cursor-pointer"
+                    />
+                    {!isMeshVfx && (
+                      <input
+                        type="color"
+                        title="สีปลายทาง (ระหว่างจาง)"
+                        value={ef.secondaryColor || ef.color || '#38bdf8'}
+                        onChange={(e) => patchEffect({ secondaryColor: e.target.value })}
+                        className="w-5 h-5 rounded border border-[#282e3a] bg-transparent cursor-pointer"
+                      />
+                    )}
+                    <input
+                      type="checkbox"
+                      checked={ef.enabled !== false}
+                      onChange={(e) => patchEffect({ enabled: e.target.checked })}
+                      className="accent-amber-400"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdate(selectedObject.id, {
+                          effects: (selectedObject.effects || []).filter((item) => item.id !== ef.id),
+                        })
+                      }
+                      className="text-slate-500 hover:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1">
+                  <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                    <span className="text-slate-500">เข้ม</span>
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={0}
+                      max={2}
+                      value={ef.opacity ?? 0.85}
+                      onChange={(e) => patchEffect({ opacity: Math.max(0.05, Math.min(1, Number(e.target.value) || 0.5)) })}
+                      className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                    />
+                  </label>
+                  <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                    <span className="text-slate-500">จำนวน</span>
+                    <input
+                      type="number"
+                      step={2}
+                      min={4}
+                      max={96}
+                      value={ef.rate ?? 24}
+                      onChange={(e) => patchEffect({ rate: Math.max(1, Number(e.target.value) || 1) })}
+                      className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                    />
+                  </label>
+                  <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                    <span className="text-slate-500">เร็ว</span>
+                    <input
+                      type="number"
+                      step={0.2}
+                      min={0.05}
+                      max={30}
+                      value={ef.speed ?? 1.5}
+                      onChange={(e) => patchEffect({ speed: Math.max(0.05, Number(e.target.value) || 0.2) })}
+                      className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                    />
+                  </label>
+                </div>
+
+                {!isMeshVfx && (
+                  <>
+                    <div className="grid grid-cols-3 gap-1">
+                      <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                        <span className="text-slate-500">อยู่นาน</span>
+                        <input
+                          type="number"
+                          step={0.2}
+                          min={0.2}
+                          max={20}
+                          value={ef.lifetime ?? 1.6}
+                          onChange={(e) => patchEffect({ lifetime: Math.max(0.2, Number(e.target.value) || 0.5) })}
+                          className="w-9 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                        />
+                      </label>
+                      <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                        <span className="text-slate-500">ระยะเกิด</span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0}
+                          max={25}
+                          value={ef.spawnDistance ?? 0.25}
+                          onChange={(e) => patchEffect({ spawnDistance: Math.max(0, Number(e.target.value) || 0) })}
+                          className="w-9 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                        />
+                      </label>
+                      <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                        <span className="text-slate-500">กระจาย</span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0}
+                          max={5}
+                          value={ef.spread ?? 0.55}
+                          onChange={(e) => patchEffect({ spread: Math.max(0, Number(e.target.value) || 0) })}
+                          className="w-9 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="text-[9px] text-slate-400">ขนาด (ก่อน / ระหว่าง / หลัง)</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                          <span className="text-slate-500">ก่อน</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            min={0.05}
+                            max={12}
+                            value={ef.sizeStart ?? ef.size ?? 0.7}
+                            onChange={(e) => patchEffect({ sizeStart: Math.max(0.05, Number(e.target.value) || 0.1) })}
+                            className="w-9 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                          />
+                        </label>
+                        <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                          <span className="text-slate-500">กลาง</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            min={0.05}
+                            max={14}
+                            value={ef.sizeMid ?? ef.size ?? 1.0}
+                            onChange={(e) => patchEffect({ sizeMid: Math.max(0.05, Number(e.target.value) || 0.1) })}
+                            className="w-9 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                          />
+                        </label>
+                        <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
+                          <span className="text-slate-500">หลัง</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            min={0}
+                            max={16}
+                            value={ef.sizeEnd ?? (ef.type === 'smoke' || ef.type === 'explosion' ? 1.8 : 0.25)}
+                            onChange={(e) => patchEffect({ sizeEnd: Math.max(0, Number(e.target.value) || 0) })}
+                            className="w-9 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-slate-400 shrink-0">ทิศทาง</span>
+                      <select
+                        value={ef.direction || 'up'}
+                        onChange={(e) => patchEffect({ direction: e.target.value as PartEffectDirection })}
+                        className="flex-1 bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 text-[10px] text-slate-100 outline-none"
+                      >
+                        <option value="up">ขึ้นบน (Up)</option>
+                        <option value="down">ลงล่าง (Down)</option>
+                        <option value="forward">ด้านหน้า (Forward)</option>
+                        <option value="back">ด้านหลัง (Back)</option>
+                        <option value="left">ด้านซ้าย (Left)</option>
+                        <option value="right">ด้านขวา (Right)</option>
+                        <option value="outward">กระจายรอบทิศ (Outward)</option>
+                      </select>
+                    </div>
+                  </>
+                )}
+
+                <div className="space-y-1">
+                  <div className="text-[9px] text-slate-400">ตำแหน่งเกิดบนพาร์ท (X / Y / Z)</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['X', 'Y', 'Z'] as const).map((axisLabel, idx) => (
+                      <label
+                        key={axisLabel}
+                        className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between"
+                      >
+                        <span className="text-slate-500">{axisLabel}</span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          value={off[idx] ?? 0}
+                          onChange={(e) => {
+                            const nextOff: Vec3 = [off[0] || 0, off[1] || 0, off[2] || 0];
+                            nextOff[idx] = Number(e.target.value) || 0;
+                            patchEffect({ offset: nextOff });
+                          }}
+                          className="w-9 bg-transparent text-right text-slate-100 font-mono-num outline-none"
+                        />
+                      </label>
+                    ))}
+                  </div>
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-1">
-                <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
-                  <span className="text-slate-500">Int</span>
-                  <input
-                    type="number"
-                    step={0.1}
-                    value={ef.intensity ?? 1}
-                    onChange={(e) =>
-                      onUpdate(selectedObject.id, {
-                        effects: (selectedObject.effects || []).map((item) =>
-                          item.id === ef.id ? { ...item, intensity: Number(e.target.value) || 0 } : item
-                        ),
-                      })
-                    }
-                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
-                  />
-                </label>
-                <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
-                  <span className="text-slate-500">Size</span>
-                  <input
-                    type="number"
-                    step={0.1}
-                    value={ef.size ?? 1}
-                    onChange={(e) =>
-                      onUpdate(selectedObject.id, {
-                        effects: (selectedObject.effects || []).map((item) =>
-                          item.id === ef.id ? { ...item, size: Number(e.target.value) || 0.2 } : item
-                        ),
-                      })
-                    }
-                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
-                  />
-                </label>
-                <label className="bg-[#0e1117] border border-[#282e3a] rounded px-1.5 py-0.5 flex items-center justify-between">
-                  <span className="text-slate-500">Rate</span>
-                  <input
-                    type="number"
-                    step={2}
-                    value={ef.rate ?? 20}
-                    onChange={(e) =>
-                      onUpdate(selectedObject.id, {
-                        effects: (selectedObject.effects || []).map((item) =>
-                          item.id === ef.id ? { ...item, rate: Number(e.target.value) || 1 } : item
-                        ),
-                      })
-                    }
-                    className="w-10 bg-transparent text-right text-slate-100 font-mono-num outline-none"
-                  />
-                </label>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </section>
 
         {/* 3D Surface Decals */}
@@ -1711,7 +1855,7 @@ export function InspectorPanel({
             />
           </label>
 
-          {selectedObject.type === 'collectible' && (
+          {(selectedObject.type === 'collectible' || selectedObject.isTool) && (
             <label className="block space-y-1">
               <span className="text-[11px] text-slate-400 font-medium">{t('studio.collectibleName')}</span>
               <input
@@ -1728,6 +1872,128 @@ export function InspectorPanel({
               />
             </label>
           )}
+
+          {/* Creator-Built Holdable Tool / Handle Configuration */}
+          {selectedObject.type !== 'spawn' &&
+            selectedObject.type !== 'water' &&
+            selectedObject.id !== 'baseplate_main' && (
+              <div className="space-y-2.5 pt-2.5 border-t border-[#222733]">
+                <label className="flex items-center justify-between text-xs text-amber-200 font-medium cursor-pointer">
+                  <span>ให้ผู้เล่นเก็บและถือในมือได้ (Custom Tool / Handle)</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selectedObject.isTool || selectedObject.type === 'collectible')}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      onUpdate(selectedObject.id, {
+                        isTool: on,
+                        itemName: on ? selectedObject.itemName || selectedObject.name : selectedObject.itemName,
+                        itemColor: on ? selectedObject.itemColor || selectedObject.material.color : selectedObject.itemColor,
+                        toolGripOffset: on ? selectedObject.toolGripOffset || [0, -0.35, -0.35] : selectedObject.toolGripOffset,
+                        toolGripRotation: on ? selectedObject.toolGripRotation || [-65, 0, 0] : selectedObject.toolGripRotation,
+                        toolGripScale: on ? selectedObject.toolGripScale ?? 0.65 : selectedObject.toolGripScale,
+                        toolHideOnPickup: on ? selectedObject.toolHideOnPickup !== false : selectedObject.toolHideOnPickup,
+                      });
+                    }}
+                    className="accent-amber-400 w-4 h-4"
+                  />
+                </label>
+
+                {(selectedObject.isTool || selectedObject.type === 'collectible') && (
+                  <div className="space-y-2 pl-2 border-l-2 border-amber-400/40">
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          { label: 'ดาบ', off: [0, -0.45, -0.45] as [number, number, number], rot: [-70, 0, 0] as [number, number, number], sc: 0.7 },
+                          { label: 'คทา/ไฟฉาย', off: [0, -0.38, -0.32] as [number, number, number], rot: [-85, 0, 0] as [number, number, number], sc: 0.65 },
+                          { label: 'โล่/บล็อก', off: [0, -0.25, -0.45] as [number, number, number], rot: [0, 0, 0] as [number, number, number], sc: 0.5 },
+                          { label: 'แก้ว/ไอเทม', off: [0, -0.42, -0.25] as [number, number, number], rot: [0, 0, 0] as [number, number, number], sc: 0.55 },
+                        ]
+                      ).map((gp) => (
+                        <button
+                          key={gp.label}
+                          type="button"
+                          onClick={() =>
+                            onUpdate(selectedObject.id, {
+                              toolGripOffset: gp.off,
+                              toolGripRotation: gp.rot,
+                              toolGripScale: gp.sc,
+                            })
+                          }
+                          className="px-2 py-0.5 rounded bg-[#20242d] hover:bg-[#2c3340] text-[10px] text-amber-200 border border-[#2f3644] cursor-pointer"
+                        >
+                          {gp.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                        <label key={axis} className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Handle {axis}</span>
+                          <input
+                            type="number"
+                            step={0.05}
+                            value={(selectedObject.toolGripOffset || [0, -0.35, -0.35])[idx]}
+                            onChange={(e) => {
+                              const cur: [number, number, number] = [
+                                ...(selectedObject.toolGripOffset || [0, -0.35, -0.35]),
+                              ] as [number, number, number];
+                              cur[idx] = Number(e.target.value) || 0;
+                              onUpdate(selectedObject.id, { toolGripOffset: cur });
+                            }}
+                            className="w-full bg-[#111317] border border-[#282e3a] rounded px-1.5 py-1 text-[10px] text-slate-100 outline-none"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['RX', 'RY', 'RZ'] as const).map((axis, idx) => (
+                        <label key={axis} className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">หมุน {axis}°</span>
+                          <input
+                            type="number"
+                            step={5}
+                            value={(selectedObject.toolGripRotation || [-65, 0, 0])[idx]}
+                            onChange={(e) => {
+                              const cur: [number, number, number] = [
+                                ...(selectedObject.toolGripRotation || [-65, 0, 0]),
+                              ] as [number, number, number];
+                              cur[idx] = Number(e.target.value) || 0;
+                              onUpdate(selectedObject.id, { toolGripRotation: cur });
+                            }}
+                            className="w-full bg-[#111317] border border-[#282e3a] rounded px-1.5 py-1 text-[10px] text-slate-100 outline-none"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    <NumericSlider
+                      label="ขนาดเมื่อถือในมือ (Handle Scale)"
+                      value={selectedObject.toolGripScale ?? 0.65}
+                      min={0.15}
+                      max={2.0}
+                      step={0.05}
+                      decimals={2}
+                      accentClass="accent-amber-400"
+                      labelClassName="text-[10px] text-slate-400"
+                      onChange={(v) => onUpdate(selectedObject.id, { toolGripScale: v })}
+                    />
+
+                    <label className="flex items-center justify-between text-[10px] text-slate-300 cursor-pointer">
+                      <span>เก็บแล้วซ่อนจากพื้น</span>
+                      <input
+                        type="checkbox"
+                        checked={selectedObject.toolHideOnPickup !== false}
+                        onChange={(e) => onUpdate(selectedObject.id, { toolHideOnPickup: e.target.checked })}
+                        className="accent-amber-400 w-3.5 h-3.5"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
         </section>
 
         {/* Humanoid & Bone Rigging Editor */}

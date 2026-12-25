@@ -5,6 +5,10 @@ import type {
   CsgPartSnapshot,
   CsgRecipe,
   GameSystemsConfig,
+  GuiActionType,
+  GuiAnchor,
+  GuiElement,
+  GuiElementType,
   HumanoidConfig,
   LightingSettings,
   LockedSubsystemInfo,
@@ -77,6 +81,8 @@ export const DEFAULT_CAMERA_SYSTEM = {
   maxZoom: 32,
   firstPersonOnly: false,
   allowFirstPersonZoom: true,
+  trueFirstPerson: false,
+  headBobbing: true,
   cameraCollision: true,
   allowCustomOutfits: true,
   showNameplates: true,
@@ -176,6 +182,7 @@ export function buildSignedPackage(
     thumbnail: base.thumbnail,
     scriptLanguage: base.scriptLanguage && VALID_LANG.has(base.scriptLanguage) ? base.scriptLanguage : 'js',
     animations: Array.isArray(base.animations) ? base.animations : [],
+    guis: Array.isArray(base.guis) ? base.guis : [],
     objects: base.objects,
     nodes: base.nodes,
     edges: base.edges,
@@ -391,6 +398,12 @@ export function compactProjectPackage(project: ProjectPackage): Record<string, u
     if (o.triggerTag) out.tg = o.triggerTag;
     if (o.itemName) out.in = o.itemName;
     if (o.itemColor) out.ic = o.itemColor;
+    if (o.isTool) out.it = 1;
+    if (o.toolKind && o.toolKind !== 'generic') out.tk = o.toolKind;
+    if (o.toolGripOffset) out.tgo = o.toolGripOffset.map((n) => roundNum(n, 3));
+    if (o.toolGripRotation) out.tgr = o.toolGripRotation.map((n) => roundNum(n, 1));
+    if (o.toolGripScale !== undefined && o.toolGripScale !== 1) out.tgs = roundNum(o.toolGripScale, 3);
+    if (o.toolHideOnPickup === false) out.thp = 0;
     if (o.instancedGroup) out.ig = o.instancedGroup;
     if (o.humanoid) out.hm = o.humanoid;
     if (o.negate) out.ng = 1;
@@ -485,6 +498,12 @@ export function expandCompactProject(raw: Record<string, unknown>): Record<strin
       triggerTag: o.tg,
       itemName: o.in,
       itemColor: o.ic,
+      isTool: o.it === 1,
+      toolKind: o.tk === 'flashlight' ? 'flashlight' : undefined,
+      toolGripOffset: Array.isArray(o.tgo) && o.tgo.length === 3 ? [Number(o.tgo[0]) || 0, Number(o.tgo[1]) || 0, Number(o.tgo[2]) || 0] : undefined,
+      toolGripRotation: Array.isArray(o.tgr) && o.tgr.length === 3 ? [Number(o.tgr[0]) || 0, Number(o.tgr[1]) || 0, Number(o.tgr[2]) || 0] : undefined,
+      toolGripScale: typeof o.tgs === 'number' ? o.tgs : undefined,
+      toolHideOnPickup: o.thp === 0 ? false : true,
       instancedGroup: o.ig,
       humanoid: o.hm,
       negate: o.ng === 1,
@@ -629,6 +648,27 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
       triggerTag: o.triggerTag ? safeStr(o.triggerTag, '', 40) : undefined,
       itemName: o.itemName ? safeStr(o.itemName, '', 32) : undefined,
       itemColor: o.itemColor ? safeHex(o.itemColor, '#f59e0b') : undefined,
+      isTool: Boolean(o.isTool),
+      toolKind: o.toolKind === 'flashlight' ? 'flashlight' : undefined,
+      toolGripOffset:
+        Array.isArray(o.toolGripOffset) && o.toolGripOffset.length === 3
+          ? [
+              clampNum(o.toolGripOffset[0], 0, -4, 4),
+              clampNum(o.toolGripOffset[1], 0, -4, 4),
+              clampNum(o.toolGripOffset[2], 0, -4, 4),
+            ]
+          : undefined,
+      toolGripRotation:
+        Array.isArray(o.toolGripRotation) && o.toolGripRotation.length === 3
+          ? [
+              clampNum(o.toolGripRotation[0], 0, -360, 360),
+              clampNum(o.toolGripRotation[1], 0, -360, 360),
+              clampNum(o.toolGripRotation[2], 0, -360, 360),
+            ]
+          : undefined,
+      toolGripScale:
+        typeof o.toolGripScale === 'number' ? clampNum(o.toolGripScale, 1, 0.1, 4) : undefined,
+      toolHideOnPickup: o.toolHideOnPickup !== false,
       instancedGroup: o.instancedGroup ? safeStr(o.instancedGroup, '', 32) : undefined,
       humanoid: validateHumanoid(o.humanoid),
       negate: Boolean(o.negate),
@@ -807,6 +847,7 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
       maxSlots: Math.round(clampNum(rawInv.maxSlots, 8, 1, 40)),
       allowDrop: rawInv.allowDrop !== false,
       stackLimit: Math.round(clampNum(rawInv.stackLimit, 10, 1, 9999)),
+      starterFlashlight: rawInv.starterFlashlight !== false,
       currencyName: safeStr(rawInv.currencyName, 'เหรียญ', 20),
       startingCurrency: Math.round(clampNum(rawInv.startingCurrency, 0, 0, 9999999)),
     },
@@ -827,6 +868,8 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
       maxZoom: clampNum(rawCam.maxZoom, DEFAULT_CAMERA_SYSTEM.maxZoom, 2, 200),
       firstPersonOnly: Boolean(rawCam.firstPersonOnly),
       allowFirstPersonZoom: rawCam.allowFirstPersonZoom !== false,
+      trueFirstPerson: Boolean(rawCam.trueFirstPerson),
+      headBobbing: rawCam.headBobbing !== false,
       cameraCollision: rawCam.cameraCollision !== false,
       showNameplates: rawCam.showNameplates !== false,
       avatarScale: clampNum(rawCam.avatarScale, DEFAULT_CAMERA_SYSTEM.avatarScale, 0.1, 10),
@@ -936,6 +979,10 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
     volumetricFog: typeof rawLighting.volumetricFog === 'boolean' ? rawLighting.volumetricFog : undefined,
     volumetricDensity: typeof rawLighting.volumetricDensity === 'number' ? clampNum(rawLighting.volumetricDensity, 0.35, 0, 3) : undefined,
     volumetricColor: typeof rawLighting.volumetricColor === 'string' ? safeHex(rawLighting.volumetricColor, '#bae6fd') : undefined,
+    godRaysEnabled: typeof rawLighting.godRaysEnabled === 'boolean' ? rawLighting.godRaysEnabled : undefined,
+    godRaysIntensity: typeof rawLighting.godRaysIntensity === 'number' ? clampNum(rawLighting.godRaysIntensity, 0.55, 0, 2) : undefined,
+    godRaysThreshold: typeof rawLighting.godRaysThreshold === 'number' ? clampNum(rawLighting.godRaysThreshold, 2.0, 0.1, 10) : undefined,
+    godRaysDustMotes: typeof rawLighting.godRaysDustMotes === 'boolean' ? rawLighting.godRaysDustMotes : undefined,
     lightColorTint: typeof rawLighting.lightColorTint === 'string' ? safeHex(rawLighting.lightColorTint, '#ffffff') : undefined,
     ambientTint: typeof rawLighting.ambientTint === 'string' ? safeHex(rawLighting.ambientTint, '#ffffff') : undefined,
     shadowSoftness:
@@ -973,7 +1020,9 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
   const rawThumb =
     typeof obj.thumbnail === 'string' &&
     (obj.thumbnail.startsWith('/src/assets/') ||
-      (obj.thumbnail.startsWith('data:image/') && obj.thumbnail.length <= 350_000))
+      obj.thumbnail.startsWith('/assets/') ||
+      obj.thumbnail.startsWith('./assets/') ||
+      (obj.thumbnail.startsWith('data:image/') && obj.thumbnail.length <= 500_000))
       ? obj.thumbnail
       : undefined;
 
@@ -988,7 +1037,7 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
   const validGenres = new Set(['all', 'obby', 'adventure', 'city', 'tycoon', 'combat', 'hangout', 'horror']);
   const experience = {
     genre: (validGenres.has(String(rawExp.genre)) ? rawExp.genre : 'adventure') as NonNullable<ProjectPackage['experience']>['genre'],
-    access: (rawExp.access === 'friends' || rawExp.access === 'private' ? rawExp.access : 'public') as NonNullable<ProjectPackage['experience']>['access'],
+    access: (rawExp.access === 'public' || rawExp.access === 'friends' ? rawExp.access : 'private') as NonNullable<ProjectPackage['experience']>['access'],
     allowWebJoin: rawExp.allowWebJoin !== false,
     allowCopying: Boolean(rawExp.allowCopying),
     publishedAt: typeof rawExp.publishedAt === 'number' ? rawExp.publishedAt : undefined,
@@ -1010,6 +1059,94 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
         })()
       : undefined;
 
+  const validGuiTypes = new Set<GuiElementType>(['frame', 'label', 'button', 'image', 'progressbar', 'input']);
+  const validGuiAnchors = new Set<GuiAnchor>([
+    'top-left', 'top-center', 'top-right',
+    'middle-left', 'center', 'middle-right',
+    'bottom-left', 'bottom-center', 'bottom-right',
+  ]);
+  const validGuiActions = new Set<GuiActionType>([
+    'none', 'emit_event', 'add_score', 'heal', 'damage', 'respawn', 'play_sound', 'toggle_gui', 'notify',
+  ]);
+  const rawGuis = Array.isArray(obj.guis) ? obj.guis.slice(0, 80) : [];
+  const guis: GuiElement[] = [];
+  const seenGuiIds = new Set<string>();
+  for (const gItem of rawGuis) {
+    if (!gItem || typeof gItem !== 'object') continue;
+    const g = gItem as Record<string, unknown>;
+    const gid = safeStr(g.id, `gui_${guis.length}`, 64);
+    if (!gid || seenGuiIds.has(gid)) continue;
+    seenGuiIds.add(gid);
+    const gType: GuiElementType = validGuiTypes.has(g.type as GuiElementType) ? (g.type as GuiElementType) : 'frame';
+    const anchor: GuiAnchor = validGuiAnchors.has(g.anchor as GuiAnchor) ? (g.anchor as GuiAnchor) : 'center';
+    const actionType: GuiActionType = validGuiActions.has(g.actionType as GuiActionType) ? (g.actionType as GuiActionType) : 'none';
+    const safeImg =
+      typeof g.imageUrl === 'string' &&
+      (g.imageUrl.startsWith('/assets/') ||
+        g.imageUrl.startsWith('./assets/') ||
+        g.imageUrl.startsWith('https://') ||
+        (g.imageUrl.startsWith('data:image/') && g.imageUrl.length <= 200_000))
+        ? g.imageUrl
+        : undefined;
+    guis.push({
+      id: gid,
+      name: safeStr(g.name, 'GUI Item', 48) || 'GUI Item',
+      type: gType,
+      visible: g.visible !== false,
+      zIndex: Math.round(clampNum(g.zIndex, 10, 0, 100)),
+      anchor,
+      x: Math.round(clampNum(g.x, 0, -2000, 2000)),
+      y: Math.round(clampNum(g.y, 0, -2000, 2000)),
+      width: clampNum(g.width, 160, 1, 2000),
+      height: clampNum(g.height, 44, 1, 2000),
+      widthUnit: g.widthUnit === '%' ? '%' : 'px',
+      heightUnit: g.heightUnit === '%' ? '%' : 'px',
+      rotation: clampNum(g.rotation, 0, -360, 360),
+      opacity: clampNum(g.opacity, 1, 0, 1),
+      paddingX: clampNum(g.paddingX, 12, 0, 120),
+      paddingY: clampNum(g.paddingY, 8, 0, 120),
+      text: typeof g.text === 'string' ? safeStr(g.text, '', 200) : undefined,
+      placeholder: typeof g.placeholder === 'string' ? safeStr(g.placeholder, '', 80) : undefined,
+      imageUrl: safeImg,
+      fontSize: clampNum(g.fontSize, 14, 8, 96),
+      fontWeight:
+        g.fontWeight === 'normal' ||
+        g.fontWeight === 'medium' ||
+        g.fontWeight === 'semibold' ||
+        g.fontWeight === 'bold' ||
+        g.fontWeight === 'extrabold'
+          ? g.fontWeight
+          : 'semibold',
+      textAlign: g.textAlign === 'left' || g.textAlign === 'right' ? g.textAlign : 'center',
+      textColor: typeof g.textColor === 'string' ? safeHex(g.textColor, '#ffffff') : '#ffffff',
+      backgroundColor: typeof g.backgroundColor === 'string' ? safeHex(g.backgroundColor, '#1e293b') : '#1e293b',
+      backgroundGradientTo:
+        typeof g.backgroundGradientTo === 'string' && g.backgroundGradientTo.trim()
+          ? safeHex(g.backgroundGradientTo, '#3b82f6')
+          : undefined,
+      hoverColor:
+        typeof g.hoverColor === 'string' && g.hoverColor.trim()
+          ? safeHex(g.hoverColor, '#334155')
+          : undefined,
+      borderColor: typeof g.borderColor === 'string' ? safeHex(g.borderColor, '#475569') : '#475569',
+      borderWidth: clampNum(g.borderWidth, 1, 0, 16),
+      borderStyle:
+        g.borderStyle === 'dashed' || g.borderStyle === 'dotted' || g.borderStyle === 'none'
+          ? g.borderStyle
+          : 'solid',
+      borderRadius: clampNum(g.borderRadius, 10, 0, 120),
+      shadow: Boolean(g.shadow),
+      backdropBlur: Boolean(g.backdropBlur),
+      progressValue: clampNum(g.progressValue, 65, 0, 100),
+      progressColor: typeof g.progressColor === 'string' ? safeHex(g.progressColor, '#22c55e') : '#22c55e',
+      actionType,
+      actionEventName: typeof g.actionEventName === 'string' ? safeStr(g.actionEventName, 'button_click', 48) : undefined,
+      actionValue: typeof g.actionValue === 'string' ? safeStr(g.actionValue, '', 120) : undefined,
+      actionTargetGuiId: typeof g.actionTargetGuiId === 'string' ? safeStr(g.actionTargetGuiId, '', 64) : undefined,
+      showInPlay: g.showInPlay !== false,
+    });
+  }
+
   const project = buildSignedPackage({
     id: safeStr(obj.id, `proj_${Date.now()}`, 64),
     name: safeStr(obj.name, 'โปรเจกต์ใหม่', 64),
@@ -1019,6 +1156,7 @@ export function validateProjectPackage(rawInput: unknown): ValidationResult {
     thumbnail: rawThumb,
     scriptLanguage,
     animations,
+    guis,
     objects,
     nodes,
     edges,

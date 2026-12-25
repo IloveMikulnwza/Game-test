@@ -24,7 +24,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_PROD =
+  process.env.NODE_ENV === 'production' || path.basename(__dirname) === 'dist';
 
 interface RoomChatPolicy {
   enabled: boolean;
@@ -144,6 +145,17 @@ interface PublishedGameRecord {
   project: Record<string, unknown>;
 }
 
+interface GameVisitEntry {
+  accountId: string;
+  at: number;
+}
+
+interface GameStatsRecord {
+  gameId: string;
+  visitedAccountIds: string[];
+  recentVisits: GameVisitEntry[];
+}
+
 interface TeamCreateMemberServer {
   userId: string;
   username: string;
@@ -157,6 +169,7 @@ interface TeamRoomRecord {
   projectName: string;
   leaderId: string;
   leaderName: string;
+  allowedUsernames?: string[];
   members: TeamCreateMemberServer[];
   maxPlayersPerServer: number;
   isReleasedImmediately: boolean;
@@ -264,14 +277,19 @@ const DATA_DIR = path.resolve(
 const USERS_FILE = path.resolve(DATA_DIR, 'users.json');
 const OUTFITS_FILE = path.resolve(DATA_DIR, 'outfits.json');
 const PUBLISHED_GAMES_FILE = path.resolve(DATA_DIR, 'published-games.json');
+const GAME_STATS_FILE = path.resolve(DATA_DIR, 'game-stats.json');
 const TEAM_ROOMS_FILE = path.resolve(DATA_DIR, 'team-rooms.json');
 const LEGACY_DATA_DIR = path.resolve(APP_ROOT, 'data');
 
 function migrateLegacyData(): void {
   if (DATA_DIR === LEGACY_DATA_DIR) return;
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  } catch {
+    return;
+  }
 
-  for (const fileName of ['users.json', 'outfits.json', 'published-games.json', 'team-rooms.json', 'session-secret']) {
+  for (const fileName of ['users.json', 'outfits.json', 'published-games.json', 'game-stats.json', 'team-rooms.json', 'session-secret']) {
     const sourcePath = path.join(LEGACY_DATA_DIR, fileName);
     const destinationPath = assertSafeDataPath(path.join(DATA_DIR, fileName));
     if (!fs.existsSync(sourcePath) || fs.existsSync(destinationPath)) continue;
@@ -311,11 +329,17 @@ function loadOrCreateSessionSecret(): string {
     const saved = fs.readFileSync(file, 'utf8').trim();
     if (saved) return saved;
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn('Could not read persisted session secret; using ephemeral secret.');
+    }
   }
   const secret = crypto.randomBytes(32).toString('hex');
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(file, secret, { encoding: 'utf8', mode: 0o600 });
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(file, secret, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // Read-only or ephemeral filesystem: keep random secret in memory so startup succeeds.
+  }
   return secret;
 }
 
@@ -560,14 +584,101 @@ function saveJsonArray(filePath: string, rows: unknown[]) {
 
 const outfitsDb: CommunityOutfitRecord[] = loadJsonArray<CommunityOutfitRecord>(OUTFITS_FILE);
 const publishedGamesDb: PublishedGameRecord[] = loadJsonArray<PublishedGameRecord>(PUBLISHED_GAMES_FILE);
+const gameStatsRows: GameStatsRecord[] = loadJsonArray<GameStatsRecord>(GAME_STATS_FILE);
+const gameStatsMap = new Map<string, GameStatsRecord>();
+for (const row of gameStatsRows) {
+  if (row && typeof row.gameId === 'string') {
+    gameStatsMap.set(row.gameId, {
+      gameId: row.gameId,
+      visitedAccountIds: Array.isArray(row.visitedAccountIds)
+        ? row.visitedAccountIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      recentVisits: Array.isArray(row.recentVisits)
+        ? row.recentVisits.filter(
+            (v): v is GameVisitEntry =>
+              Boolean(v) && typeof v.accountId === 'string' && typeof v.at === 'number'
+          )
+        : [],
+    });
+  }
+}
+const TRENDING_WINDOW_MS = 24 * 60 * 60 * 1000;
+let saveGameStatsTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleSaveGameStats() {
+  if (saveGameStatsTimer) return;
+  saveGameStatsTimer = setTimeout(() => {
+    saveGameStatsTimer = null;
+    try {
+      saveJsonArray(GAME_STATS_FILE, Array.from(gameStatsMap.values()));
+    } catch {
+      // ignore non-fatal background flush errors
+    }
+  }, 600);
+}
+function getGamePublicStats(gameId: string) {
+  const entry = gameStatsMap.get(gameId);
+  const activePlayers = rooms.get(gameId)?.clients.size ?? 0;
+  if (!entry) {
+    return { totalVisits: 0, recentPlayers: 0, activePlayers };
+  }
+  const cutoff = Date.now() - TRENDING_WINDOW_MS;
+  const recentAccounts = new Set<string>();
+  for (const v of entry.recentVisits) {
+    if (v.at >= cutoff) recentAccounts.add(v.accountId);
+  }
+  return {
+    totalVisits: entry.visitedAccountIds.length,
+    recentPlayers: recentAccounts.size,
+    activePlayers,
+  };
+}
+function recordGameAccountVisit(gameId: string, accountId: string) {
+  const now = Date.now();
+  let entry = gameStatsMap.get(gameId);
+  if (!entry) {
+    entry = { gameId, visitedAccountIds: [], recentVisits: [] };
+    gameStatsMap.set(gameId, entry);
+  }
+  if (!entry.visitedAccountIds.includes(accountId)) {
+    entry.visitedAccountIds.push(accountId);
+  }
+  const cutoff = now - TRENDING_WINDOW_MS * 7;
+  entry.recentVisits = entry.recentVisits.filter((v) => v.at >= cutoff && v.accountId !== accountId);
+  entry.recentVisits.push({ accountId, at: now });
+  if (entry.recentVisits.length > 500) {
+    entry.recentVisits.splice(0, entry.recentVisits.length - 500);
+  }
+  scheduleSaveGameStats();
+  return getGamePublicStats(gameId);
+}
 const teamRoomsDb: TeamRoomRecord[] = loadJsonArray<TeamRoomRecord>(TEAM_ROOMS_FILE);
 const studioRooms = new Map<string, Map<string, StudioCollaboratorSession>>();
 
 function sanitizeInviteCode(raw: unknown): string {
   return String(raw || '')
     .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 12);
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 16);
+}
+
+function parseAllowedUsernames(raw: unknown): string[] {
+  const arr = Array.isArray(raw)
+    ? raw.map((v) => String(v || ''))
+    : typeof raw === 'string'
+    ? raw.split(/[,;\n]+/)
+    : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of arr) {
+    const clean = sanitizeUsernameInput(item).slice(0, 24);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 24) break;
+  }
+  return out;
 }
 
 function generateTeamInviteCode(): string {
@@ -585,11 +696,14 @@ function generateTeamInviteCode(): string {
 
 function toSafeTeamMetadata(room: TeamRoomRecord) {
   return {
+    enabled: true,
+    inviteCode: room.code,
     code: room.code,
     projectId: room.projectId,
     projectName: room.projectName,
     leaderId: room.leaderId,
     leaderName: room.leaderName,
+    allowedUsernames: Array.isArray(room.allowedUsernames) ? room.allowedUsernames : [],
     members: room.members,
     maxPlayersPerServer: room.maxPlayersPerServer,
     isReleasedImmediately: room.isReleasedImmediately,
@@ -701,6 +815,42 @@ function verifyAuthToken(token: string): string | null {
     };
     if (!parsed.uid || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) return null;
     return parsed.uid;
+  } catch {
+    return null;
+  }
+}
+
+function signTeamCollaboratorToken(userId: string, username: string, code: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({ tid: userId, uname: username, code, exp: Date.now() + TOKEN_TTL_MS }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyTeamCollaboratorToken(
+  token: string
+): { userId: string; username: string; code: string } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      tid?: string;
+      uname?: string;
+      code?: string;
+      exp?: number;
+    };
+    if (!parsed.tid || !parsed.uname || !parsed.code || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) {
+      return null;
+    }
+    return { userId: parsed.tid, username: parsed.uname, code: parsed.code };
   } catch {
     return null;
   }
@@ -938,6 +1088,7 @@ async function startServer() {
   });
 
   app.get('/api/rooms', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
     const list: Array<{ id: string; count: number; maxPlayers: number }> = [];
     for (const [id, room] of rooms.entries()) {
       if (room.clients.size > 0) {
@@ -945,6 +1096,32 @@ async function startServer() {
       }
     }
     res.json({ rooms: list });
+  });
+
+  app.get('/api/game-stats', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const stats: Record<string, { totalVisits: number; recentPlayers: number; activePlayers: number }> = {};
+    const ids = new Set<string>([
+      ...gameStatsMap.keys(),
+      ...publishedGamesDb.map((g) => g.id),
+      ...rooms.keys(),
+    ]);
+    for (const id of ids) {
+      stats[id] = getGamePublicStats(id);
+    }
+    res.json({ stats });
+  });
+
+  app.post('/api/games/:id/visit', authRateLimiter, (req, res) => {
+    const gameId = sanitizeRoomId(req.params.id);
+    const viewer = extractBearerUser(req);
+    if (!viewer) {
+      const current = getGamePublicStats(gameId);
+      res.json({ ok: true, countedAccount: false, ...current });
+      return;
+    }
+    const updated = recordGameAccountVisit(gameId, viewer.id);
+    res.json({ ok: true, countedAccount: true, ...updated });
   });
 
   // Safe public player directory & live room search for Find Friends (never exposes hashes/secrets)
@@ -1300,10 +1477,18 @@ async function startServer() {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const projectId = sanitizeRoomId(body.projectId);
     const rotate = Boolean(body.rotate);
+    const requestedCode = sanitizeInviteCode(body.projectCode ?? body.code);
+    const hasAllowedField = body.allowedUsernames !== undefined;
+    const nextAllowedUsernames = hasAllowedField ? parseAllowedUsernames(body.allowedUsernames) : undefined;
     const rawProject =
       body.project && typeof body.project === 'object' ? (body.project as Record<string, unknown>) : undefined;
     const projectName =
       sanitizeUsernameInput(rawProject?.name || body.projectName).slice(0, 64) || 'KoraBox Team Project';
+
+    if (requestedCode && requestedCode.length < 4) {
+      res.status(400).json({ error: 'รหัสโปรเจกต์ต้องมีอย่างน้อย 4 ตัวอักษร (A-Z / 0-9)' });
+      return;
+    }
 
     const rawExp = (rawProject?.experience && typeof rawProject.experience === 'object'
       ? rawProject.experience
@@ -1325,12 +1510,25 @@ async function startServer() {
         res.status(403).json({ error: 'โปรเจกต์นี้มีทีมผู้สร้างอยู่แล้ว' });
         return;
       }
-      if (rotate) {
+      if (requestedCode && requestedCode !== room.code) {
+        if (room.leaderId !== user.id) {
+          res.status(403).json({ error: 'เฉพาะเจ้าของโปรเจกต์เท่านั้นที่กำหนดรหัสโปรเจกต์ได้' });
+          return;
+        }
+        if (teamRoomsDb.some((r) => r.code === requestedCode && r.projectId !== projectId)) {
+          res.status(409).json({ error: 'รหัสโปรเจกต์นี้ถูกใช้งานแล้ว กรุณาใช้รหัสอื่น' });
+          return;
+        }
+        room.code = requestedCode;
+      } else if (rotate) {
         if (room.leaderId !== user.id) {
           res.status(403).json({ error: 'เฉพาะหัวหน้าทีมเท่านั้นที่เปลี่ยนรหัสเชิญได้' });
           return;
         }
         room.code = generateTeamInviteCode();
+      }
+      if (nextAllowedUsernames !== undefined && room.leaderId === user.id) {
+        room.allowedUsernames = nextAllowedUsernames;
       }
       room.projectName = projectName;
       if (rawProject) {
@@ -1346,7 +1544,11 @@ async function startServer() {
       }
       room.updatedAt = Date.now();
     } else {
-      const code = generateTeamInviteCode();
+      let code = requestedCode || generateTeamInviteCode();
+      if (requestedCode && teamRoomsDb.some((r) => r.code === requestedCode)) {
+        res.status(409).json({ error: 'รหัสโปรเจกต์นี้ถูกใช้งานแล้ว กรุณาใช้รหัสอื่น' });
+        return;
+      }
       const now = Date.now();
       room = {
         code,
@@ -1354,6 +1556,7 @@ async function startServer() {
         projectName,
         leaderId: user.id,
         leaderName: user.username,
+        allowedUsernames: nextAllowedUsernames ?? [],
         members: [{ userId: user.id, username: user.username, role: 'leader', joinedAt: now }],
         maxPlayersPerServer,
         isReleasedImmediately,
@@ -1381,25 +1584,50 @@ async function startServer() {
     res.json({ ok: true, team: toSafeTeamMetadata(room) });
   });
 
-  app.post('/api/studio/team/join', authRateLimiter, (req, res) => {
-    const user = extractBearerUser(req);
-    if (!user) {
-      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนเข้าร่วมทีมด้วยโค้ด' });
+  app.post('/api/studio/team/join', express.json({ limit: '64kb' }), authRateLimiter, (req, res) => {
+    const authUser = extractBearerUser(req);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const code = sanitizeInviteCode(body.code ?? body.projectCode);
+    const playerName = sanitizeUsernameInput(body.username ?? body.playerName) || authUser?.username || '';
+    if (!playerName || playerName.length < 2) {
+      res.status(400).json({ error: 'กรุณาใส่ชื่อผู้เล่นที่จะร่วมสร้างด้วย' });
       return;
     }
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const code = sanitizeInviteCode(body.code);
+    if (!code || code.length < 4) {
+      res.status(400).json({ error: 'กรุณาใส่รหัสของโปรเจกต์ให้ถูกต้อง' });
+      return;
+    }
     const room = teamRoomsDb.find((r) => r.code === code);
     if (!room) {
-      res.status(404).json({ error: 'ไม่พบรหัสเชิญทีมสตูดิโอนี้ กรุณาตรวจสอบโค้ดอีกครั้ง' });
+      res.status(404).json({ error: 'ไม่พบโปรเจกต์จากรหัสนี้ กรุณาตรวจสอบรหัสโปรเจกต์อีกครั้ง' });
       return;
     }
 
-    if (!room.members.some((m) => m.userId === user.id)) {
+    const allowed = Array.isArray(room.allowedUsernames) ? room.allowedUsernames : [];
+    const lowerName = playerName.toLowerCase();
+    const isOwner =
+      (authUser && authUser.id === room.leaderId) ||
+      room.leaderName.toLowerCase() === lowerName;
+    if (allowed.length > 0 && !isOwner && !allowed.some((n) => n.toLowerCase() === lowerName)) {
+      res.status(403).json({
+        error: `ชื่อผู้เล่น "${playerName}" ยังไม่ได้รับอนุญาตจากเจ้าของโปรเจกต์ (${room.leaderName})`,
+      });
+      return;
+    }
+
+    const memberId =
+      authUser?.id ||
+      `team_${crypto
+        .createHash('sha256')
+        .update(`${room.code}:${lowerName}`)
+        .digest('hex')
+        .slice(0, 14)}`;
+
+    if (!room.members.some((m) => m.userId === memberId || m.username.toLowerCase() === lowerName)) {
       room.members.push({
-        userId: user.id,
-        username: user.username,
-        role: room.leaderId === user.id ? 'leader' : 'editor',
+        userId: memberId,
+        username: playerName,
+        role: isOwner ? 'leader' : 'editor',
         joinedAt: Date.now(),
       });
       room.updatedAt = Date.now();
@@ -1410,10 +1638,14 @@ async function startServer() {
       }
     }
 
+    const teamToken = signTeamCollaboratorToken(memberId, playerName, room.code);
+
     res.json({
       ok: true,
       team: toSafeTeamMetadata(room),
       project: room.snapshotProject || null,
+      teamToken,
+      collaborator: { id: memberId, username: playerName },
     });
   });
 
@@ -1533,14 +1765,16 @@ async function startServer() {
 
   // Published Web Games API (for ?play=<gameId> web sharing with friends & scheduled release support)
   app.get('/api/published-games', (req, res) => {
+    res.set('Cache-Control', 'no-store');
     const viewer = extractBearerUser(req);
     const now = Date.now();
     const list = publishedGamesDb
-      .filter((g) => g.access !== 'private' || isUserTeamMemberForGame(g.id, viewer?.id))
+      .filter((g) => g.access === 'public' || isUserTeamMemberForGame(g.id, viewer?.id))
       .map((g) => {
         const isImmediate = g.isReleasedImmediately !== false;
         const releaseAt = typeof g.releaseAt === 'number' && g.releaseAt > 0 ? g.releaseAt : undefined;
         const isReleased = isImmediate || !releaseAt || now >= releaseAt;
+        const stats = getGamePublicStats(g.id);
         return {
           id: g.id,
           name: g.name,
@@ -1555,13 +1789,18 @@ async function startServer() {
           isReleasedImmediately: isImmediate,
           ...(releaseAt ? { releaseAt } : {}),
           isReleased,
+          updatedAt: g.updatedAt || g.publishedAt,
           publishedAt: g.publishedAt,
+          totalVisits: stats.totalVisits,
+          recentPlayers: stats.recentPlayers,
+          activePlayers: stats.activePlayers,
         };
       });
     res.json({ games: list });
   });
 
   app.get('/api/published-games/:id', (req, res) => {
+    res.set('Cache-Control', 'no-store');
     const viewer = extractBearerUser(req);
     const rawId = sanitizeRoomId(req.params.id);
     const found = publishedGamesDb.find((g) => g.id === rawId);
@@ -1585,10 +1824,62 @@ async function startServer() {
       });
       return;
     }
-    res.json({ game: found });
+    const stats = getGamePublicStats(found.id);
+    res.json({
+      game: {
+        ...found,
+        totalVisits: stats.totalVisits,
+        recentPlayers: stats.recentPlayers,
+        activePlayers: stats.activePlayers,
+      },
+    });
   });
 
-  app.post('/api/published-games', express.json({ limit: '4mb' }), authRateLimiter, (req, res) => {
+  app.patch('/api/published-games/:id/access', authRateLimiter, (req, res) => {
+    const user = extractBearerUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนเปลี่ยนสถานะความเป็นส่วนตัวของเกม' });
+      return;
+    }
+    const gameId = sanitizeRoomId(req.params.id);
+    const found = publishedGamesDb.find((g) => g.id === gameId);
+    if (!found) {
+      res.status(404).json({ error: 'ยังไม่พบเกมนี้บนเว็บ กรุณากด Deploy เกมขึ้นเว็บก่อน' });
+      return;
+    }
+    const isTeamOrOwner = isUserTeamMemberForGame(found.id, user.id);
+    if (!isTeamOrOwner) {
+      res.status(403).json({ error: 'เฉพาะเจ้าของเกมหรือทีมผู้สร้างเท่านั้นที่เปลี่ยนสถานะความเป็นส่วนตัวได้' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const nextAccess: 'public' | 'friends' | 'private' =
+      body.access === 'public' || body.access === 'friends' || body.access === 'private'
+        ? body.access
+        : 'private';
+    found.access = nextAccess;
+    found.updatedAt = Date.now();
+    const projExp =
+      found.project.experience && typeof found.project.experience === 'object'
+        ? (found.project.experience as Record<string, unknown>)
+        : {};
+    found.project = {
+      ...found.project,
+      experience: {
+        ...projExp,
+        access: nextAccess,
+      },
+    };
+    try {
+      saveJsonArray(PUBLISHED_GAMES_FILE, publishedGamesDb);
+    } catch {
+      res.status(500).json({ error: 'บันทึกสถานะความเป็นส่วนตัวไม่สำเร็จ' });
+      return;
+    }
+    res.json({ ok: true, id: found.id, access: found.access, updatedAt: found.updatedAt });
+  });
+
+  app.post('/api/published-games', express.json({ limit: '5mb' }), authRateLimiter, (req, res) => {
     const user = extractBearerUser(req);
     if (!user) {
       res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนเปิดเกมเป็นเว็บให้เพื่อนเล่น' });
@@ -1626,14 +1917,19 @@ async function startServer() {
     const rawThumb =
       typeof rawProject.thumbnail === 'string' &&
       (rawProject.thumbnail.startsWith('/src/assets/') ||
-        (rawProject.thumbnail.startsWith('data:image/') && rawProject.thumbnail.length <= 350_000))
+        rawProject.thumbnail.startsWith('/assets/') ||
+        rawProject.thumbnail.startsWith('./assets/') ||
+        (rawProject.thumbnail.startsWith('data:image/') && rawProject.thumbnail.length <= 500_000))
         ? rawProject.thumbnail
         : undefined;
     const rawExp = (rawProject.experience && typeof rawProject.experience === 'object'
       ? rawProject.experience
       : {}) as Record<string, unknown>;
+    // All newly configured/published games default to private until the creator explicitly opens them
     const access: 'public' | 'friends' | 'private' =
-      rawExp.access === 'friends' || rawExp.access === 'private' ? rawExp.access : 'public';
+      rawExp.access === 'public' || rawExp.access === 'friends' || rawExp.access === 'private'
+        ? rawExp.access
+        : existing?.access || 'private';
     const genre = typeof rawExp.genre === 'string' ? rawExp.genre.slice(0, 24) : 'adventure';
     const rawSys = (rawProject.systems && typeof rawProject.systems === 'object'
       ? rawProject.systems
@@ -1711,12 +2007,16 @@ async function startServer() {
       return;
     }
 
+    const stats = getGamePublicStats(record.id);
     res.json({
       ok: true,
       id: record.id,
+      access: record.access,
       publishedAt: record.publishedAt,
+      updatedAt: record.updatedAt,
       isReleasedImmediately,
       releaseAt,
+      totalVisits: stats.totalVisits,
       sharePath: `/?play=${encodeURIComponent(record.id)}`,
     });
   });
@@ -2604,7 +2904,7 @@ server.listen(PORT, '127.0.0.1', () => {
 
   server.on('upgrade', (request, socket, head) => {
     const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-    if (reqUrl.pathname === '/ws/chat') {
+    if (reqUrl.pathname === '/ws/chat' || reqUrl.pathname === '/ws') {
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
       });
@@ -2649,20 +2949,33 @@ server.listen(PORT, '127.0.0.1', () => {
 
       // Real-time Team Create Studio Collaboration
       if (eventType === 'studio:join') {
-        const uid = verifyAuthToken(String(data.token || ''));
-        const user = uid ? usersDb.find((u) => u.id === uid) : null;
-        if (!user) {
-          sendError('STUDIO_UNAUTHORIZED', 'กรุณาเข้าสู่ระบบก่อนใช้งานระบบสร้างเกมร่วมกัน');
+        const rawToken = String(data.token || '');
+        const code = sanitizeInviteCode(data.code);
+        const uid = verifyAuthToken(rawToken);
+        const accountUser = uid ? usersDb.find((u) => u.id === uid) : null;
+        const collabAuth = !accountUser ? verifyTeamCollaboratorToken(rawToken) : null;
+        const actor = accountUser
+          ? { id: accountUser.id, username: accountUser.username }
+          : collabAuth && collabAuth.code === code
+          ? { id: collabAuth.userId, username: collabAuth.username }
+          : null;
+        if (!actor) {
+          sendError('STUDIO_UNAUTHORIZED', 'กรุณาใส่ชื่อผู้เล่นและรหัสโปรเจกต์เพื่อเข้าร่วมทีม');
           return;
         }
-        const code = sanitizeInviteCode(data.code);
         const teamRoom = teamRoomsDb.find((r) => r.code === code);
         if (!teamRoom) {
           sendError('STUDIO_NOT_FOUND', 'ไม่พบห้องทีมสตูดิโอนี้');
           return;
         }
-        if (teamRoom.leaderId !== user.id && !teamRoom.members.some((m) => m.userId === user.id)) {
-          sendError('STUDIO_FORBIDDEN', 'ไม่มีสิทธิ์เข้าถึงห้องทีมสตูดิโอนี้');
+        const allowed = Array.isArray(teamRoom.allowedUsernames) ? teamRoom.allowedUsernames : [];
+        const lowerActor = actor.username.toLowerCase();
+        const isAuthorized =
+          teamRoom.leaderId === actor.id ||
+          teamRoom.members.some((m) => m.userId === actor.id || m.username.toLowerCase() === lowerActor) ||
+          allowed.some((n) => n.toLowerCase() === lowerActor);
+        if (!isAuthorized) {
+          sendError('STUDIO_FORBIDDEN', 'ชื่อผู้เล่นนี้ยังไม่ได้รับสิทธิ์ร่วมสร้างในโปรเจกต์นี้');
           return;
         }
 
@@ -2676,8 +2989,8 @@ server.listen(PORT, '127.0.0.1', () => {
         studioSession = {
           clientId,
           code,
-          userId: user.id,
-          username: user.username,
+          userId: actor.id,
+          username: actor.username,
           selectedId: null,
           ws,
         };
@@ -3081,11 +3394,76 @@ server.listen(PORT, '127.0.0.1', () => {
   });
 
   if (!IS_PROD) {
+    // When HMR is disabled in preview/proxy environments, Vite 8's /@vite/client still attempts
+    // a WebSocket connection to :24678. Serve a compatible CSS/HMR-context stub with no WS socket.
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+export function updateStyle(id, content) {
+  if (linkSheetsMap.has(id) || typeof document === "undefined") return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll(\`link[rel="stylesheet"][data-vite-dev-id="\${CSS.escape(id)}"]\`).forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style && style.parentNode) {
+    style.parentNode.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== "." && url[0] !== "/")) return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const parsed = new URL(url, "http://vite.dev");
+  return \`\${pathname}?\${queryToInject}\${parsed.search ? "&" + parsed.search.slice(1) : ""}\${parsed.hash || ""}\`;
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
         watch: null,
       },
       appType: 'spa',

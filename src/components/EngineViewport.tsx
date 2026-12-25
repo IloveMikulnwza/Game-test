@@ -33,6 +33,7 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import {
   buildSceneObjectGroup,
   createArchGeometry,
+  createBakedContactAOTexture,
   createBakedLightTexture,
   createBaseplateStudTexture,
   createConeGeometry,
@@ -67,6 +68,7 @@ import {
   type AvatarOutfitConfig,
   type CameraPlayerSystemConfig,
   type GizmoMode,
+  type InventoryItem,
   type LightingSettings,
   type PartEffectType,
   type PhysicsSystemConfig,
@@ -87,6 +89,7 @@ export interface EngineViewportHandle {
   emitRuntimeEffect: (targetIdOrName: string, effectType: PartEffectType) => void;
   playRuntimeSound: (idOrName: string, volume?: number, loop?: boolean) => void;
   bakeLights: () => number;
+  getPlacementPosition: (scale?: Vec3, opts?: { bottomPivot?: boolean }) => Vec3;
   showPlayerBubble: (senderId: string, text: string, isOwn: boolean) => void;
   setRemotePlayers: (players: RemotePlayerState[]) => void;
   upsertRemotePlayer: (player: RemotePlayerState) => void;
@@ -118,6 +121,7 @@ interface EngineViewportProps {
   playerAnimations?: PlayerAnimationSlots;
   focusSharpnessEnabled?: boolean;
   maxFpsMode?: boolean;
+  equippedTool?: InventoryItem | null;
   onFallDamage?: (amount: number) => void;
   onLocalPose?: (pose: PlayerTransformPacket) => void;
   onSceneReady?: () => void;
@@ -189,6 +193,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     playerAnimations,
     focusSharpnessEnabled = true,
     maxFpsMode = false,
+    equippedTool = null,
     onFallDamage,
     onLocalPose,
     onSceneReady,
@@ -237,6 +242,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   const playerAnimsRef = useRef<PlayerAnimationSlots | undefined>(playerAnimations);
   const focusSharpnessRef = useRef(focusSharpnessEnabled);
   const maxFpsRef = useRef(maxFpsMode);
+  const equippedToolRef = useRef<InventoryItem | null>(equippedTool);
   const underwaterHudRef = useRef(false);
   const onFallDamageRef = useRef(onFallDamage);
   const onLocalPoseRef = useRef(onLocalPose);
@@ -270,6 +276,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   playerAnimsRef.current = playerAnimations;
   focusSharpnessRef.current = focusSharpnessEnabled;
   maxFpsRef.current = maxFpsMode;
+  equippedToolRef.current = equippedTool;
   onFallDamageRef.current = onFallDamage;
   onLocalPoseRef.current = onLocalPose;
   onSceneReadyRef.current = onSceneReady;
@@ -350,6 +357,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     focusObject: (id: string) => void;
     applyRuntimeColor: (idOrName: string, hex: string) => void;
     emitRuntimeEffect: (targetIdOrName: string, effectType: PartEffectType) => void;
+    getPlacementPosition: (scale?: Vec3, opts?: { bottomPivot?: boolean }) => Vec3;
     moveStudioCamera: (x: number, z: number, y: number, dt: number) => void;
   }>({
     playerPos: new THREE.Vector3(0, 2, 8),
@@ -408,6 +416,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     focusObject: () => {},
     applyRuntimeColor: () => {},
     emitRuntimeEffect: () => {},
+    getPlacementPosition: (scale = [2, 2, 2], opts) => [
+      0,
+      opts?.bottomPivot ? 0 : Math.abs(scale[1]) * 0.5,
+      0,
+    ],
     moveStudioCamera: () => {},
   });
 
@@ -478,6 +491,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       soundEngine.playSoundByIdOrName(idOrName, { volume, loop });
     },
     bakeLights: () => bakeLightsRef.current(),
+    getPlacementPosition: (scale?: Vec3, opts?: { bottomPivot?: boolean }) =>
+      runtimeStateRef.current.getPlacementPosition(scale, opts),
     showPlayerBubble: (senderId: string, text: string, isOwn: boolean) => {
       showBubbleRef.current(senderId, text, isOwn);
     },
@@ -507,7 +522,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     renderer.toneMappingExposure = lightingRef.current.exposure;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = !isSoftwareGl && lightingRef.current.shadowEnabled;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.setSize(container.clientWidth || 800, container.clientHeight || 500);
     container.appendChild(renderer.domElement);
 
@@ -531,7 +546,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     let activeSkyAssetId: string | undefined;
     let skyLoadToken = 0;
 
-    // Volumetric atmospheric sun-shaft / scatter dome overlay
+    // Volumetric atmospheric sun-shaft / radial god-ray scatter dome overlay
     const volumetricHazeGeo = new THREE.SphereGeometry(260, 24, 16);
     const volumetricHazeMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
@@ -542,6 +557,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         uSunDir: { value: new THREE.Vector3(0.45, 0.78, 0.42).normalize() },
         uColor: { value: new THREE.Color('#fef08a') },
         uDensity: { value: 0.0 },
+        uTime: { value: 0.0 },
       },
       vertexShader: `
         varying vec3 vWorldDir;
@@ -554,13 +570,23 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         uniform vec3 uSunDir;
         uniform vec3 uColor;
         uniform float uDensity;
+        uniform float uTime;
         varying vec3 vWorldDir;
         void main() {
           vec3 d = normalize(vWorldDir);
-          float align = max(0.0, dot(d, normalize(uSunDir)));
-          float mie = pow(align, 8.0) * 0.65 + pow(align, 2.5) * 0.25;
+          vec3 sd = normalize(uSunDir);
+          float align = max(0.0, dot(d, sd));
+          // Build stable radial screen-like angle around the sun direction for subtle god-ray streaks
+          vec3 upRef = abs(sd.y) > 0.92 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+          vec3 t1 = normalize(cross(upRef, sd));
+          vec3 t2 = cross(sd, t1);
+          float ang = atan(dot(d, t2), dot(d, t1));
+          float rayA = pow(0.5 + 0.5 * sin(ang * 11.0 + uTime * 0.18), 4.0);
+          float rayB = pow(0.5 + 0.5 * sin(ang * 19.0 - uTime * 0.11 + 1.4), 6.0);
+          float rayStreaks = (rayA * 0.65 + rayB * 0.55) * pow(align, 3.2) * (1.0 - smoothstep(0.92, 1.0, align));
+          float mie = pow(align, 8.0) * 0.55 + pow(align, 2.5) * 0.18;
           float horizonBand = smoothstep(0.65, -0.05, abs(d.y));
-          float alpha = clamp((mie * 0.85 + horizonBand * 0.16) * uDensity, 0.0, 0.52);
+          float alpha = clamp((mie * 0.65 + rayStreaks * 0.72 + horizonBand * 0.11) * uDensity, 0.0, 0.48);
           gl_FragColor = vec4(uColor, alpha);
         }
       `,
@@ -568,7 +594,968 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     const volumetricHazeMesh = new THREE.Mesh(volumetricHazeGeo, volumetricHazeMat);
     volumetricHazeMesh.visible = false;
     volumetricHazeMesh.renderOrder = 0;
+    volumetricHazeMesh.raycast = () => {};
     scene.add(volumetricHazeMesh);
+
+    // Aperture-accurate Volumetric Light Shafts (God Rays):
+    // - Farther from camera = clearer, closer to camera = softly faded
+    // - Strictly starts at the opening plane & extends straight along the light vector (no back-bleed)
+    // - Merges adjacent gap cells into clean single shapes (triangle/trapezoid/rectangle) without overlapping cones
+    // - Passes through glass without blocking & tints beam + ground splash by the glass's color
+    const lightRaysGroup = new THREE.Group();
+    lightRaysGroup.name = 'korabox_light_rays';
+    scene.add(lightRaysGroup);
+
+    // 4-sided rectangular frustum (open top/bottom) for window/slot trapezoid/rectangle shafts
+    const sharedRectShaftGeo = new THREE.CylinderGeometry(0.42, 1.0, 1, 4, 1, true);
+    sharedRectShaftGeo.rotateY(Math.PI * 0.25);
+    // 3-sided triangular frustum (open top/bottom) for narrow/corner triangular light openings
+    const sharedTriShaftGeo = new THREE.CylinderGeometry(0.28, 1.0, 1, 3, 1, true);
+    // Smooth wide cylinder frustum for circular/point light holes
+    const sharedLightRayGeo = new THREE.PlaneGeometry(1, 1);
+    const sharedShaftConeGeo = new THREE.CylinderGeometry(0.32, 1.0, 1, 16, 1, true);
+    const sharedGroundPoolGeo = new THREE.PlaneGeometry(1, 1);
+
+    const makeShaftShaderMat = (color: THREE.Color, opacity: number) =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+          uColor: { value: color.clone() },
+          uOpacity: { value: opacity },
+          uTime: { value: 0.0 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+          void main() {
+            vUv = uv;
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vViewPos = -mvPos.xyz;
+            vNormalView = normalize(normalMatrix * normal);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          uniform float uTime;
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+          float hash21(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
+          }
+          float vnoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = hash21(i);
+            float b = hash21(i + vec2(1.0, 0.0));
+            float c = hash21(i + vec2(0.0, 1.0));
+            float d = hash21(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          }
+          void main() {
+            float dist = length(vViewPos);
+            vec3 vd = vViewPos / max(0.001, dist);
+            // Inverted distance fade: softer/transparent when close, clearer/brighter when farther away
+            float camFade = smoothstep(2.0, 15.0, dist);
+            // Soft Fresnel silhouette smoothing so edges look silky from any angle
+            float edgeFade = pow(smoothstep(0.03, 0.72, abs(dot(vNormalView, vd))), 1.35);
+            // Smooth aperture ramp-in at top opening (vUv.y=1) & gradual fade down shaft (vUv.y=0)
+            float along = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.90, vUv.y);
+            float headBoost = mix(0.38, 1.18, vUv.y);
+            // Subtle crisp vertical streaming noise streaks aligned straight with the beam
+            float s1 = vnoise(vec2(vUv.x * 10.0, vUv.y * 1.4 - uTime * 0.08));
+            float s2 = vnoise(vec2(vUv.x * 22.0 + 1.7, vUv.y * 2.6 - uTime * 0.14));
+            float streaks = mix(0.76, 1.24, s1 * 0.65 + s2 * 0.35);
+            float alpha = uOpacity * camFade * edgeFade * along * headBoost * streaks;
+            gl_FragColor = vec4(uColor, alpha);
+          }
+        `,
+      });
+
+    const makePoolShaderMat = (color: THREE.Color, opacity: number) =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+          uColor: { value: color.clone() },
+          uOpacity: { value: opacity },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying vec2 vUv;
+          void main() {
+            vec2 p = abs(vUv - vec2(0.5)) * 2.0;
+            float boxEdge = smoothstep(1.0, 0.35, max(p.x, p.y));
+            float radial = pow(max(0.0, 1.0 - length(p) * 0.85), 1.8);
+            gl_FragColor = vec4(uColor, uOpacity * mix(radial, boxEdge, 0.45));
+          }
+        `,
+      });
+
+    const sharedLightRayMat = makeShaftShaderMat(new THREE.Color('#fff5d6'), 0.14);
+    const sharedRibbonRayMat = makeShaftShaderMat(new THREE.Color('#fff5d6'), 0.08);
+    const sharedGroundPoolMat = makePoolShaderMat(new THREE.Color('#fff7de'), 0.16);
+    const shaftMaterials: THREE.ShaderMaterial[] = [];
+
+    const sharedDustMat = new THREE.PointsMaterial({
+      color: '#fffbeb',
+      size: 0.11,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      sizeAttenuation: true,
+    });
+    const dustGeos: THREE.BufferGeometry[] = [];
+    const clearLightRays = () => {
+      while (lightRaysGroup.children.length > 0) {
+        lightRaysGroup.remove(lightRaysGroup.children[0]);
+      }
+      while (dustGeos.length > 0) {
+        dustGeos.pop()?.dispose();
+      }
+      while (shaftMaterials.length > 0) {
+        shaftMaterials.pop()?.dispose();
+      }
+    };
+
+    const syncLightRayTime = (t: number) => {
+      sharedLightRayMat.uniforms.uTime.value = t;
+      sharedRibbonRayMat.uniforms.uTime.value = t;
+      for (let i = 0; i < shaftMaterials.length; i++) {
+        const m = shaftMaterials[i];
+        if (m.uniforms.uTime) m.uniforms.uTime.value = t;
+      }
+    };
+
+    let lastLightRayAnchor = new THREE.Vector3(Infinity, Infinity, Infinity);
+    let lastLightRaySun = new THREE.Vector3(0, 1, 0);
+    let lastGodRayCfgSig = '';
+    const _rayDirVec = new THREE.Vector3();
+    const _rayOrigin = new THREE.Vector3();
+    const _rayProbePos = new THREE.Vector3();
+    const _rayRight = new THREE.Vector3();
+    const _rayUp = new THREE.Vector3();
+    const _rayUpAxis = new THREE.Vector3(0, 1, 0);
+    const _rayColor = new THREE.Color();
+    const _rayWarmWhite = new THREE.Color('#fffbeb');
+    const _rayToSource = new THREE.Vector3();
+    const _rayDownVec = new THREE.Vector3();
+    const lightRayCaster = new THREE.Raycaster();
+    lightRayCaster.layers.set(1);
+
+    const isGlassSceneObj = (o: SceneObject | undefined): boolean => {
+      if (!o || isWaterObject(o)) return false;
+      return (
+        o.textureId === 'glass' ||
+        o.surfacePreset === 'glass' ||
+        (o.material.opacity < 0.9 && o.material.metalness < 0.35 && o.material.roughness < 0.45)
+      );
+    };
+
+    const hasReflectiveMetalParts = (): boolean => {
+      const list = objectsRef.current;
+      for (let i = 0; i < list.length; i++) {
+        const o = list[i];
+        if (!o.visible || o.negate || isWaterObject(o) || isGlassSceneObj(o)) continue;
+        if (o.material.reflectance !== undefined && o.material.reflectance <= 0.02) continue;
+        if (
+          o.material.metalness >= 0.28 ||
+          o.textureId === 'metal' ||
+          o.surfacePreset === 'metal' ||
+          (o.material.reflectance !== undefined && o.material.reflectance > 0.3)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Shadow-projected Colored Glass / Cup Caustics:
+    // Casts a surface-hugging colored light strip away from the directional light matching shadow angle & reach,
+    // fading smoothly over distance from bright base caustics out to transparent tip.
+    const glassCausticsGroup = new THREE.Group();
+    glassCausticsGroup.name = 'korabox_glass_caustics';
+    scene.add(glassCausticsGroup);
+    const glassCausticMaterials: THREE.ShaderMaterial[] = [];
+    const glassCausticGeos: THREE.BufferGeometry[] = [];
+    let lastGlassDynTickMs = -999;
+
+    const clearGlassCaustics = () => {
+      while (glassCausticsGroup.children.length > 0) {
+        glassCausticsGroup.remove(glassCausticsGroup.children[0]);
+      }
+      while (glassCausticGeos.length > 0) {
+        glassCausticGeos.pop()?.dispose();
+      }
+      while (glassCausticMaterials.length > 0) {
+        glassCausticMaterials.pop()?.dispose();
+      }
+    };
+
+    const makeGlassCausticShaderMat = (
+      glassColor: THREE.Color,
+      strength: number,
+      roundShape: boolean,
+      seed: number
+    ) =>
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -2,
+        uniforms: {
+          uColor: { value: glassColor.clone() },
+          uStrength: { value: strength },
+          uRound: { value: roundShape ? 1.0 : 0.0 },
+          uSeed: { value: seed },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uStrength;
+          uniform float uRound;
+          uniform float uSeed;
+          varying vec2 vUv;
+
+          void main() {
+            // Plane UV has vUv.y = 0 at glass base -> vUv.y = 1 at shadow tip
+            float t = clamp(vUv.y, 0.0, 1.0);
+            float u = (vUv.x - 0.5) * 2.0;
+
+            float latSpan = uRound > 0.5
+              ? mix(0.84, 0.94, smoothstep(0.0, 0.65, t)) * mix(1.0, 0.78, smoothstep(0.68, 1.0, t))
+              : mix(0.92, 0.98, t);
+            float distX = abs(u) / max(0.05, latSpan);
+            float latMask = 1.0 - smoothstep(0.64, 1.0, distX);
+
+            float tipT = max(0.0, (t - 0.70) / 0.30);
+            float tipCurve = uRound > 0.5
+              ? 1.0 - smoothstep(0.55, 1.0, length(vec2(u * 0.92, tipT)))
+              : 1.0 - smoothstep(0.0, 1.0, tipT);
+            float shapeMask = latMask * (t < 0.70 ? 1.0 : mix(tipCurve, 1.0, (1.0 - tipT) * 0.45));
+
+            // Smooth distance falloff matching cast shadow length (bright near base, fades cleanly toward tip)
+            float lengthFade = pow(smoothstep(1.0, 0.015, t), 1.32);
+            float baseJoin = smoothstep(0.0, 0.03, t);
+
+            // Refractive caustic ribbons & center lens glow
+            float ribA = pow(0.5 + 0.5 * cos(u * 7.8 + uSeed * 6.283 + t * 2.6), 2.4);
+            float ribB = pow(0.5 + 0.5 * cos(u * 14.5 - t * 4.2 + uSeed * 3.7), 3.0);
+            float centerCore = exp(-u * u * 3.4) * smoothstep(0.92, 0.02, t);
+            float rimBand = smoothstep(0.54, 0.84, distX) * (1.0 - smoothstep(0.84, 1.0, distX));
+            float causticBoost = ribA * 0.32 + ribB * 0.20 + centerCore * 0.58;
+
+            float cMax = max(uColor.r, max(uColor.g, uColor.b));
+            float cMin = min(uColor.r, min(uColor.g, uColor.b));
+            float sat = cMax - cMin;
+
+            vec3 tinted = mix(uColor, min(vec3(1.0), uColor * 1.35 + vec3(0.24)), causticBoost * 0.55);
+            // Subtle darker refractive edge around curved clear/colored glass cups
+            tinted = mix(tinted, uColor * 0.52, rimBand * 0.28 * uRound);
+            vec3 clearCaustic = mix(vec3(0.76, 0.81, 0.88), vec3(1.0, 0.99, 0.97), clamp(centerCore * 0.9 + causticBoost * 0.65, 0.0, 1.0));
+            vec3 outCol = mix(clearCaustic, tinted, smoothstep(0.03, 0.18, sat));
+
+            float bodyAlpha = shapeMask * lengthFade * baseJoin * (0.58 + causticBoost * 0.42 + rimBand * 0.14);
+            float finalAlpha = clamp(bodyAlpha * uStrength, 0.0, 0.78);
+            if (finalAlpha <= 0.004) discard;
+            gl_FragColor = vec4(outCol, finalAlpha);
+          }
+        `,
+      });
+
+    const resolveRayHitId = (hit: THREE.Intersection): string | null => {
+      if (hit.object instanceof THREE.InstancedMesh && hit.instanceId !== undefined) {
+        const key = hit.object.userData.instancedKey as string;
+        const info = instancedInfoMap.get(key);
+        return info?.instanceIds[hit.instanceId] ?? null;
+      }
+      let cur: THREE.Object3D | null = hit.object;
+      while (cur) {
+        const id = cur.userData?.objectId as string | undefined;
+        if (id) return id;
+        cur = cur.parent;
+      }
+      return null;
+    };
+
+    // Trace a ray toward light source: ignores glass & non-shadow-casting parts as blockers, accumulates glass tint
+    const traceRayWithGlass = (
+      origin: THREE.Vector3,
+      dir: THREE.Vector3,
+      maxDist: number,
+      targets: THREE.Object3D[] = solidRaycastTargets
+    ): { blocked: boolean; hitDist: number; glassTint: THREE.Color | null } => {
+      lightRayCaster.near = 0.15;
+      lightRayCaster.far = maxDist;
+      lightRayCaster.set(origin, dir);
+      const hits = lightRayCaster.intersectObjects(targets, true);
+      let glassTint: THREE.Color | null = null;
+      const curList = objectsRef.current;
+      for (let i = 0; i < hits.length; i++) {
+        const h = hits[i];
+        const hitId = resolveRayHitId(h);
+        if (!hitId) return { blocked: true, hitDist: h.distance, glassTint };
+        const obj = curList.find((o) => o.id === hitId);
+        if (isGlassSceneObj(obj) && obj) {
+          const gc = new THREE.Color(obj.material.color);
+          if (!glassTint) glassTint = gc;
+          else glassTint.multiply(gc);
+          continue; // Light passes straight through glass!
+        }
+        if (obj && obj.castShadow === false) {
+          continue; // Non-shadow-casting object never blocks light/casts shadows!
+        }
+        return { blocked: true, hitDist: h.distance, glassTint };
+      }
+      return { blocked: false, hitDist: maxDist, glassTint };
+    };
+
+    const _gcBox = new THREE.Box3();
+    const _gcSize = new THREE.Vector3();
+    const _gcCenter = new THREE.Vector3();
+    const _gcProjDir = new THREE.Vector3();
+    const _gcRightDir = new THREE.Vector3();
+    const _gcRayOrigin = new THREE.Vector3();
+    const _gcLightDir = new THREE.Vector3();
+    const _gcDown = new THREE.Vector3(0, -1, 0);
+
+    const rebuildGlassCaustics = () => {
+      clearGlassCaustics();
+      if (isSoftwareGl || maxFpsRef.current || solidRaycastTargets.length === 0) {
+        glassCausticsGroup.visible = false;
+        return;
+      }
+      const resolved = resolveLightingFromSettings(lightingRef.current);
+      if (!resolved.shadowEnabled) {
+        glassCausticsGroup.visible = false;
+        return;
+      }
+      const sunDir = computeSunDirection(resolved.clockTime, resolved.sunAzimuth);
+      const curObjs = objectsRef.current;
+      const activeLights = curObjs.filter(
+        (o) => o.type === 'light' && o.visible !== false && (o.lightIntensity ?? 0) > 0.25
+      );
+      const rayCaster = new THREE.Raycaster();
+      rayCaster.layers.set(1);
+
+      const sampleSolidGround = (px: number, py: number, pz: number, maxDrop = 34): { y: number; normal: THREE.Vector3 } | null => {
+        rayCaster.near = 0.02;
+        rayCaster.far = maxDrop;
+        rayCaster.set(_gcRayOrigin.set(px, py, pz), _gcDown);
+        const hits = rayCaster.intersectObjects(solidRaycastTargets, true);
+        for (let i = 0; i < hits.length; i++) {
+          const h = hits[i];
+          const id = resolveRayHitId(h);
+          const o = id ? curObjs.find((x) => x.id === id) : undefined;
+          if (!o || isGlassSceneObj(o) || isWaterObject(o)) continue;
+          const n = h.face
+            ? h.face.normal.clone().transformDirection(h.object.matrixWorld).normalize()
+            : new THREE.Vector3(0, 1, 0);
+          return { y: h.point.y, normal: n };
+        }
+        return null;
+      };
+
+      let spawnedCount = 0;
+      for (let i = 0; i < curObjs.length; i++) {
+        const g = curObjs[i];
+        if (!g.visible || g.negate || !isGlassSceneObj(g)) continue;
+
+        const grp = objectMap.get(g.id);
+        if (grp) {
+          grp.updateMatrixWorld(true);
+          _gcBox.setFromObject(grp);
+        } else {
+          const hx = Math.abs(g.scale[0]) * 0.5;
+          const hy = Math.abs(g.scale[1]) * 0.5;
+          const hz = Math.abs(g.scale[2]) * 0.5;
+          _gcBox.min.set(g.position[0] - hx, g.position[1] - hy, g.position[2] - hz);
+          _gcBox.max.set(g.position[0] + hx, g.position[1] + hy, g.position[2] + hz);
+        }
+        if (_gcBox.isEmpty()) continue;
+
+        _gcBox.getSize(_gcSize);
+        _gcBox.getCenter(_gcCenter);
+        const minY = _gcBox.min.y;
+        const maxY = _gcBox.max.y;
+        const glassH = Math.max(0.2, maxY - minY);
+
+        // Determine active shadow-casting light hitting this glass object (sun primary, indoor light fallback)
+        let lightStrength = 0;
+        let usingSun = false;
+        if (sunDir.y > 0.05 && resolved.brightness > 0.1) {
+          const topProbe = _gcRayOrigin.set(_gcCenter.x, minY + glassH * 0.72, _gcCenter.z);
+          const sunTrace = traceRayWithGlass(topProbe, sunDir, 48, shadowCasterRaycastTargets);
+          if (!sunTrace.blocked) {
+            _gcLightDir.copy(sunDir);
+            lightStrength = Math.min(1.0, 0.52 + resolved.brightness * 0.22);
+            usingSun = true;
+          }
+        }
+        if (!usingSun && activeLights.length > 0) {
+          let bestScore = 0;
+          for (let li = 0; li < activeLights.length; li++) {
+            const lo = activeLights[li];
+            const dx = lo.position[0] - _gcCenter.x;
+            const dy = lo.position[1] - _gcCenter.y;
+            const dz = lo.position[2] - _gcCenter.z;
+            if (dy <= 0.12) continue;
+            const dist = Math.hypot(dx, dy, dz);
+            const rng = Math.max(4, lo.lightRange || 26);
+            if (dist >= rng || dist < 0.25) continue;
+            const att = Math.max(0, 1 - dist / rng);
+            const score = (lo.lightIntensity ?? 1) * att * att;
+            if (score <= bestScore) continue;
+            const dirCandidate = new THREE.Vector3(dx / dist, dy / dist, dz / dist);
+            const tr = traceRayWithGlass(
+              _gcRayOrigin.set(_gcCenter.x, minY + glassH * 0.65, _gcCenter.z),
+              dirCandidate,
+              Math.max(0.2, dist - 0.35),
+              shadowCasterRaycastTargets
+            );
+            if (!tr.blocked) {
+              bestScore = score;
+              _gcLightDir.copy(dirCandidate);
+              lightStrength = Math.min(0.95, 0.35 + Math.sqrt(score) * 0.16);
+            }
+          }
+        }
+        if (lightStrength <= 0.05 || _gcLightDir.y <= 0.05) continue;
+
+        const horizLen = Math.hypot(_gcLightDir.x, _gcLightDir.z);
+        if (horizLen > 0.001) {
+          _gcProjDir.set(-_gcLightDir.x / horizLen, 0, -_gcLightDir.z / horizLen);
+        } else {
+          _gcProjDir.set(0, 0, 1);
+        }
+        _gcRightDir.set(-_gcProjDir.z, 0, _gcProjDir.x);
+
+        const horizSlope = Math.min(5.2, horizLen / Math.max(0.18, _gcLightDir.y));
+        // Find receiving surface directly under the glass (or along its ray path if overhanging)
+        const baseStartGround = sampleSolidGround(_gcCenter.x, minY + 0.15, _gcCenter.z, 26);
+        const midSlopeOffset = Math.max(0.2, (_gcCenter.y - minY + glassH * 0.5) * horizSlope);
+        const midFallbackGround = !baseStartGround
+          ? sampleSolidGround(
+              _gcCenter.x + _gcProjDir.x * midSlopeOffset,
+              minY + 0.25,
+              _gcCenter.z + _gcProjDir.z * midSlopeOffset,
+              32
+            )
+          : null;
+        const startGround = baseStartGround || midFallbackGround;
+        if (!startGround) continue;
+
+        const recvY = startGround.y;
+        const baseDrop = Math.max(0, minY - recvY);
+        const topDrop = Math.max(glassH, maxY - recvY);
+        if (baseDrop > 26) continue;
+
+        const isRoundGlass =
+          g.type === 'cylinder' || g.type === 'sphere' || g.type === 'cone' || g.type === 'torus';
+        const yaw = g.rotation[1] || 0;
+        const axisXx = Math.cos(yaw);
+        const axisXz = -Math.sin(yaw);
+        const axisZx = Math.sin(yaw);
+        const axisZz = Math.cos(yaw);
+        const sx = Math.abs(g.scale[0]);
+        const sz = Math.abs(g.scale[2]);
+        const latWidth = isRoundGlass
+          ? Math.max(sx, sz) * 1.06
+          : Math.max(
+              0.25,
+              Math.abs(_gcRightDir.x * axisXx + _gcRightDir.z * axisXz) * sx +
+                Math.abs(_gcRightDir.x * axisZx + _gcRightDir.z * axisZz) * sz
+            );
+        const footDepth = isRoundGlass
+          ? Math.max(sx, sz) * 0.42
+          : Math.max(
+              0.2,
+              Math.abs(_gcProjDir.x * axisXx + _gcProjDir.z * axisXz) * sx +
+                Math.abs(_gcProjDir.x * axisZx + _gcProjDir.z * axisZz) * sz
+            );
+
+        const startDist = baseDrop * horizSlope;
+        const endDist = topDrop * horizSlope;
+        let projLen = Math.max(latWidth * 0.72, endDist - startDist) + footDepth * 0.55;
+        projLen = Math.min(24, projLen);
+
+        const startX = _gcCenter.x + _gcProjDir.x * Math.max(0, startDist - footDepth * 0.12);
+        const startZ = _gcCenter.z + _gcProjDir.z * Math.max(0, startDist - footDepth * 0.12);
+
+        // Clamp against any solid opaque wall blocking the glass light path
+        const wallTrace = traceRayWithGlass(
+          _gcRayOrigin.set(startX, recvY + 0.35, startZ),
+          _gcProjDir,
+          projLen,
+          shadowCasterRaycastTargets
+        );
+        if (wallTrace.blocked) {
+          projLen = Math.max(0.25, wallTrace.hitDist + 0.08);
+        }
+
+        // Sample receiving surface height along projection so light does not float off table/platform edges
+        const segsZ = 8;
+        let validLen = projLen;
+        for (let sIdx = 1; sIdx <= segsZ; sIdx++) {
+          const frac = sIdx / segsZ;
+          const sxPos = startX + _gcProjDir.x * (projLen * frac);
+          const szPos = startZ + _gcProjDir.z * (projLen * frac);
+          const gSample = sampleSolidGround(sxPos, recvY + 0.9, szPos, 1.45);
+          if (!gSample || recvY - gSample.y > 0.38) {
+            validLen = Math.max(0.22, projLen * ((sIdx - 0.35) / segsZ));
+            break;
+          }
+        }
+        projLen = validLen;
+
+        // Build plane whose UV.y=0 starts at base edge and UV.y=1 ends at far tip
+        const stripGeo = new THREE.PlaneGeometry(latWidth, projLen, 1, segsZ);
+        const posAttr = stripGeo.attributes.position as THREE.BufferAttribute;
+        const uvAttr = stripGeo.attributes.uv as THREE.BufferAttribute;
+        for (let vi = 0; vi < posAttr.count; vi++) {
+          const lx = posAttr.getX(vi);
+          const ly = posAttr.getY(vi); // [-projLen/2 .. +projLen/2]
+          const distFromStart = ly + projLen * 0.5; // [0 .. projLen]
+          const tNorm = projLen > 0.001 ? distFromStart / projLen : 0;
+          uvAttr.setY(vi, tNorm);
+          const wx = startX + _gcProjDir.x * distFromStart + _gcRightDir.x * lx;
+          const wz = startZ + _gcProjDir.z * distFromStart + _gcRightDir.z * lx;
+          const rowHit = sampleSolidGround(wx, recvY + 0.85, wz, 1.35);
+          const wy = rowHit ? rowHit.y + 0.024 : recvY + 0.024;
+          posAttr.setXYZ(vi, wx, wy, wz);
+        }
+        posAttr.needsUpdate = true;
+        uvAttr.needsUpdate = true;
+        stripGeo.computeVertexNormals();
+        stripGeo.computeBoundingSphere();
+
+        const gCol = new THREE.Color(g.material.color);
+        const clarity = THREE.MathUtils.clamp(1.12 - g.material.opacity * 0.55, 0.38, 0.95);
+        const mat = makeGlassCausticShaderMat(
+          gCol,
+          Math.min(0.82, lightStrength * clarity),
+          isRoundGlass,
+          ((i * 17 + Math.round(Math.abs(g.position[0] + g.position[2]) * 7)) % 97) / 97
+        );
+        glassCausticGeos.push(stripGeo);
+        glassCausticMaterials.push(mat);
+
+        const causticMesh = new THREE.Mesh(stripGeo, mat);
+        causticMesh.castShadow = false;
+        causticMesh.receiveShadow = false;
+        causticMesh.renderOrder = 1;
+        causticMesh.raycast = () => {};
+        glassCausticsGroup.add(causticMesh);
+        spawnedCount += 1;
+      }
+      glassCausticsGroup.visible = spawnedCount > 0;
+    };
+
+    const addShapedVolumetricShaft = (
+      openingPos: THREE.Vector3,
+      dirTowardDark: THREE.Vector3,
+      maxLen: number,
+      widthX: number,
+      widthZ: number,
+      shape: 'rect' | 'tri' | 'cone',
+      tintColor: THREE.Color,
+      opacity: number,
+      poolOpacity: number,
+      includeDust: boolean,
+      seed: number
+    ) => {
+      // Clamp shaft length strictly to first solid non-glass surface so it never pokes out the other side!
+      const forwardTrace = traceRayWithGlass(openingPos, dirTowardDark, maxLen);
+      const beamLen = Math.max(1.8, Math.min(maxLen, forwardTrace.hitDist));
+
+      const shaftMat = makeShaftShaderMat(tintColor, opacity);
+      shaftMaterials.push(shaftMat);
+
+      // Start STRICTLY at openingPos and project strictly FORWARD along dirTowardDark (zero back-bleed!)
+      const centerPos = openingPos.clone().addScaledVector(dirTowardDark, beamLen * 0.5);
+      const geo =
+        shape === 'tri'
+          ? sharedTriShaftGeo
+          : shape === 'rect'
+          ? sharedRectShaftGeo
+          : sharedShaftConeGeo;
+      const mesh = new THREE.Mesh(geo, shaftMat);
+      mesh.position.copy(centerPos);
+      _rayToSource.copy(dirTowardDark).negate();
+      mesh.quaternion.setFromUnitVectors(_rayUpAxis, _rayToSource);
+      // Scale X/Z to match the actual opening width/height gently expanding like a real light trapezoid
+      const spreadX = Math.max(0.55, widthX * 1.18);
+      const spreadZ = Math.max(0.55, widthZ * 1.18);
+      mesh.scale.set(spreadX, beamLen, spreadZ);
+      mesh.renderOrder = 2;
+      mesh.raycast = () => {};
+      lightRaysGroup.add(mesh);
+
+      // Crisp tinted ground splash / light pool on landing surface (matching stained glass color if passing through glass!)
+      if (forwardTrace.blocked && forwardTrace.hitDist >= 0.8 && forwardTrace.hitDist <= maxLen + 0.5) {
+        lightRayCaster.near = 0.15;
+        lightRayCaster.far = beamLen + 1.0;
+        lightRayCaster.set(openingPos, dirTowardDark);
+        const landHits = lightRayCaster.intersectObjects(solidRaycastTargets, true);
+        const solidHit = landHits.find((lh) => {
+          const id = resolveRayHitId(lh);
+          const o = id ? objectsRef.current.find((x) => x.id === id) : undefined;
+          return !isGlassSceneObj(o);
+        });
+        if (solidHit) {
+          const pMat = makePoolShaderMat(tintColor, poolOpacity);
+          shaftMaterials.push(pMat);
+          const pool = new THREE.Mesh(sharedGroundPoolGeo, pMat);
+          pool.position.copy(solidHit.point);
+          if (solidHit.face) {
+            const n = solidHit.face.normal.clone().transformDirection(solidHit.object.matrixWorld).normalize();
+            pool.position.addScaledVector(n, 0.035);
+            pool.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+          } else {
+            pool.position.y += 0.035;
+            pool.rotation.x = -Math.PI * 0.5;
+          }
+          pool.scale.set(spreadX * 1.55, spreadZ * 1.55, 1);
+          pool.renderOrder = 2;
+          pool.raycast = () => {};
+          lightRaysGroup.add(pool);
+        }
+      }
+
+      if (includeDust) {
+        const count = 10;
+        const pos = new Float32Array(count * 3);
+        let s = seed * 9301 + 49297;
+        const rand = () => {
+          s = (s * 9301 + 49297) % 233280;
+          return s / 233280;
+        };
+        const uAxis = Math.abs(dirTowardDark.x) > 0.85 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+        const basisR = new THREE.Vector3().crossVectors(dirTowardDark, uAxis).normalize();
+        const basisU = new THREE.Vector3().crossVectors(dirTowardDark, basisR).normalize();
+        for (let i = 0; i < count; i++) {
+          const t = rand();
+          const p = openingPos
+            .clone()
+            .addScaledVector(dirTowardDark, t * beamLen * 0.88)
+            .addScaledVector(basisR, (rand() - 0.5) * spreadX * (0.4 + t * 0.7))
+            .addScaledVector(basisU, (rand() - 0.5) * spreadZ * (0.4 + t * 0.7));
+          pos[i * 3] = p.x;
+          pos[i * 3 + 1] = p.y;
+          pos[i * 3 + 2] = p.z;
+        }
+        const dGeo = new THREE.BufferGeometry();
+        dGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        dustGeos.push(dGeo);
+        const pts = new THREE.Points(dGeo, sharedDustMat);
+        pts.renderOrder = 3;
+        pts.raycast = () => {};
+        lightRaysGroup.add(pts);
+      }
+    };
+
+    const rebuildLightRays = (anchorX: number, anchorY: number, anchorZ: number, force = false) => {
+      if (isSoftwareGl || maxFpsRef.current) {
+        clearLightRays();
+        lightRaysGroup.visible = false;
+        return;
+      }
+      const resolved = resolveLightingFromSettings(lightingRef.current);
+      const wantRays =
+        resolved.godRaysEnabled !== false &&
+        resolved.shadowEnabled &&
+        solidRaycastTargets.length > 0;
+      if (!wantRays) {
+        clearLightRays();
+        lightRaysGroup.visible = false;
+        return;
+      }
+      const sunDir = computeSunDirection(resolved.clockTime, resolved.sunAzimuth);
+      const cfgSig = `${resolved.godRaysEnabled}|${resolved.godRaysIntensity.toFixed(2)}|${resolved.godRaysThreshold.toFixed(2)}|${resolved.godRaysDustMotes}|${resolved.brightness.toFixed(2)}|${resolved.ambientIntensity.toFixed(2)}|${resolved.sunColor}`;
+      const moved = Math.hypot(anchorX - lastLightRayAnchor.x, anchorY - lastLightRayAnchor.y, anchorZ - lastLightRayAnchor.z);
+      const sunChanged = sunDir.distanceTo(lastLightRaySun) > 0.04;
+      if (!force && moved < 3.6 && !sunChanged && cfgSig === lastGodRayCfgSig) return;
+
+      lastLightRayAnchor.set(anchorX, anchorY, anchorZ);
+      lastLightRaySun.copy(sunDir);
+      lastGodRayCfgSig = cfgSig;
+      clearLightRays();
+
+      const minContrast = Math.max(0.1, resolved.godRaysThreshold ?? 2.0);
+      const rayStrength = Math.max(0.05, Math.min(1.5, resolved.godRaysIntensity ?? 0.55));
+      const wantDust = resolved.godRaysDustMotes !== false;
+
+      _rayColor.set(resolved.sunColor).lerp(_rayWarmWhite, 0.28);
+      const baseOpacity = Math.min(0.32, 0.14 * rayStrength);
+      const basePoolOpacity = Math.min(0.28, 0.15 * rayStrength);
+      sharedDustMat.color.copy(_rayColor);
+      sharedDustMat.opacity = Math.min(0.75, 0.42 * rayStrength);
+
+      const maxBeams = 8;
+      let spawned = 0;
+
+      const estimateLocalBrightness = (px: number, py: number, pz: number, occlusionFrac: number): number => {
+        let lum = resolved.ambientIntensity * (1.0 - occlusionFrac * 0.58);
+        const curObjs = objectsRef.current;
+        for (let i = 0; i < curObjs.length; i++) {
+          const o = curObjs[i];
+          if (o.type !== 'light' || o.visible === false) continue;
+          const li = o.lightIntensity ?? 0;
+          if (li <= 0.1) continue;
+          const dist = Math.hypot(o.position[0] - px, o.position[1] - py, o.position[2] - pz);
+          const rng = o.lightRange || 20;
+          if (dist < rng) {
+            const att = Math.max(0, 1 - dist / rng);
+            lum += li * att * att * 0.45;
+          }
+        }
+        return lum;
+      };
+
+      // --- Source A: Sun Directional Light (merged opening clusters + stained glass pass-through) ---
+      const sunSourceLum = resolved.brightness;
+      if (sunDir.y > 0.06 && sunSourceLum >= minContrast) {
+        const worldUp = Math.abs(sunDir.y) > 0.92 ? _rayDirVec.set(1, 0, 0) : _rayDirVec.set(0, 1, 0);
+        _rayRight.crossVectors(worldUp, sunDir).normalize();
+        _rayUp.crossVectors(sunDir, _rayRight).normalize();
+
+        const cols = 7;
+        const rows = 5;
+        const step = 2.6;
+        const hitGrid: boolean[] = new Array(cols * rows).fill(false);
+        const tintGrid: (THREE.Color | null)[] = new Array(cols * rows).fill(null);
+
+        for (let r = 0; r < rows; r++) {
+          const upOff = (r - (rows - 1) * 0.5) * step + 3.0;
+          for (let c = 0; c < cols; c++) {
+            const sideOff = (c - (cols - 1) * 0.5) * step;
+            _rayOrigin
+              .set(anchorX, anchorY, anchorZ)
+              .addScaledVector(_rayRight, sideOff)
+              .addScaledVector(_rayUp, upOff);
+            const trace = traceRayWithGlass(_rayOrigin, sunDir, 44);
+            hitGrid[r * cols + c] = trace.blocked;
+            tintGrid[r * cols + c] = trace.glassTint;
+          }
+        }
+
+        // Find connected gap cells adjacent to blockers (merge into clean single geometric shafts!)
+        const isGapCandidate = (idx: number, r: number, c: number): boolean => {
+          if (hitGrid[idx]) return false;
+          return (
+            (c > 0 && hitGrid[idx - 1]) ||
+            (c < cols - 1 && hitGrid[idx + 1]) ||
+            (r > 0 && hitGrid[idx - cols]) ||
+            (r < rows - 1 && hitGrid[idx + cols])
+          );
+        };
+
+        const visited = new Array<boolean>(cols * rows).fill(false);
+        _rayDownVec.copy(sunDir).negate();
+
+        for (let r = 0; r < rows && spawned < maxBeams; r++) {
+          for (let c = 0; c < cols && spawned < maxBeams; c++) {
+            const startIdx = r * cols + c;
+            if (visited[startIdx] || !isGapCandidate(startIdx, r, c)) continue;
+            // Flood-fill connected opening cluster
+            const queue: Array<[number, number]> = [[r, c]];
+            visited[startIdx] = true;
+            let minR = r, maxR = r, minC = c, maxC = c;
+            let sumR = 0, sumC = 0, count = 0;
+            let clusterTint: THREE.Color | null = null;
+            let blockedNeighbors = 0;
+
+            while (queue.length > 0) {
+              const [cr, cc] = queue.pop()!;
+              const ci = cr * cols + cc;
+              count++;
+              sumR += cr;
+              sumC += cc;
+              if (cr < minR) minR = cr;
+              if (cr > maxR) maxR = cr;
+              if (cc < minC) minC = cc;
+              if (cc > maxC) maxC = cc;
+              if (tintGrid[ci]) {
+                if (!clusterTint) clusterTint = tintGrid[ci]!.clone();
+                else clusterTint.lerp(tintGrid[ci]!, 0.5);
+              }
+              const dirs: Array<[number, number]> = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+              for (const [dr, dc] of dirs) {
+                const nr = cr + dr;
+                const nc = cc + dc;
+                if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+                const ni = nr * cols + nc;
+                if (hitGrid[ni]) {
+                  blockedNeighbors++;
+                } else if (!visited[ni] && isGapCandidate(ni, nr, nc)) {
+                  visited[ni] = true;
+                  queue.push([nr, nc]);
+                }
+              }
+            }
+
+            const avgR = sumR / count;
+            const avgC = sumC / count;
+            const sideOff = (avgC - (cols - 1) * 0.5) * step;
+            const upOff = (avgR - (rows - 1) * 0.5) * step + 3.0;
+            const occFrac = Math.min(1, blockedNeighbors / Math.max(2, count * 2.2));
+
+            _rayProbePos
+              .set(anchorX, anchorY, anchorZ)
+              .addScaledVector(_rayRight, sideOff)
+              .addScaledVector(_rayUp, upOff)
+              .addScaledVector(_rayDownVec, 3.0);
+
+            const localLum = estimateLocalBrightness(_rayProbePos.x, _rayProbePos.y, _rayProbePos.z, occFrac);
+            if (sunSourceLum - localLum < minContrast) continue;
+
+            // Anchor STRICTLY at the opening face (never overhanging behind the wall!)
+            const openingPos = new THREE.Vector3(anchorX, anchorY, anchorZ)
+              .addScaledVector(_rayRight, sideOff)
+              .addScaledVector(_rayUp, upOff);
+            const widthX = Math.max(step * 0.85, (maxC - minC + 1) * step * 0.68);
+            const widthZ = Math.max(step * 0.85, (maxR - minR + 1) * step * 0.68);
+            // Match actual opening shape: isolated corner = triangle, wider opening = rectangular trapezoid
+            const shape: 'rect' | 'tri' | 'cone' = count === 1 ? 'tri' : 'rect';
+            const shaftColor = clusterTint ? _rayColor.clone().multiply(clusterTint).lerp(clusterTint, 0.35) : _rayColor;
+
+            addShapedVolumetricShaft(
+              openingPos,
+              _rayDownVec,
+              22,
+              widthX,
+              widthZ,
+              shape,
+              shaftColor,
+              clusterTint ? baseOpacity * 1.25 : baseOpacity,
+              clusterTint ? basePoolOpacity * 1.35 : basePoolOpacity,
+              wantDust,
+              startIdx + 17
+            );
+            spawned += 1;
+          }
+        }
+      }
+
+      // --- Source B: Glass panels directly lit by the sun (stained-glass colored beams!) ---
+      if (sunDir.y > 0.06 && sunSourceLum >= minContrast && spawned < maxBeams) {
+        _rayDownVec.copy(sunDir).negate();
+        const curObjs = objectsRef.current;
+        for (let i = 0; i < curObjs.length && spawned < maxBeams; i++) {
+          const g = curObjs[i];
+          if (!g.visible || !isGlassSceneObj(g)) continue;
+          const distToAnchor = Math.hypot(g.position[0] - anchorX, g.position[1] - anchorY, g.position[2] - anchorZ);
+          if (distToAnchor > 44) continue;
+          const gPos = new THREE.Vector3(g.position[0], g.position[1], g.position[2]);
+          const toSunTrace = traceRayWithGlass(gPos, sunDir, 38);
+          if (toSunTrace.blocked) continue; // Glass itself is in deep shadow
+          const probeDark = gPos.clone().addScaledVector(_rayDownVec, 3.0);
+          const localLum = estimateLocalBrightness(probeDark.x, probeDark.y, probeDark.z, 0.65);
+          if (sunSourceLum - localLum < minContrast) continue;
+
+          const gTint = new THREE.Color(g.material.color);
+          const shaftColor = _rayColor.clone().lerp(gTint, 0.85);
+          addShapedVolumetricShaft(
+            gPos,
+            _rayDownVec,
+            20,
+            Math.max(0.8, Math.min(4.2, g.scale[0] * 0.65)),
+            Math.max(0.8, Math.min(4.2, Math.max(g.scale[1], g.scale[2]) * 0.55)),
+            'rect',
+            shaftColor,
+            baseOpacity * 1.35,
+            basePoolOpacity * 1.45,
+            wantDust,
+            i * 31 + 7
+          );
+          spawned += 1;
+        }
+      }
+
+      // --- Source C: Bright placed scene lights shining through openings into darker rooms ---
+      const sceneLights = objectsRef.current.filter(
+        (o) =>
+          o.type === 'light' &&
+          o.visible !== false &&
+          (o.lightIntensity ?? 0) >= minContrast &&
+          Math.hypot(o.position[0] - anchorX, o.position[1] - anchorY, o.position[2] - anchorZ) < 42
+      );
+      const probeDirs = [
+        new THREE.Vector3(1, -0.35, 0).normalize(),
+        new THREE.Vector3(-1, -0.35, 0).normalize(),
+        new THREE.Vector3(0, -0.35, 1).normalize(),
+        new THREE.Vector3(0, -0.35, -1).normalize(),
+        new THREE.Vector3(0.7, -0.45, 0.7).normalize(),
+        new THREE.Vector3(-0.7, -0.45, 0.7).normalize(),
+        new THREE.Vector3(0.7, -0.45, -0.7).normalize(),
+        new THREE.Vector3(-0.7, -0.45, -0.7).normalize(),
+      ];
+      for (const lObj of sceneLights) {
+        if (spawned >= maxBeams) break;
+        const srcLum = lObj.lightIntensity ?? 0;
+        const lPos = new THREE.Vector3(lObj.position[0], lObj.position[1], lObj.position[2]);
+        const range = Math.max(6, Math.min(26, lObj.lightRange || 16));
+        const traces = probeDirs.map((d) => traceRayWithGlass(lPos, d, Math.min(10, range * 0.6)));
+        const blockedTotal = traces.filter((t) => t.blocked).length;
+        if (blockedTotal === 0 || blockedTotal === probeDirs.length) continue;
+        const occFrac = blockedTotal / probeDirs.length;
+        const baseLightCol = new THREE.Color(lObj.material.color);
+
+        for (let i = 0; i < probeDirs.length && spawned < maxBeams; i++) {
+          if (traces[i].blocked) continue;
+          const d = probeDirs[i];
+          const samplePt = lPos.clone().addScaledVector(d, Math.min(6, range * 0.45));
+          const localLum = estimateLocalBrightness(samplePt.x, samplePt.y, samplePt.z, occFrac);
+          if (srcLum - localLum < minContrast) continue;
+
+          const gTint = traces[i].glassTint;
+          const col = gTint ? baseLightCol.clone().multiply(gTint).lerp(gTint, 0.35) : baseLightCol;
+          addShapedVolumetricShaft(
+            lPos.clone().addScaledVector(d, 0.45),
+            d,
+            Math.min(14, range * 0.72),
+            1.1,
+            1.1,
+            'cone',
+            col,
+            baseOpacity * 1.1,
+            basePoolOpacity * 1.15,
+            wantDust,
+            i * 19 + Math.round(Math.abs(lPos.x + lPos.z))
+          );
+          spawned += 1;
+        }
+      }
+
+      lightRaysGroup.visible = spawned > 0;
+    };
 
     // Procedural environment IBL + dynamic Realistic sky/ground-bounce PMREM & CubeCamera reflections
     if (!isSoftwareGl) {
@@ -636,12 +1623,15 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
     const cubeReflectionRT = !isSoftwareGl
       ? new THREE.WebGLCubeRenderTarget(128, {
+          type: THREE.UnsignedByteType,
           generateMipmaps: true,
           minFilter: THREE.LinearMipmapLinearFilter,
         })
       : null;
-    const cubeReflectionCam = cubeReflectionRT ? new THREE.CubeCamera(0.45, 220, cubeReflectionRT) : null;
+    const cubeReflectionCam = cubeReflectionRT ? new THREE.CubeCamera(0.35, 220, cubeReflectionRT) : null;
     let lastCubeEnvCaptureMs = -9999;
+    let cubeEnvDirty = true;
+    const lastCubeEnvPos = new THREE.Vector3(Infinity, Infinity, Infinity);
 
     const camera = new THREE.PerspectiveCamera(
       55,
@@ -651,27 +1641,120 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     );
     camera.position.set(16, 13, 22);
 
-    // 3-point lighting rig + realistic sky/ground bounce scatter fill + area reflection light
-    const hemiLight = new THREE.HemisphereLight('#bfdbfe', '#334155', 0.85);
+    // 3-point lighting rig + subtle sky/ground bounce scatter fill
+    const hemiLight = new THREE.HemisphereLight('#bfdbfe', '#334155', 0.72);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight('#fff7ed', 2.0);
+    const keyLight = new THREE.DirectionalLight('#fff7ed', 2.1);
     keyLight.position.set(18, 28, 16);
     keyLight.castShadow = !isSoftwareGl && lightingRef.current.shadowEnabled;
     keyLight.shadow.mapSize.width = 1024;
     keyLight.shadow.mapSize.height = 1024;
-    keyLight.shadow.camera.near = 2;
+    keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 90;
-    const d = 24;
+    const d = 18;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
     keyLight.shadow.camera.top = d;
     keyLight.shadow.camera.bottom = -d;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
+    keyLight.shadow.bias = -0.00045;
+    keyLight.shadow.normalBias = 0.032;
+    keyLight.shadow.radius = 1.15;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#93c5fd', 0.65);
+    const _snapTarget = new THREE.Vector3();
+    const _worldBounds = new THREE.Box3();
+    const _worldCenter = new THREE.Vector3();
+    const _worldSize = new THREE.Vector3();
+    // Smooth eye adaptation state (1 = far out in bright sunlight -> 5x deeper shadows, 0 = deep shadow center -> 2.5x brighter exterior)
+    let adaptSunFactor = 1.0;
+    let lastAdaptProbeMs = -999;
+    let adaptTargetSun = 1.0;
+    let darkStaySeconds = 0.0;
+    let scatterBloomSurge = 0.0;
+    let scatterBloomTarget = 0.0;
+    let scatterBloomHoldTimer = 0.0;
+    let wasCameraInShadow = false;
+    let baseCanvasFilter = '';
+    let lastAppliedFilter = '';
+    const _scatBaseCol = new THREE.Color();
+    const _scatSunCol = new THREE.Color();
+    const _adaptSamplePos = new THREE.Vector3();
+    const ADAPT_DIRS: Array<[number, number]> = Array.from({ length: 8 }, (_, i) => [
+      Math.cos((i * Math.PI) / 4),
+      Math.sin((i * Math.PI) / 4),
+    ]);
+    const ADAPT_SUN_RADII = [1.6, 3.4, 6.0, 9.5];
+
+    const updateKeyLightForTarget = (tx: number, ty: number, tz: number) => {
+      const resolvedNow = resolveLightingFromSettings(lightingRef.current);
+      const sunDirNow = computeSunDirection(resolvedNow.clockTime, resolvedNow.sunAzimuth);
+      const isMaxGraphics = graphicsLevelRef.current >= 9;
+
+      if (isMaxGraphics) {
+        // Max Graphics: calculate crisp shadows across the ENTIRE map so distant objects cast/show shadows!
+        _worldBounds.makeEmpty();
+        const curObjs = objectsRef.current;
+        for (let i = 0; i < curObjs.length; i++) {
+          const o = curObjs[i];
+          if (!o.visible || o.type === 'light') continue;
+          const hx = Math.abs(o.scale[0]) * 0.5 + 1;
+          const hy = Math.abs(o.scale[1]) * 0.5 + 1;
+          const hz = Math.abs(o.scale[2]) * 0.5 + 1;
+          _worldBounds.expandByPoint(_rayProbePos.set(o.position[0] - hx, o.position[1] - hy, o.position[2] - hz));
+          _worldBounds.expandByPoint(_rayProbePos.set(o.position[0] + hx, o.position[1] + hy, o.position[2] + hz));
+        }
+        if (_worldBounds.isEmpty()) {
+          _worldBounds.set(new THREE.Vector3(-24, -2, -24), new THREE.Vector3(24, 16, 24));
+        }
+        _worldBounds.getCenter(_worldCenter);
+        _worldBounds.getSize(_worldSize);
+        const span = Math.max(20, Math.min(68, Math.hypot(_worldSize.x, _worldSize.y, _worldSize.z) * 0.55 + 4));
+        keyLight.shadow.camera.left = -span;
+        keyLight.shadow.camera.right = span;
+        keyLight.shadow.camera.top = span;
+        keyLight.shadow.camera.bottom = -span;
+        const maxTexelWorld = (span * 2) / Math.max(256, keyLight.shadow.mapSize.width);
+        keyLight.shadow.normalBias = Math.max(0.028, Math.min(0.095, maxTexelWorld * 2.15));
+        const camDist = Math.max(48, span * 1.65);
+        keyLight.target.position.copy(_worldCenter);
+        if (!keyLight.target.parent) scene.add(keyLight.target);
+        keyLight.target.updateMatrixWorld();
+        keyLight.position.copy(sunDirNow).multiplyScalar(camDist).add(_worldCenter);
+        keyLight.shadow.camera.near = Math.max(2, camDist - span * 1.6);
+        keyLight.shadow.camera.far = camDist + span * 1.6;
+        keyLight.shadow.camera.updateProjectionMatrix();
+        return;
+      }
+
+      const focusSharp = focusSharpnessRef.current;
+      const sDist = focusSharp
+        ? Math.max(8, Math.min(12, resolvedNow.shadowDistance * 0.56))
+        : Math.max(11, Math.min(15, resolvedNow.shadowDistance));
+      keyLight.shadow.camera.left = -sDist;
+      keyLight.shadow.camera.right = sDist;
+      keyLight.shadow.camera.top = sDist;
+      keyLight.shadow.camera.bottom = -sDist;
+      const texelWorld = (sDist * 2) / Math.max(256, keyLight.shadow.mapSize.width);
+      keyLight.shadow.normalBias = Math.max(0.022, Math.min(0.065, texelWorld * 2.15));
+      // Snap light target to shadow-map texel grid to eliminate shadow edge swimming/gaps
+      _snapTarget.set(
+        Math.round(tx / texelWorld) * texelWorld,
+        Math.round(ty / texelWorld) * texelWorld,
+        Math.round(tz / texelWorld) * texelWorld
+      );
+      keyLight.target.position.copy(_snapTarget);
+      if (!keyLight.target.parent) scene.add(keyLight.target);
+      keyLight.target.updateMatrixWorld();
+      const camDist = Math.max(28, sDist * 1.45);
+      keyLight.position.copy(sunDirNow).multiplyScalar(camDist).add(_snapTarget);
+      // Tighten shadow depth buffer range around target to maximize precision and stop wall bleed
+      keyLight.shadow.camera.near = Math.max(4, camDist - 24);
+      keyLight.shadow.camera.far = camDist + 24;
+      keyLight.shadow.camera.updateProjectionMatrix();
+    };
+
+    const rimLight = new THREE.DirectionalLight('#93c5fd', 0.28);
     rimLight.position.set(-20, 14, -18);
     scene.add(rimLight);
 
@@ -745,6 +1828,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     let cachedColliders: CachedCollider[] = [];
     const colliderById = new Map<string, CachedCollider>();
     let solidRaycastTargets: THREE.Object3D[] = [];
+    let shadowCasterRaycastTargets: THREE.Object3D[] = [];
     const physicsRaycaster = new THREE.Raycaster();
     const downDir = new THREE.Vector3(0, -1, 0);
     const upDir = new THREE.Vector3(0, 1, 0);
@@ -766,6 +1850,52 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       startWorld: THREE.Matrix4;
     }> = [];
     let pendingRebuildAfterDrag = false;
+    const draggedIdsSet = new Set<string>();
+    let dragBottomOffset = 0.5;
+    const _dragBox = new THREE.Box3();
+    const _placeDir = new THREE.Vector3();
+    const _placeHoriz = new THREE.Vector3();
+    const _placeOrigin = new THREE.Vector3();
+    const _placeRaycaster = new THREE.Raycaster();
+    const _hitNorm = new THREE.Vector3();
+    const _screenCenter = new THREE.Vector2(0, 0);
+
+    const resolveHitObjectId = (hit: THREE.Intersection): string => {
+      if (hit.object instanceof THREE.InstancedMesh && hit.instanceId !== undefined) {
+        const key = hit.object.userData?.instancedKey as string | undefined;
+        if (key) {
+          const info = instancedInfoMap.get(key);
+          if (info && info.instanceIds[hit.instanceId]) {
+            return info.instanceIds[hit.instanceId];
+          }
+        }
+      }
+      return (hit.object.userData?.objectId as string | undefined) || '';
+    };
+
+    const findSupportSurfaceY = (
+      x: number,
+      z: number,
+      maxCheckY: number,
+      excludeIds?: Set<string>
+    ): number => {
+      if (solidRaycastTargets.length > 0) {
+        _placeRaycaster.set(_placeOrigin.set(x, maxCheckY, z), downDir);
+        _placeRaycaster.far = Math.max(24, maxCheckY + 120);
+        const hits = _placeRaycaster.intersectObjects(solidRaycastTargets, true);
+        for (const h of hits) {
+          const hitId = resolveHitObjectId(h);
+          if (excludeIds && hitId && excludeIds.has(hitId)) continue;
+          if (h.face?.normal) {
+            _hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld);
+            if (_hitNorm.y < 0.18) continue;
+          }
+          return h.point.y;
+        }
+      }
+      const bp = objectsRef.current.find((o) => o.id === 'baseplate_main' && o.visible !== false);
+      return bp ? bp.position[1] + Math.abs(bp.scale[1]) * 0.5 : 0;
+    };
 
     const clearMultiSelectionHelpers = () => {
       while (multiSelectionHelpersGroup.children.length > 0) {
@@ -1065,6 +2195,18 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       });
     };
 
+    let lastStudioVfxMs = performance.now();
+    const hasActiveStudioEffects = (): boolean => {
+      const list = objectsRef.current;
+      for (let i = 0; i < list.length; i++) {
+        const o = list[i];
+        if (!o.visible) continue;
+        if (isWaterObject(o)) return true;
+        if (o.effects && o.effects.some((ef) => ef.enabled !== false)) return true;
+      }
+      return false;
+    };
+
     const requestRender = () => {
       if (disposed || isPlayingRef.current) return;
       if (renderBusy) {
@@ -1078,7 +2220,18 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         orbit.update();
         skyDome.mesh.position.copy(camera.position);
         volumetricHazeMesh.position.copy(camera.position);
-        if (performance.now() - lastCubeEnvCaptureMs > 650) {
+        const nowPerf = performance.now();
+        const studioDt = Math.min(0.05, Math.max(0.004, (nowPerf - lastStudioVfxMs) * 0.001));
+        lastStudioVfxMs = nowPerf;
+        volumetricHazeMat.uniforms.uTime.value = nowPerf * 0.001;
+        syncLightRayTime(nowPerf * 0.001);
+        const studioVfxOn = !maxFpsRef.current && !isSoftwareGl && hasActiveStudioEffects();
+        if (studioVfxOn) {
+          updateAnimatedWaterInRoot(worldGroup, nowPerf * 0.001);
+          updatePartEffectsInRoot(worldGroup, studioDt, nowPerf * 0.001);
+        }
+        const movedEnv = lastCubeEnvPos.distanceTo(orbit.target);
+        if (cubeEnvDirty || (movedEnv > 10.0 && nowPerf - lastCubeEnvCaptureMs > 2400)) {
           refreshDynamicCubeEnv(orbit.target.x, orbit.target.y + 2, orbit.target.z);
         }
         if (selectionHelper.visible) selectionHelper.update();
@@ -1086,7 +2239,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         emitStats(fpsFrames > 0 ? (fpsFrames * 1000) / Math.max(1, fpsAccum) : 60);
         const done = () => {
           renderBusy = false;
-          if (renderDirty && !isPlayingRef.current) requestRender();
+          if (!isPlayingRef.current && (renderDirty || (!maxFpsRef.current && !isSoftwareGl && hasActiveStudioEffects()))) {
+            requestRender();
+          }
         };
         if (isSoftwareGl) afterDraw(done);
         else done();
@@ -1097,24 +2252,109 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     const refreshDynamicCubeEnv = (anchorX: number, anchorY: number, anchorZ: number) => {
       if (isSoftwareGl || maxFpsRef.current || !cubeReflectionCam || !cubeReflectionRT) return;
       const resolved = resolveLightingFromSettings(lightingRef.current);
-      if (resolved.mode !== 'realistic' || !resolved.skyReflections) return;
+      const hasMetal = hasReflectiveMetalParts();
+      if (!(resolved.mode === 'realistic' && resolved.skyReflections) && !hasMetal) return;
 
-      const prevEnv = scene.environment;
+      // Pick a capture point clear of solid part interiors so metallic reflections see parts & lights crisply
+      let capX = anchorX;
+      let capY = anchorY;
+      let capZ = anchorZ;
+      for (const col of cachedColliders) {
+        const o = col.obj;
+        if (!o.visible || o.id === 'baseplate_main' || o.type === 'light' || isGlassSceneObj(o)) continue;
+        const hx = Math.abs(o.scale[0]) * 0.5 + 0.35;
+        const hy = Math.abs(o.scale[1]) * 0.5 + 0.35;
+        const hz = Math.abs(o.scale[2]) * 0.5 + 0.35;
+        if (
+          capX >= o.position[0] - hx &&
+          capX <= o.position[0] + hx &&
+          capY >= o.position[1] - hy &&
+          capY <= o.position[1] + hy &&
+          capZ >= o.position[2] - hz &&
+          capZ <= o.position[2] + hz
+        ) {
+          capY = o.position[1] + hy + 0.65;
+        }
+      }
+
       const wasAvatarVis = avatar.root.visible;
+      const wasRemoteVis = remoteGroup.visible;
+      const wasBubbleVis = localBubble ? localBubble.group.visible : false;
       const wasGridVis = gridHelper.visible;
       const wasTcVis = tcHelper.visible;
       const wasSelVis = selectionHelper.visible;
+      const wasMultiSelVis = multiSelectionHelpersGroup.visible;
+      const wasHazeVis = volumetricHazeMesh.visible;
+      const wasRaysVis = lightRaysGroup.visible;
+      const prevShadowAutoUpdate = renderer.shadowMap.autoUpdate;
+      const prevSkyPosX = skyDome.mesh.position.x;
+      const prevSkyPosY = skyDome.mesh.position.y;
+      const prevSkyPosZ = skyDome.mesh.position.z;
+
+      // Hide volumetric beams, reveal cubemap-only light cores on placed lights,
+      // and strictly exclude local player, remote players, bubbles, tools, and player shadows!
+      const hiddenVolRays: THREE.Object3D[] = [];
+      const shownLightCores: THREE.Object3D[] = [];
+      for (const grp of objectMap.values()) {
+        grp.traverse((ch) => {
+          if (ch.userData?.isVolumetricRay && ch.visible) {
+            ch.visible = false;
+            hiddenVolRays.push(ch);
+          } else if (ch.userData?.isReflectionLightCore && !ch.visible) {
+            ch.visible = true;
+            shownLightCores.push(ch);
+          }
+        });
+      }
+      const prevCasterStates: Array<{ obj: THREE.Object3D; cast: boolean }> = [];
+      avatar.root.traverse((ch) => {
+        if ((ch as THREE.Mesh).isMesh && ch.castShadow) {
+          prevCasterStates.push({ obj: ch, cast: ch.castShadow });
+          ch.castShadow = false;
+        }
+      });
+      remoteGroup.traverse((ch) => {
+        if ((ch as THREE.Mesh).isMesh && ch.castShadow) {
+          prevCasterStates.push({ obj: ch, cast: ch.castShadow });
+          ch.castShadow = false;
+        }
+      });
+
       avatar.root.visible = false;
+      remoteGroup.visible = false;
+      if (localBubble) localBubble.group.visible = false;
       gridHelper.visible = false;
       tcHelper.visible = false;
       selectionHelper.visible = false;
+      multiSelectionHelpersGroup.visible = false;
+      volumetricHazeMesh.visible = false;
+      lightRaysGroup.visible = false;
+      skyDome.mesh.position.set(capX, capY, capZ);
+
+      if (renderer.shadowMap.enabled) {
+        renderer.shadowMap.autoUpdate = false;
+      }
+
       scene.environment = skyEnvTarget.texture;
-      cubeReflectionCam.position.set(anchorX, anchorY, anchorZ);
+      cubeReflectionCam.position.set(capX, capY, capZ);
       cubeReflectionCam.update(renderer, scene);
+
+      // Restore visibility, player shadow casting, sky center, and shadow updates
       avatar.root.visible = wasAvatarVis;
+      remoteGroup.visible = wasRemoteVis;
+      if (localBubble) localBubble.group.visible = wasBubbleVis;
       gridHelper.visible = wasGridVis;
       tcHelper.visible = wasTcVis;
       selectionHelper.visible = wasSelVis;
+      multiSelectionHelpersGroup.visible = wasMultiSelVis;
+      volumetricHazeMesh.visible = wasHazeVis;
+      lightRaysGroup.visible = wasRaysVis;
+      skyDome.mesh.position.set(prevSkyPosX, prevSkyPosY, prevSkyPosZ);
+      for (const ch of hiddenVolRays) ch.visible = true;
+      for (const ch of shownLightCores) ch.visible = false;
+      for (const entry of prevCasterStates) entry.obj.castShadow = entry.cast;
+
+      renderer.shadowMap.autoUpdate = prevShadowAutoUpdate;
 
       const nextTarget = pmremGenerator.fromCubemap(cubeReflectionRT.texture);
       if (activeEnvTarget && activeEnvTarget !== skyEnvTarget) {
@@ -1122,9 +2362,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       }
       activeEnvTarget = nextTarget;
       scene.environment = activeEnvTarget.texture;
-      if (prevEnv && prevEnv !== activeEnvTarget.texture && prevEnv !== skyEnvTarget.texture) {
-        // Already disposed via activeEnvTarget check
-      }
+      cubeEnvDirty = false;
+      lastCubeEnvPos.set(anchorX, anchorY, anchorZ);
       lastCubeEnvCaptureMs = performance.now();
     };
 
@@ -1193,7 +2432,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       skyEnvTarget.dispose();
       skyEnvTarget = nextSkyTarget;
 
-      if (!isRealMode || !resolved.skyReflections || maxFps || isSoftwareGl) {
+      const wantWorldEnvCapture =
+        !maxFps && !isSoftwareGl && ((isRealMode && resolved.skyReflections) || hasReflectiveMetalParts());
+      if (!wantWorldEnvCapture) {
         if (activeEnvTarget) {
           activeEnvTarget.dispose();
           activeEnvTarget = null;
@@ -1201,7 +2442,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         scene.environment = skyEnvTarget.texture;
       } else {
         scene.environment = skyEnvTarget.texture;
-        lastCubeEnvCaptureMs = -9999; // trigger fresh world reflection capture
+        cubeEnvDirty = true; // trigger fresh world-parts & lights-only reflection capture
+        lastCubeEnvCaptureMs = -9999;
       }
 
       scene.environmentIntensity = maxFps
@@ -1235,60 +2477,68 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
       hemiLight.color.set(resolved.ambientColor);
       hemiLight.groundColor.set(resolved.groundBounceColor);
-      hemiLight.intensity = isRealMode ? resolved.ambientIntensity * 0.88 : resolved.ambientIntensity;
+      hemiLight.intensity = isRealMode ? resolved.ambientIntensity * 0.62 : resolved.ambientIntensity * 0.78;
 
-      keyLight.position.copy(sunDir).multiplyScalar(Math.max(36, resolved.shadowDistance * 1.4));
-      if (!isPlayingRef.current) {
-        keyLight.target.position.copy(orbit.target);
-        if (!keyLight.target.parent) scene.add(keyLight.target);
-        keyLight.target.updateMatrixWorld();
-        keyLight.position.add(orbit.target);
-      }
-      keyLight.color.set(resolved.sunColor);
-      keyLight.intensity = resolved.brightness;
-      keyLight.shadow.radius = resolved.shadowSoftness;
-      keyLight.shadow.bias = resolved.shadowBias;
-      keyLight.shadow.normalBias = resolved.shadowNormalBias;
-
-      const sDist = focusSharp ? Math.max(12, resolved.shadowDistance * 0.65) : Math.max(16, resolved.shadowDistance);
+      const sDist = focusSharp
+        ? Math.max(8, Math.min(12, resolved.shadowDistance * 0.56))
+        : Math.max(11, Math.min(15, resolved.shadowDistance));
       keyLight.shadow.camera.left = -sDist;
       keyLight.shadow.camera.right = sDist;
       keyLight.shadow.camera.top = sDist;
       keyLight.shadow.camera.bottom = -sDist;
-      keyLight.shadow.camera.far = Math.max(95, sDist * 4.5);
+      keyLight.shadow.camera.near = 0.5;
+      keyLight.shadow.camera.far = Math.max(85, sDist * 4.2);
       keyLight.shadow.camera.updateProjectionMatrix();
+      keyLight.color.set(resolved.sunColor);
+      keyLight.intensity = resolved.brightness;
+      const bakeOn = lightingRef.current.bakeStaticLights === true;
+      keyLight.shadow.radius = bakeOn ? 1.05 : Math.max(1.05, Math.min(1.65, resolved.shadowSoftness));
+      keyLight.shadow.bias = bakeOn ? -0.0004 : Math.max(-0.0009, Math.min(-0.00028, resolved.shadowBias));
+      const baseTexelWorld = (sDist * 2) / Math.max(256, keyLight.shadow.mapSize.width);
+      keyLight.shadow.normalBias = Math.max(0.022, Math.min(0.065, Math.max(resolved.shadowNormalBias, baseTexelWorld * 2.15)));
 
-      volumetricHazeMesh.visible = resolved.volumetricFog && resolved.volumetricDensity > 0.005 && !maxFps;
-      if (volumetricHazeMesh.visible) {
-        volumetricHazeMat.uniforms.uSunDir.value.copy(sunDir);
-        volumetricHazeMat.uniforms.uColor.value.set(resolved.volumetricColor);
-        volumetricHazeMat.uniforms.uDensity.value = Math.min(1.5, resolved.volumetricDensity);
+      if (!isPlayingRef.current) {
+        updateKeyLightForTarget(orbit.target.x, orbit.target.y, orbit.target.z);
+      } else {
+        const rtNow = runtimeStateRef.current;
+        updateKeyLightForTarget(rtNow.playerPos.x, rtNow.playerPos.y, rtNow.playerPos.z);
       }
 
+      const wantVolumetric =
+        !maxFps &&
+        ((resolved.volumetricFog && resolved.volumetricDensity > 0.005) || isRealMode);
+      volumetricHazeMesh.visible = wantVolumetric;
+      if (volumetricHazeMesh.visible) {
+        volumetricHazeMat.uniforms.uSunDir.value.copy(sunDir);
+        volumetricHazeMat.uniforms.uColor.value.set(resolved.volumetricColor).lerp(new THREE.Color(resolved.sunColor), 0.35);
+        volumetricHazeMat.uniforms.uDensity.value = Math.min(1.5, Math.max(isRealMode ? 0.24 : 0, resolved.volumetricDensity));
+      }
+
+      // Keep unshadowed fill lights gentle so they never wash out shadows or shine hotspots through solid walls
       rimLight.visible = resolved.rimEnabled && !maxFps;
       rimLight.color.set(resolved.rimColor);
-      rimLight.intensity = resolved.rimIntensity * profile.rimMultiplier;
+      rimLight.intensity = resolved.rimIntensity * profile.rimMultiplier * (isRealMode ? 0.36 : 0.48);
 
-      // Realistic diffuse bounce & atmospheric forward scatter fill lights
+      // Realistic diffuse bounce & atmospheric forward scatter fill lights (subtle, non-bleeding)
       if (isRealMode && !maxFps) {
         bounceLight.visible = true;
         bounceLight.position.set(-sunDir.x * 16, -15, -sunDir.z * 16);
         bounceLight.color
           .set(resolved.groundBounceColor)
-          .lerp(new THREE.Color(resolved.sunColor), 0.35);
-        bounceLight.intensity = Math.min(0.85, 0.28 + resolved.brightness * 0.14);
+          .lerp(new THREE.Color(resolved.sunColor), 0.25);
+        bounceLight.intensity = Math.min(0.28, 0.1 + resolved.brightness * 0.05);
 
         scatterLight.visible = true;
         scatterLight.position.set(-sunDir.x * 18, Math.max(5, sunDir.y * 12 + 4), -sunDir.z * 18);
         scatterLight.color
           .set(resolved.skyHorizonColor)
-          .lerp(new THREE.Color(resolved.sunColor), 0.25);
-        scatterLight.intensity = Math.min(0.75, 0.24 + resolved.ambientIntensity * 0.22);
+          .lerp(new THREE.Color(resolved.sunColor), 0.18);
+        scatterLight.intensity = Math.min(0.22, 0.08 + resolved.ambientIntensity * 0.1);
 
         if (skyRectLight) {
-          skyRectLight.intensity = 0.85 * Math.max(0.5, resolved.specularBoost);
-          skyRectLight.color.set(resolved.skyHorizonColor).lerp(new THREE.Color('#ffffff'), 0.45);
-          skyRectLight.position.set(sunDir.x * 12, 18, sunDir.z * 12);
+          skyRectLight.intensity = 0.28 * Math.max(0.5, resolved.specularBoost);
+          skyRectLight.color.set(resolved.skyHorizonColor).lerp(new THREE.Color('#ffffff'), 0.4);
+          skyRectLight.position.set(sunDir.x * 16, 26, sunDir.z * 16);
           skyRectLight.lookAt(0, 1, 0);
         }
       } else {
@@ -1297,21 +2547,39 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         if (skyRectLight) skyRectLight.intensity = 0;
       }
 
+      rebuildGlassCaustics();
+      if (isPlayingRef.current) {
+        const rtNow = runtimeStateRef.current;
+        rebuildLightRays(rtNow.playerPos.x, rtNow.playerPos.y, rtNow.playerPos.z, true);
+      } else {
+        rebuildLightRays(orbit.target.x, orbit.target.y, orbit.target.z, true);
+      }
+
       renderer.toneMappingExposure = resolved.exposure * profile.exposureBoost;
 
       const shadowOn = !isSoftwareGl && !maxFps && resolved.shadowEnabled && profile.shadowsEnabled;
       renderer.shadowMap.enabled = shadowOn;
       keyLight.castShadow = shadowOn;
 
-      const targetMapSize = Math.max(
-        256,
-        Math.min(4096, isRealMode ? resolved.shadowMapResolution : Math.min(profile.shadowMapSize, resolved.shadowMapResolution))
+      const maxTexSize = Math.min(2048, renderer.capabilities.maxTextureSize || 2048);
+      const targetMapSize = Math.min(
+        maxTexSize,
+        bakeOn || isRealMode || focusSharp
+          ? Math.max(1024, Math.min(2048, resolved.shadowMapResolution || profile.shadowMapSize || 2048))
+          : Math.max(1024, Math.min(2048, profile.shadowMapSize))
       );
       if (shadowOn && keyLight.shadow.mapSize.width !== targetMapSize) {
         keyLight.shadow.mapSize.width = targetMapSize;
         keyLight.shadow.mapSize.height = targetMapSize;
         keyLight.shadow.map?.dispose();
         keyLight.shadow.map = null;
+      }
+      if (!isPlayingRef.current) {
+        darkStaySeconds = 0;
+        scatterBloomSurge = 0;
+        scatterBloomTarget = 0;
+        scatterBloomHoldTimer = 0;
+        wasCameraInShadow = false;
       }
 
       // Dynamic sharpness vs Max FPS pixel ratio scaling
@@ -1332,7 +2600,17 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       if (Math.abs(resolved.saturation - 1) > 0.01) filters.push(`saturate(${Math.max(0, resolved.saturation).toFixed(2)})`);
       if (resolved.warmth > 0.01) filters.push(`sepia(${Math.min(1, resolved.warmth).toFixed(2)})`);
       else if (resolved.warmth < -0.01) filters.push(`hue-rotate(${Math.max(-45, resolved.warmth * 35).toFixed(1)}deg)`);
-      renderer.domElement.style.filter = filters.length > 0 ? filters.join(' ') : '';
+      baseCanvasFilter = filters.length > 0 ? filters.join(' ') : '';
+      if (!isPlayingRef.current || scatterBloomSurge <= 0.01) {
+        lastAppliedFilter = baseCanvasFilter;
+        renderer.domElement.style.filter = baseCanvasFilter;
+      }
+
+      if (bakeOn && bakedLightsCount === 0 && objectsRef.current.length > 0) {
+        bakeLightsRef.current();
+      } else if (!bakeOn && bakedLightsCount > 0) {
+        bakeLightsRef.current();
+      }
 
       requestRender();
     };
@@ -1344,7 +2622,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         bakedLightGroup.remove(child);
         child.geometry?.dispose();
         const mat = child.material as THREE.MeshBasicMaterial | undefined;
-        mat?.map?.dispose();
+        if (mat?.map && !mat.map.userData?.shared) mat.map.dispose();
         mat?.dispose();
       }
       bakedLightsCount = 0;
@@ -1355,30 +2633,109 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       if (lightingRef.current.bakeStaticLights !== true) return 0;
       const list = objectsRef.current;
       let count = 0;
+
+      // Pass 1: Bake crisp contact ambient-occlusion shadow footprints for stationary solid objects
+      const sharedAoTex = createBakedContactAOTexture(0.72);
+      sharedAoTex.userData.shared = true;
+      let hasAoMesh = false;
       for (const obj of list) {
-        if (obj.type !== 'light' || !obj.visible || !obj.anchored) continue;
-        // Find nearest surface below the stationary light to project pre-baked lightmap decal
-        let bestY = 0;
-        let foundSurface = false;
+        if (
+          !obj.visible ||
+          !obj.anchored ||
+          obj.id === 'baseplate_main' ||
+          obj.type === 'light' ||
+          obj.type === 'collectible' ||
+          obj.type === 'water' ||
+          obj.type === 'spawn' ||
+          obj.type === 'trigger' ||
+          obj.humanoid?.enabled ||
+          isGlassSceneObj(obj)
+        ) {
+          continue;
+        }
+        const objBottom = obj.position[1] - Math.abs(obj.scale[1]) * 0.5;
+        let bestY = -Infinity;
         for (const s of list) {
-          if (!s.visible || s.type === 'light' || s.type === 'collectible' || s.humanoid?.enabled) continue;
-          const hx = s.scale[0] * 0.5;
-          const hz = s.scale[2] * 0.5;
+          if (s.id === obj.id || !s.visible || s.type === 'light' || s.type === 'collectible' || s.humanoid?.enabled || isWaterObject(s)) {
+            continue;
+          }
+          const hx = Math.abs(s.scale[0]) * 0.5;
+          const hz = Math.abs(s.scale[2]) * 0.5;
           if (
             obj.position[0] >= s.position[0] - hx &&
             obj.position[0] <= s.position[0] + hx &&
             obj.position[2] >= s.position[2] - hz &&
             obj.position[2] <= s.position[2] + hz
           ) {
-            const topY = s.position[1] + s.scale[1] * 0.5;
-            if (topY <= obj.position[1] && (!foundSurface || topY > bestY)) {
+            const topY = s.position[1] + Math.abs(s.scale[1]) * 0.5;
+            if (topY <= objBottom + 0.2 && topY > bestY) {
               bestY = topY;
-              foundSurface = true;
+            }
+          }
+        }
+        if (!Number.isFinite(bestY) || objBottom - bestY > 0.7) continue;
+
+        const padX = Math.max(0.42, Math.min(1.1, Math.abs(obj.scale[0]) * 0.14 + 0.36));
+        const padZ = Math.max(0.42, Math.min(1.1, Math.abs(obj.scale[2]) * 0.14 + 0.36));
+        const aoMesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(Math.abs(obj.scale[0]) + padX, Math.abs(obj.scale[2]) + padZ),
+          new THREE.MeshBasicMaterial({
+            map: sharedAoTex,
+            transparent: true,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+            polygonOffsetUnits: -2,
+            opacity: Math.max(0.42, Math.min(0.84, 0.78 - Math.max(0, objBottom - bestY) * 0.5)),
+          })
+        );
+        aoMesh.rotation.x = -Math.PI / 2;
+        aoMesh.rotation.z = -THREE.MathUtils.degToRad(obj.rotation[1]);
+        aoMesh.position.set(obj.position[0], bestY + 0.018, obj.position[2]);
+        aoMesh.renderOrder = 1;
+        aoMesh.raycast = () => {};
+        bakedLightGroup.add(aoMesh);
+        hasAoMesh = true;
+        count += 1;
+      }
+      if (!hasAoMesh) {
+        sharedAoTex.dispose();
+      }
+
+      // Pass 2: Bake crisp wall-safe static light pools for stationary light sources
+      for (const obj of list) {
+        if (obj.type !== 'light' || !obj.visible || !obj.anchored) continue;
+        let bestY = 0;
+        let foundSurface = false;
+        const downTrace = traceRayWithGlass(
+          new THREE.Vector3(obj.position[0], obj.position[1], obj.position[2]),
+          new THREE.Vector3(0, -1, 0),
+          Math.max(8, obj.lightRange || 20)
+        );
+        if (downTrace.blocked) {
+          bestY = obj.position[1] - downTrace.hitDist;
+          foundSurface = true;
+        } else {
+          for (const s of list) {
+            if (!s.visible || s.type === 'light' || s.type === 'collectible' || s.humanoid?.enabled) continue;
+            const hx = Math.abs(s.scale[0]) * 0.5;
+            const hz = Math.abs(s.scale[2]) * 0.5;
+            if (
+              obj.position[0] >= s.position[0] - hx &&
+              obj.position[0] <= s.position[0] + hx &&
+              obj.position[2] >= s.position[2] - hz &&
+              obj.position[2] <= s.position[2] + hz
+            ) {
+              const topY = s.position[1] + Math.abs(s.scale[1]) * 0.5;
+              if (topY <= obj.position[1] && (!foundSurface || topY > bestY)) {
+                bestY = topY;
+                foundSurface = true;
+              }
             }
           }
         }
         const dropDist = Math.max(0.5, obj.position[1] - bestY);
-        const radius = Math.max(4, Math.min(18, 13 - dropDist * 0.45));
+        const radius = Math.max(4, Math.min(18, 12.5 - dropDist * 0.42));
         const decalTex = createBakedLightTexture(obj.material.color);
         const decal = new THREE.Mesh(
           new THREE.PlaneGeometry(radius, radius),
@@ -1387,14 +2744,22 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
             transparent: true,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
-            opacity: Math.max(0.22, Math.min(0.6, 0.72 - dropDist * 0.04)),
+            opacity: Math.max(0.24, Math.min(0.68, 0.78 - dropDist * 0.04)),
           })
         );
         decal.rotation.x = -Math.PI / 2;
-        decal.position.set(obj.position[0], bestY + 0.04, obj.position[2]);
+        decal.position.set(obj.position[0], bestY + 0.032, obj.position[2]);
+        decal.raycast = () => {};
         bakedLightGroup.add(decal);
         count += 1;
       }
+
+      // Lock shadow map crispness without shadow-acne striping when baked lighting is active
+      keyLight.shadow.radius = 1.05;
+      keyLight.shadow.bias = -0.00042;
+      keyLight.shadow.normalBias = Math.max(0.024, Math.min(0.065, ((keyLight.shadow.camera.right - keyLight.shadow.camera.left) / Math.max(256, keyLight.shadow.mapSize.width)) * 2.1));
+      keyLight.shadow.needsUpdate = true;
+
       bakedLightsCount = count;
       requestRender();
       return count;
@@ -1404,6 +2769,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     const clearWorld = () => {
       transformControls.detach();
       clearBakedLights();
+      clearGlassCaustics();
       while (worldGroup.children.length > 0) {
         const child = worldGroup.children[0];
         worldGroup.remove(child);
@@ -1466,6 +2832,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const eligibleForInstancing =
           obj.visible &&
           obj.anchored &&
+          obj.castShadow !== false &&
           !obj.negate &&
           !hasCutters &&
           !obj.textureId &&
@@ -1495,6 +2862,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
             roughness: groupObjs[0].material.roughness,
             metalness: groupObjs[0].material.metalness,
             envMapIntensity: isRealModeNow ? 1.12 * resolvedLightingNow.specularBoost : 1.0,
+            shadowSide: THREE.FrontSide,
           });
           const inst = new THREE.InstancedMesh(sharedGeos.box, mat, groupObjs.length);
           inst.castShadow = true;
@@ -1679,19 +3047,30 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
       }
 
-      // Build solid mesh raycast list for exact CSG floor/ceiling/ramp detection
+      // Build solid mesh + shadow-caster raycast lists for CSG collision & hitbox shadow/scattering checks
       solidRaycastTargets = [];
+      shadowCasterRaycastTargets = [];
       for (const obj of list) {
-        if (!obj.visible || obj.negate || !obj.collidable || isWaterObject(obj)) continue;
+        if (!obj.visible || obj.negate || isWaterObject(obj)) continue;
         if (obj.type === 'light' || obj.type === 'trigger' || obj.type === 'collectible') continue;
         if (rt.collectedIds.has(obj.id) && isPlayingRef.current) continue;
         const grp = objectMap.get(obj.id);
-        if (grp) {
+        if (!grp) continue;
+        if (obj.collidable) {
           solidRaycastTargets.push(grp);
+        }
+        if (
+          obj.id !== 'baseplate_main' &&
+          obj.type !== 'spawn' &&
+          obj.castShadow !== false &&
+          !isGlassSceneObj(obj)
+        ) {
+          shadowCasterRaycastTargets.push(grp);
         }
       }
       if (instancedGroup.children.length > 0) {
         solidRaycastTargets.push(...instancedGroup.children);
+        shadowCasterRaycastTargets.push(...instancedGroup.children);
       }
 
       // Sync unanchored & unlocked dynamic rigid bodies during Play Mode
@@ -1749,6 +3128,14 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       }
 
       runBakeStaticLights();
+      rebuildGlassCaustics();
+      cubeEnvDirty = true;
+      if (isPlayingRef.current) {
+        const rtNow = runtimeStateRef.current;
+        rebuildLightRays(rtNow.playerPos.x, rtNow.playerPos.y, rtNow.playerPos.z, true);
+      } else {
+        rebuildLightRays(orbit.target.x, orbit.target.y, orbit.target.z, true);
+      }
       syncSelection();
       requestRender();
     };
@@ -1877,6 +3264,46 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       }
     };
 
+    runtimeStateRef.current.getPlacementPosition = (scale: Vec3 = [2, 2, 2], opts?: { bottomPivot?: boolean }): Vec3 => {
+      const halfH = opts?.bottomPivot ? 0 : Math.abs(scale[1] ?? 2) * 0.5;
+      // 1) Raycast from the center of the Studio viewport to place directly onto whatever surface the creator is looking at
+      if (solidRaycastTargets.length > 0) {
+        _placeRaycaster.setFromCamera(_screenCenter, camera);
+        _placeRaycaster.far = 36;
+        const centerHits = _placeRaycaster.intersectObjects(solidRaycastTargets, true);
+        for (const h of centerHits) {
+          if (h.distance < 1.8) continue;
+          const hitNormY = h.face?.normal
+            ? _hitNorm.copy(h.face.normal).transformDirection(h.object.matrixWorld).y
+            : 1;
+          const baseSurfaceY =
+            hitNormY >= 0.45
+              ? h.point.y
+              : findSupportSurfaceY(h.point.x, h.point.z, Math.max(h.point.y + 2, 60));
+          return [
+            Number(h.point.x.toFixed(2)),
+            Number((baseSurfaceY + halfH).toFixed(2)),
+            Number(h.point.z.toFixed(2)),
+          ];
+        }
+      }
+      // 2) Fallback: place ~7m directly in front of the Studio camera along horizontal look direction, seated on solid surface below
+      camera.getWorldDirection(_placeDir);
+      _placeHoriz.set(_placeDir.x, 0, _placeDir.z);
+      if (_placeHoriz.lengthSq() < 0.0001) _placeHoriz.set(0, 0, -1);
+      else _placeHoriz.normalize();
+      const camDist = camera.position.distanceTo(orbit.target);
+      const forwardDist = Math.max(4.5, Math.min(11, camDist * 0.72));
+      const px = camera.position.x + _placeHoriz.x * forwardDist;
+      const pz = camera.position.z + _placeHoriz.z * forwardDist;
+      const surfaceY = findSupportSurfaceY(px, pz, Math.max(60, camera.position.y + 12));
+      return [
+        Number(px.toFixed(2)),
+        Number((surfaceY + halfH).toFixed(2)),
+        Number(pz.toFixed(2)),
+      ];
+    };
+
     runtimeStateRef.current.emitRuntimeEffect = (targetIdOrName: string, effectType: PartEffectType) => {
       const target = objectsRef.current.find((o) => o.id === targetIdOrName || o.name === targetIdOrName);
       if (!target) return;
@@ -1893,16 +3320,24 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
               color:
                 effectType === 'fire'
                   ? '#fb923c'
+                  : effectType === 'explosion'
+                  ? '#f97316'
                   : effectType === 'smoke'
-                  ? '#94a3b8'
+                  ? '#cbd5e1'
                   : effectType === 'volumetric_cone'
                   ? '#fef08a'
                   : '#38bdf8',
-              size: 1.0,
-              rate: 28,
-              speed: 2.0,
-              lifetime: 1.4,
-              opacity: effectType === 'volumetric_cone' ? 0.28 : 0.85,
+              secondaryColor: effectType === 'explosion' ? '#64748b' : effectType === 'fire' ? '#ef4444' : undefined,
+              size: effectType === 'explosion' || effectType === 'smoke' ? 1.2 : 1.0,
+              sizeStart: effectType === 'explosion' ? 0.5 : effectType === 'smoke' ? 0.65 : 0.75,
+              sizeMid: effectType === 'explosion' ? 1.6 : effectType === 'smoke' ? 1.3 : 1.0,
+              sizeEnd: effectType === 'explosion' ? 2.1 : effectType === 'smoke' ? 1.9 : 0.25,
+              rate: effectType === 'explosion' ? 36 : 28,
+              speed: effectType === 'explosion' ? 3.2 : 2.0,
+              lifetime: effectType === 'smoke' ? 2.4 : 1.3,
+              spread: effectType === 'explosion' ? 1.85 : 0.55,
+              direction: effectType === 'explosion' ? 'outward' : 'up',
+              opacity: effectType === 'volumetric_cone' ? 0.28 : 0.88,
             },
           ],
         };
@@ -1911,34 +3346,52 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       }
     };
 
-    // TransformControls event wiring (stable single + multi-select pivot dragging)
+    // TransformControls event wiring (stable single + multi-select pivot dragging with non-sinking center clamp)
     transformControls.addEventListener('dragging-changed', (ev) => {
       const dragging = Boolean(ev.value);
       isDraggingGizmo = dragging;
       orbit.enabled = !dragging;
 
       const attached = transformControls.object;
-      if (dragging && attached === multiPivot) {
-        multiPivot.updateMatrixWorld(true);
-        multiDragInitialPivotInv = multiPivot.matrixWorld.clone().invert();
-        const ids = selectedIdsRef.current.length > 0 ? selectedIdsRef.current : [];
-        multiDragTargets = [];
-        for (const id of ids) {
-          const def = objectsRef.current.find((o) => o.id === id);
-          const grp = objectMap.get(id);
-          if (def && grp && !def.locked) {
-            grp.updateMatrixWorld(true);
-            multiDragTargets.push({
-              id,
-              group: grp,
-              startWorld: grp.matrixWorld.clone(),
-            });
+      if (dragging && attached) {
+        draggedIdsSet.clear();
+        if (attached === multiPivot) {
+          multiPivot.updateMatrixWorld(true);
+          multiDragInitialPivotInv = multiPivot.matrixWorld.clone().invert();
+          const ids = selectedIdsRef.current.length > 0 ? selectedIdsRef.current : [];
+          multiDragTargets = [];
+          _dragBox.makeEmpty();
+          for (const id of ids) {
+            const def = objectsRef.current.find((o) => o.id === id);
+            const grp = objectMap.get(id);
+            if (def && grp && !def.locked) {
+              grp.updateMatrixWorld(true);
+              draggedIdsSet.add(id);
+              _dragBox.expandByObject(grp);
+              multiDragTargets.push({
+                id,
+                group: grp,
+                startWorld: grp.matrixWorld.clone(),
+              });
+            }
           }
+          dragBottomOffset = !_dragBox.isEmpty()
+            ? Math.max(0.05, multiPivot.position.y - _dragBox.min.y)
+            : 0.5;
+        } else {
+          const singleId = attached.userData.objectId as string | undefined;
+          if (singleId) draggedIdsSet.add(singleId);
+          attached.updateMatrixWorld(true);
+          _dragBox.setFromObject(attached);
+          dragBottomOffset = !_dragBox.isEmpty()
+            ? Math.max(0.05, attached.position.y - _dragBox.min.y)
+            : Math.max(0.05, Math.abs(attached.scale.y) * 0.5);
         }
         return;
       }
 
       if (!dragging && attached) {
+        draggedIdsSet.clear();
         if (attached === multiPivot && multiDragTargets.length > 0) {
           const updates = multiDragTargets.map(({ id, group }) => ({
             id,
@@ -1986,6 +3439,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
         setDragHud(null);
       } else if (!dragging) {
+        draggedIdsSet.clear();
         setDragHud(null);
       }
     });
@@ -1997,25 +3451,42 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     const _decompScale = new THREE.Vector3();
 
     transformControls.addEventListener('objectChange', () => {
-      if (transformControls.object === multiPivot && isDraggingGizmo && multiDragTargets.length > 0) {
-        multiPivot.updateMatrixWorld(true);
-        _deltaMat.copy(multiPivot.matrixWorld).multiply(multiDragInitialPivotInv);
-        for (const item of multiDragTargets) {
-          _nextMat.copy(_deltaMat).multiply(item.startWorld);
-          _nextMat.decompose(_decompPos, _decompQuat, _decompScale);
-          item.group.position.copy(_decompPos);
-          item.group.quaternion.copy(_decompQuat);
-          item.group.scale.set(
-            Math.max(0.1, _decompScale.x),
-            Math.max(0.1, _decompScale.y),
-            Math.max(0.1, _decompScale.z)
-          );
-          item.group.updateMatrixWorld(true);
-        }
-      }
       if (isDraggingGizmo && transformControls.object) {
         const obj = transformControls.object;
         const m = transformControls.mode;
+        const axis = transformControls.axis;
+
+        if (m === 'translate' && axis !== 'Y') {
+          // Keep dragged object(s) resting cleanly on top of supporting surfaces beneath when center/planar dragging
+          const isBaseplateDrag = draggedIdsSet.has('baseplate_main');
+          if (!isBaseplateDrag) {
+            const probeTopY = obj.position.y + dragBottomOffset + 1.8;
+            const supportY = findSupportSurfaceY(obj.position.x, obj.position.z, probeTopY, draggedIdsSet);
+            const minPivotY = supportY + dragBottomOffset;
+            if (obj.position.y < minPivotY) {
+              obj.position.y = minPivotY;
+              obj.updateMatrixWorld(true);
+            }
+          }
+        }
+
+        if (obj === multiPivot && multiDragTargets.length > 0) {
+          multiPivot.updateMatrixWorld(true);
+          _deltaMat.copy(multiPivot.matrixWorld).multiply(multiDragInitialPivotInv);
+          for (const item of multiDragTargets) {
+            _nextMat.copy(_deltaMat).multiply(item.startWorld);
+            _nextMat.decompose(_decompPos, _decompQuat, _decompScale);
+            item.group.position.copy(_decompPos);
+            item.group.quaternion.copy(_decompQuat);
+            item.group.scale.set(
+              Math.max(0.1, _decompScale.x),
+              Math.max(0.1, _decompScale.y),
+              Math.max(0.1, _decompScale.z)
+            );
+            item.group.updateMatrixWorld(true);
+          }
+        }
+
         if (m === 'rotate') {
           const deg = (r: number) => Math.round((r * 180) / Math.PI);
           setDragHud(`ROT  X:${deg(obj.rotation.x)}°  Y:${deg(obj.rotation.y)}°  Z:${deg(obj.rotation.z)}°`);
@@ -2035,16 +3506,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     orbit.addEventListener('change', () => {
       if (!isPlayingRef.current) {
         if (keyLight.castShadow) {
-          const resolvedNow = resolveLightingFromSettings(lightingRef.current);
-          const sunDirNow = computeSunDirection(resolvedNow.clockTime, resolvedNow.sunAzimuth);
-          keyLight.target.position.copy(orbit.target);
-          if (!keyLight.target.parent) scene.add(keyLight.target);
-          keyLight.target.updateMatrixWorld();
-          keyLight.position
-            .copy(sunDirNow)
-            .multiplyScalar(Math.max(36, resolvedNow.shadowDistance * 1.4))
-            .add(orbit.target);
+          updateKeyLightForTarget(orbit.target.x, orbit.target.y, orbit.target.z);
         }
+        rebuildLightRays(orbit.target.x, orbit.target.y, orbit.target.z, false);
         requestRender();
       }
     });
@@ -2132,6 +3596,14 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           isLookingPlayCam = true;
           lookPointerId = ev.pointerId;
           lastLookPos = { x: ev.clientX, y: ev.clientY };
+          if (ev.button === 2) {
+            ev.preventDefault();
+          }
+          try {
+            renderer.domElement.setPointerCapture(ev.pointerId);
+          } catch {
+            // Ignore capture errors on synthetic events
+          }
         }
       } else if (ev.pointerType === 'touch' && ev.button === 0 && !isDraggingGizmo) {
         const downX = ev.clientX;
@@ -2188,6 +3660,13 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       if (ev.pointerId === lookPointerId) {
         isLookingPlayCam = false;
         lookPointerId = null;
+        try {
+          if (renderer.domElement.hasPointerCapture(ev.pointerId)) {
+            renderer.domElement.releasePointerCapture(ev.pointerId);
+          }
+        } catch {
+          // Ignore
+        }
       }
       if (isPlayingRef.current || longPressTriggered || ev.button === 2) return;
       const dist = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
@@ -2216,11 +3695,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     };
 
     const onContextMenu = (ev: MouseEvent) => {
-      if (isPlayingRef.current) return;
       ev.preventDefault();
+      if (isPlayingRef.current) return;
       clearLongPress();
       const dist = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
-      if (dist > 14) return; // Ignore right-drag orbit release
+      if (dist > 8) return; // Ignore right-drag orbit release
       openContextForClient(ev.clientX, ev.clientY);
     };
 
@@ -3455,16 +4934,23 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           }
         }
 
-        // Collectibles & Triggers using exact rotated shape + rectangular head box + CSG subtraction
+        // Collectibles, Custom Tools & Triggers using exact rotated shape + rectangular head box + CSG subtraction
         for (const col of cachedColliders) {
           const obj = col.obj;
           if (rt.collectedIds.has(obj.id)) continue;
-          if (obj.type !== 'collectible' && obj.type !== 'trigger') continue;
+          const isPickup = obj.type === 'collectible' || obj.isTool === true;
+          if (!isPickup && obj.type !== 'trigger') continue;
           if (doesCapsuleOverlapCollider(rt.playerPos, halfR, playerH, col, rt.playerYaw)) {
-            if (obj.type === 'collectible') {
-              rt.collectedIds.add(obj.id);
-              const meshGrp = objectMap.get(obj.id);
-              if (meshGrp) meshGrp.visible = false;
+            if (isPickup) {
+              if (obj.toolHideOnPickup !== false) {
+                rt.collectedIds.add(obj.id);
+                const meshGrp = objectMap.get(obj.id);
+                if (meshGrp) meshGrp.visible = false;
+              } else {
+                const lastHit = rt.triggerCooldown.get(obj.id) ?? 0;
+                if (elapsedSec - lastHit < 1.2) continue;
+                rt.triggerCooldown.set(obj.id, elapsedSec);
+              }
               onCollectRef.current(obj);
               if (obj.triggerTag) {
                 onTriggerRef.current(obj.triggerTag, obj.id);
@@ -3523,21 +5009,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           rt.lastStepIndex = Math.floor(rt.walkPhase / Math.PI);
         }
 
-        // Real directional shadow frustum follows player smoothly for ultra-sharp grounding everywhere
+        // Real directional shadow frustum follows player snapped to texel grid for crisp, gap-free shadows
         if (keyLight.castShadow) {
-          keyLight.target.position.set(rt.playerPos.x, rt.playerPos.y, rt.playerPos.z);
-          if (!keyLight.target.parent) scene.add(keyLight.target);
-          keyLight.target.updateMatrixWorld();
-          const sunDirNow = computeSunDirection(
-            resolveLightingFromSettings(lightingRef.current).clockTime,
-            resolveLightingFromSettings(lightingRef.current).sunAzimuth
-          );
-          const sDist = Math.max(24, resolveLightingFromSettings(lightingRef.current).shadowDistance * 1.4);
-          keyLight.position.set(
-            rt.playerPos.x + sunDirNow.x * sDist,
-            rt.playerPos.y + sunDirNow.y * sDist,
-            rt.playerPos.z + sunDirNow.z * sDist
-          );
+          updateKeyLightForTarget(rt.playerPos.x, rt.playerPos.y, rt.playerPos.z);
         }
       }
 
@@ -3642,6 +5116,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       avatar.root.rotation.order = 'YXZ';
       avatar.root.rotation.y = rt.playerYaw;
       avatar.root.rotation.x = rt.swimPitch;
+      if (keyLight.castShadow) {
+        updateKeyLightForTarget(avatar.root.position.x, avatar.root.position.y, avatar.root.position.z);
+      }
 
       const applyBlendedBone = (
         obj: THREE.Object3D,
@@ -3802,12 +5279,90 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           }
         }
 
+        // Raise right arm forward smoothly while holding a creator-built tool
+        if (equippedToolRef.current && !rt.isClimbing && !rt.isSwimming) {
+          tRightArmX = 1.48;
+          tRightArmZ = 0.08;
+        }
+
         applyBlendedBone(avatar.leftArm, rt.poseBlend.fromLeftArm, tLeftArmX, 0, tLeftArmZ, poseDamp);
         applyBlendedBone(avatar.rightArm, rt.poseBlend.fromRightArm, tRightArmX, 0, tRightArmZ, poseDamp);
         applyBlendedBone(avatar.leftLeg, rt.poseBlend.fromLeftLeg, tLeftLegX, 0, 0, poseDamp);
         applyBlendedBone(avatar.rightLeg, rt.poseBlend.fromRightLeg, tRightLegX, 0, 0, poseDamp);
         applyBlendedBone(avatar.headGroup, rt.poseBlend.fromHead, tHeadX, 0, 0, 14);
         applyBlendedBone(avatar.torso, rt.poseBlend.fromTorso, tTorsoX, 0, 0, 16);
+      }
+
+      // Sync custom holdable Tool/Item welded to player's right hand (Roblox Handle style!)
+      const activeTool = equippedToolRef.current;
+      const desiredToolSig = activeTool
+        ? `${activeTool.id}|${activeTool.sourceObjectId || ''}|${activeTool.color}|${activeTool.name}`
+        : '';
+      if (avatar.rightArm.userData.heldToolSig !== desiredToolSig) {
+        avatar.rightArm.userData.heldToolSig = desiredToolSig;
+        const oldMount = avatar.rightArm.getObjectByName('korabox_held_tool_mount');
+        if (oldMount) {
+          oldMount.traverse((c) => {
+            if ((c as THREE.Mesh).isMesh) {
+              const m = c as THREE.Mesh;
+              if (m.material && !Array.isArray(m.material)) {
+                (m.material as THREE.Material).dispose?.();
+              }
+            }
+          });
+          avatar.rightArm.remove(oldMount);
+        }
+        if (activeTool) {
+          const mount = new THREE.Group();
+          mount.name = 'korabox_held_tool_mount';
+          const srcObj: SceneObject = activeTool.sourceObject
+            ? {
+                ...activeTool.sourceObject,
+                position: [0, 0, 0],
+                rotation: [0, 0, 0],
+                collidable: false,
+                visible: true,
+                anchored: true,
+              }
+            : {
+                id: `tool_${activeTool.id}`,
+                name: activeTool.name,
+                type: 'collectible',
+                position: [0, 0, 0],
+                rotation: [0, 0, 0],
+                scale: [0.85, 0.85, 0.85],
+                material: { color: activeTool.color || '#f59e0b', roughness: 0.3, metalness: 0.2, opacity: 1 },
+                anchored: true,
+                collidable: false,
+                visible: true,
+                locked: false,
+              };
+          const toolGrp = buildSceneObjectGroup(srcObj, sharedGeos, studTexture, {
+            realisticLighting: resolveLightingFromSettings(lightingRef.current).mode === 'realistic',
+            isSoftwareGl,
+            maxAnisotropy: maxAniso,
+          });
+          const gripOff = srcObj.toolGripOffset || [0, -0.35, -0.35];
+          const gripRot = srcObj.toolGripRotation || [-65, 0, 0];
+          const gripScale = srcObj.toolGripScale ?? 0.65;
+          // Mount anchored to R6 right hand bottom (Y=-0.95*0.5 inside rightArm pivot)
+          mount.position.set(gripOff[0], -0.46 + gripOff[1], gripOff[2]);
+          mount.rotation.set(
+            THREE.MathUtils.degToRad(gripRot[0]),
+            THREE.MathUtils.degToRad(gripRot[1]),
+            THREE.MathUtils.degToRad(gripRot[2])
+          );
+          toolGrp.scale.multiplyScalar(gripScale);
+          toolGrp.position.set(0, 0, 0);
+          toolGrp.traverse((c: THREE.Object3D) => {
+            if ((c as THREE.Mesh).isMesh) {
+              c.castShadow = true;
+              c.receiveShadow = true;
+            }
+          });
+          mount.add(toolGrp);
+          avatar.rightArm.add(mount);
+        }
       }
 
       // Roblox-style zoom (wheel / I & O keys / pinch / +/-) + dynamic First-Person + damped camera anchor (anti-jitter)
@@ -4001,8 +5556,205 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       stepPlay(dt, now / 1000);
       skyDome.mesh.position.copy(camera.position);
       volumetricHazeMesh.position.copy(camera.position);
-      if (now - lastCubeEnvCaptureMs > 450) {
-        const rtNow = runtimeStateRef.current;
+      volumetricHazeMat.uniforms.uTime.value = now * 0.001;
+      syncLightRayTime(now * 0.001);
+      const rtNow = runtimeStateRef.current;
+
+      // Detect whether the player's 3D hitbox is underneath an object that casts a shadow
+      // and drive smooth atmospheric-scattering adaptation + post-dark emergence bloom/blur
+      if (now - lastAdaptProbeMs > 85) {
+        lastAdaptProbeMs = now;
+        const resolvedAdapt = resolveLightingFromSettings(lightingRef.current);
+        const sunDirAdapt = computeSunDirection(resolvedAdapt.clockTime, resolvedAdapt.sunAzimuth);
+        if (!resolvedAdapt.shadowEnabled || shadowCasterRaycastTargets.length === 0) {
+          adaptTargetSun = 1.0;
+          wasCameraInShadow = false;
+        } else if (sunDirAdapt.y <= 0.05) {
+          adaptTargetSun = 0.28;
+          wasCameraInShadow = true;
+        } else {
+          const avScale = cameraCfgRef.current?.avatarScale ?? 1;
+          const hbHalfR = 0.47 * avScale;
+          const hbHeight = 2.50 * avScale;
+          const px = rtNow.playerPos.x;
+          const py = rtNow.playerPos.y;
+          const pz = rtNow.playerPos.z;
+          const midY = py + hbHeight * 0.55;
+          const topY = py + hbHeight * 0.94;
+          const cOff = hbHalfR * 0.8;
+
+          const hitboxCenterBlocked = traceRayWithGlass(
+            _rayProbePos.set(px, midY, pz),
+            sunDirAdapt,
+            52,
+            shadowCasterRaycastTargets
+          ).blocked;
+          let hitboxHits = hitboxCenterBlocked ? 1 : 0;
+          if (!hitboxCenterBlocked) {
+            if (
+              traceRayWithGlass(_rayProbePos.set(px, topY, pz), sunDirAdapt, 52, shadowCasterRaycastTargets).blocked
+            ) {
+              hitboxHits += 1;
+            }
+            const cornerOffsets: Array<[number, number]> = [
+              [cOff, cOff],
+              [-cOff, cOff],
+              [cOff, -cOff],
+              [-cOff, -cOff],
+            ];
+            for (let ci = 0; ci < cornerOffsets.length && hitboxHits < 2; ci++) {
+              const [ox, oz] = cornerOffsets[ci];
+              if (
+                traceRayWithGlass(
+                  _adaptSamplePos.set(px + ox, midY, pz + oz),
+                  sunDirAdapt,
+                  52,
+                  shadowCasterRaycastTargets
+                ).blocked
+              ) {
+                hitboxHits += 1;
+              }
+            }
+          }
+
+          if (hitboxCenterBlocked || hitboxHits >= 2) {
+            // Player hitbox is underneath a shadow-casting object -> enter full dark adaptation state
+            adaptTargetSun = 0.0;
+            wasCameraInShadow = true;
+          } else {
+            // Player hitbox is outside shadow-casting objects in open sunlight
+            let nearestShadow = 9.5;
+            for (let i = 0; i < ADAPT_DIRS.length; i++) {
+              const [dx, dz] = ADAPT_DIRS[i];
+              for (let rIdx = 0; rIdx < ADAPT_SUN_RADII.length; rIdx++) {
+                const rad = ADAPT_SUN_RADII[rIdx];
+                const sProbe = traceRayWithGlass(
+                  _adaptSamplePos.set(px + dx * rad, midY, pz + dz * rad),
+                  sunDirAdapt,
+                  48,
+                  shadowCasterRaycastTargets
+                );
+                if (sProbe.blocked) {
+                  if (rad < nearestShadow) nearestShadow = rad;
+                  break;
+                }
+              }
+            }
+            adaptTargetSun = 0.54 + 0.46 * Math.min(1, nearestShadow / 9.5);
+            // Trigger atmospheric light-scattering bloom + slight optical blur when emerging after staying in darkness
+            if (wasCameraInShadow && darkStaySeconds >= 3.2) {
+              const strength = Math.min(1.0, (darkStaySeconds - 2.6) / 4.8);
+              scatterBloomTarget = Math.max(scatterBloomTarget, 0.35 + strength * 0.65);
+              scatterBloomHoldTimer = Math.max(scatterBloomHoldTimer, 1.8 + strength * 1.6);
+            }
+            wasCameraInShadow = false;
+          }
+        }
+      }
+      // Very slow, smooth eye-adaptation damping going into & out of darkness
+      const adaptDamp = adaptTargetSun > adaptSunFactor ? 0.85 : 0.72;
+      adaptSunFactor = THREE.MathUtils.damp(adaptSunFactor, adaptTargetSun, adaptDamp, dt);
+      if (adaptSunFactor < 0.34) {
+        darkStaySeconds = Math.min(10.0, darkStaySeconds + dt);
+      } else {
+        darkStaySeconds = Math.max(0.0, darkStaySeconds - dt * 0.55);
+      }
+      // Gradual swell up -> brief luminous hold -> very slow graceful fade back to normal
+      if (scatterBloomHoldTimer > 0) {
+        scatterBloomHoldTimer = Math.max(0, scatterBloomHoldTimer - dt);
+        scatterBloomSurge = THREE.MathUtils.damp(scatterBloomSurge, scatterBloomTarget, 1.15, dt);
+      } else {
+        scatterBloomTarget = 0;
+        scatterBloomSurge = THREE.MathUtils.damp(scatterBloomSurge, 0.0, 0.55, dt);
+      }
+
+      {
+        const resolvedAdapt = resolveLightingFromSettings(lightingRef.current);
+        const profileAdapt = deriveGraphicsProfile(graphicsLevelRef.current);
+        const isRealAdapt = resolvedAdapt.mode === 'realistic';
+        const maxFpsNow = maxFpsRef.current;
+        const baseKey = resolvedAdapt.brightness;
+        const baseHemi = isRealAdapt ? resolvedAdapt.ambientIntensity * 0.62 : resolvedAdapt.ambientIntensity * 0.78;
+        // Keep shadows just as deep and rich inside dark areas (0.22x fill) as in bright light (0.25x fill) — never wash out!
+        const shadowFillScale = THREE.MathUtils.lerp(0.22, 0.25, adaptSunFactor);
+        // Exterior sunlight reads gently brighter from inside shade + smooth scattering bloom after long darkness
+        keyLight.intensity = baseKey * (THREE.MathUtils.lerp(1.65, 1.0, adaptSunFactor) + scatterBloomSurge * 0.65);
+        hemiLight.intensity = baseHemi * shadowFillScale;
+        if (rimLight.visible) {
+          const baseRim = resolvedAdapt.rimIntensity * profileAdapt.rimMultiplier * (isRealAdapt ? 0.36 : 0.48);
+          rimLight.intensity = baseRim * (shadowFillScale * 0.55 + scatterBloomSurge * 0.4);
+        }
+        if (bounceLight.visible) {
+          const baseBounce = Math.min(0.28, 0.1 + resolvedAdapt.brightness * 0.05);
+          bounceLight.intensity = baseBounce * (shadowFillScale * 0.5 + scatterBloomSurge * 0.45);
+        }
+        // Same real 3D atmospheric scattering technique handles both shade/sun contrast and post-dark glow
+        const baseScatter = Math.min(0.22, 0.08 + resolvedAdapt.ambientIntensity * 0.1);
+        scatterLight.visible = (isRealAdapt && !maxFpsNow) || scatterBloomSurge > 0.02;
+        if (scatterLight.visible) {
+          scatterLight.intensity = baseScatter * (shadowFillScale * 0.45 + scatterBloomSurge * 3.8);
+        }
+        if (skyRectLight) {
+          const baseRect = 0.28 * Math.max(0.5, resolvedAdapt.specularBoost);
+          skyRectLight.intensity = isRealAdapt
+            ? baseRect * (shadowFillScale * 0.22 + scatterBloomSurge * 0.55)
+            : 0;
+        }
+        if (!maxFpsNow) {
+          const baseVol = Math.min(1.5, Math.max(isRealAdapt ? 0.24 : 0, resolvedAdapt.volumetricDensity));
+          const wantVol =
+            (resolvedAdapt.volumetricFog && resolvedAdapt.volumetricDensity > 0.005) ||
+            isRealAdapt ||
+            scatterBloomSurge > 0.02;
+          volumetricHazeMesh.visible = wantVol;
+          if (wantVol) {
+            _scatBaseCol.set(resolvedAdapt.volumetricColor);
+            _scatSunCol.set(resolvedAdapt.sunColor);
+            _scatBaseCol.lerp(_scatSunCol, 0.32 + adaptSunFactor * 0.12 + scatterBloomSurge * 0.45);
+            volumetricHazeMat.uniforms.uColor.value.copy(_scatBaseCol);
+            const scatterDensityScale = THREE.MathUtils.lerp(0.82, 1.08, adaptSunFactor);
+            volumetricHazeMat.uniforms.uDensity.value = Math.min(
+              2.3,
+              baseVol * scatterDensityScale + scatterBloomSurge * 1.1
+            );
+          }
+        }
+        const baseExp = resolvedAdapt.exposure * profileAdapt.exposureBoost;
+        renderer.toneMappingExposure = baseExp * (THREE.MathUtils.lerp(0.95, 1.0, adaptSunFactor) + scatterBloomSurge * 0.38);
+        const blurPx = scatterBloomSurge > 0.01 ? Number((scatterBloomSurge * 2.2).toFixed(2)) : 0;
+        const nextFilter =
+          blurPx > 0
+            ? baseCanvasFilter
+              ? `${baseCanvasFilter} blur(${blurPx}px)`
+              : `blur(${blurPx}px)`
+            : baseCanvasFilter;
+        if (nextFilter !== lastAppliedFilter) {
+          lastAppliedFilter = nextFilter;
+          renderer.domElement.style.filter = nextFilter;
+        }
+      }
+
+      rebuildLightRays(rtNow.playerPos.x, rtNow.playerPos.y, rtNow.playerPos.z, false);
+      if (rtNow.dynamicBodies.size > 0 && now - lastGlassDynTickMs > 120) {
+        let hasDynGlass = false;
+        for (const dynId of rtNow.dynamicBodies.keys()) {
+          const dynObj = objectsRef.current.find((o) => o.id === dynId);
+          if (isGlassSceneObj(dynObj)) {
+            hasDynGlass = true;
+            break;
+          }
+        }
+        if (hasDynGlass) {
+          lastGlassDynTickMs = now;
+          rebuildGlassCaustics();
+        }
+      }
+      const movedEnv = Math.hypot(
+        rtNow.playerPos.x - lastCubeEnvPos.x,
+        rtNow.playerPos.y + 2.2 - lastCubeEnvPos.y,
+        rtNow.playerPos.z - lastCubeEnvPos.z
+      );
+      if (cubeEnvDirty || (movedEnv >= 9.0 && now - lastCubeEnvCaptureMs > 2400)) {
         refreshDynamicCubeEnv(rtNow.playerPos.x, rtNow.playerPos.y + 2.2, rtNow.playerPos.z);
       }
       renderer.render(scene, camera);
@@ -4023,6 +5775,13 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       window.clearTimeout(frameId);
       renderBusy = false;
       renderDirty = false;
+      scatterBloomSurge = 0;
+      scatterBloomTarget = 0;
+      scatterBloomHoldTimer = 0;
+      darkStaySeconds = 0;
+      wasCameraInShadow = false;
+      lastAppliedFilter = baseCanvasFilter;
+      renderer.domElement.style.filter = baseCanvasFilter;
 
       if (isPlayingRef.current) {
         orbit.enabled = false;
@@ -4186,6 +5945,17 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       clearMultiSelectionHelpers();
       clearAllRemotes();
       clearWorld();
+      clearLightRays();
+      clearGlassCaustics();
+      sharedLightRayGeo.dispose();
+      sharedRectShaftGeo.dispose();
+      sharedTriShaftGeo.dispose();
+      sharedShaftConeGeo.dispose();
+      sharedGroundPoolGeo.dispose();
+      sharedLightRayMat.dispose();
+      sharedRibbonRayMat.dispose();
+      sharedGroundPoolMat.dispose();
+      sharedDustMat.dispose();
       skyDome.dispose();
       volumetricHazeGeo.dispose();
       volumetricHazeMat.dispose();
@@ -4319,7 +6089,10 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   };
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#111317] touch-none">
+    <div
+      className="relative w-full h-full overflow-hidden bg-[#111317] touch-none select-none"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       {/* Isolated WebGL canvas mount container */}
       <div ref={mountRef} className="w-full h-full" />
 

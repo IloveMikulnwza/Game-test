@@ -77,12 +77,18 @@ export function cloneProjectAsOwned(source: ProjectPackage, owner: CreatorIdenti
     experience: source.experience
       ? {
           ...deepClone(source.experience),
-          access: 'public',
+          access: 'private',
           isReleasedImmediately: true,
           releaseAt: undefined,
           publishedAt: undefined,
         }
-      : undefined,
+      : {
+          genre: 'adventure',
+          access: 'private',
+          allowWebJoin: true,
+          allowCopying: false,
+          isReleasedImmediately: true,
+        },
     quality: source.quality,
     graphicsLevel: source.graphicsLevel,
   });

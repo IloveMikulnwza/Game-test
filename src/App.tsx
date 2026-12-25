@@ -28,6 +28,7 @@ import {
   Home,
   Landmark,
   Layers,
+  LayoutTemplate,
   Lightbulb,
   Lock,
   Maximize2,
@@ -76,10 +77,12 @@ const KORABOX_STUDIO_LOGO = './assets/aistudio/1798017416392_cbd91e6c.jpg';
 import { ExplorerPanel } from './components/ExplorerPanel.tsx';
 import { FullscreenButton } from './components/FullscreenButton.tsx';
 import { GameLobby } from './components/GameLobby.tsx';
+import { GuiDesigner } from './components/GuiDesigner.tsx';
 import { InspectorPanel } from './components/InspectorPanel.tsx';
 import { LoadingOverlay, type LoadingStages } from './components/LoadingOverlay.tsx';
 import { NodeEditor } from './components/NodeEditor.tsx';
 import { NumericSlider } from './components/NumericSlider.tsx';
+import { PlayGuiOverlay } from './components/PlayGuiOverlay.tsx';
 import { SaveCloudModal } from './components/SaveCloudModal.tsx';
 import { StudioAIPanel } from './components/StudioAIPanel.tsx';
 import { StudioToolbox } from './components/StudioToolbox.tsx';
@@ -115,7 +118,9 @@ import {
   type AvatarOutfitConfig,
   type ChatMessage,
   type DecalFace,
+  type ExperienceAccess,
   type GizmoMode,
+  type GuiElement,
   type InventoryItem,
   type LanguageMode,
   type OutputLogEntry,
@@ -425,10 +430,18 @@ export default function App() {
   const [renderStats, setRenderStats] = useState<RenderStats>(INITIAL_STATS);
   const [outputLogs, setOutputLogs] = useState<OutputLogEntry[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
-  const [activeSlot, setActiveSlot] = useState<number>(0);
+  const [activeSlot, setActiveSlot] = useState<number | null>(null);
+  const [equippedSlot, setEquippedSlot] = useState<number | null>(null);
   const [pendingChatAnnounce, setPendingChatAnnounce] = useState<{ id: number; text: string } | null>(null);
   const [dirtySaveState, setDirtySaveState] = useState<'saved' | 'saving'>('saved');
   const [cameraSensitivity, setCameraSensitivity] = useState<number>(() => loadCameraSensitivity());
+  const [duplicateInPlace, setDuplicateInPlace] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('korabox_dup_in_place') !== '0';
+    } catch {
+      return true;
+    }
+  });
 
   // Account & Out-of-Game Settings (the signed session token is saved so sign-in survives reloads)
   const localGeo = useMemo(() => detectLocalCountryAndLanguage(), []);
@@ -460,6 +473,22 @@ export default function App() {
 
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
+  const [teamSession, setTeamSession] = useState<{
+    token: string;
+    userId: string;
+    username: string;
+    code: string;
+  } | null>(null);
+  const teamSessionRef = useRef<{
+    token: string;
+    userId: string;
+    username: string;
+    code: string;
+  } | null>(null);
+  const [showTeamSetupModal, setShowTeamSetupModal] = useState(false);
+  const [teamCodeDraft, setTeamCodeDraft] = useState('');
+  const [teamAllowedNamesDraft, setTeamAllowedNamesDraft] = useState('');
+  const [teamSetupBusy, setTeamSetupBusy] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [accountModalTab, setAccountModalTab] = useState<'account' | 'settings' | 'language' | 'install'>('account');
   const [accountSettings, setAccountSettings] = useState<AccountSettings>(() => {
@@ -486,6 +515,7 @@ export default function App() {
     };
   });
   const [playerHealth, setPlayerHealth] = useState<number>(100);
+  const [guiBonusScore, setGuiBonusScore] = useState<number>(0);
   const [cacheStatusKey, setCacheStatusKey] = useState<TranslationKey>('play.preparing');
   const [equippedOutfit, setEquippedOutfit] = useState<AvatarOutfitConfig>(() =>
     loadLocalEquippedOutfit()
@@ -548,8 +578,8 @@ export default function App() {
     } catch {}
   }, [friendRequests]);
 
-  const localUserId = authUser?.id || getLocalCreatorIdentity().id;
-  const localUsername = authUser?.username || getLocalCreatorIdentity().name;
+  const localUserId = authUser?.id || teamSession?.userId || getLocalCreatorIdentity().id;
+  const localUsername = authUser?.username || teamSession?.username || getLocalCreatorIdentity().name;
 
   // Real connected multiplayer players in the current game room session
   const [activeServerPlayers, setActiveServerPlayers] = useState<RemotePlayerState[]>([]);
@@ -558,7 +588,7 @@ export default function App() {
   const leaderboardEntries = useMemo<LeaderboardEntry[]>(() => {
     // Current user in this game session
     const totalItems = inventory.reduce((sum, item) => sum + item.count, 0);
-    const calculatedScore = totalItems * 100 + 100;
+    const calculatedScore = totalItems * 100 + 100 + guiBonusScore;
     const entries: LeaderboardEntry[] = [
       {
         userId: localUserId,
@@ -591,7 +621,7 @@ export default function App() {
     }
 
     return entries;
-  }, [localUserId, localUsername, equippedOutfit, activeServerPlayers, localClientId, inventory]);
+  }, [localUserId, localUsername, equippedOutfit, activeServerPlayers, localClientId, inventory, guiBonusScore]);
 
 
   const handleAddFriend = (targetUserId: string, targetUsername: string, outfit?: AvatarOutfitConfig) => {
@@ -688,21 +718,34 @@ export default function App() {
     [authUser, creator.id]
   );
 
+  const hasActiveTeamSessionFor = useCallback(
+    (target?: { teamCreate?: TeamCreateConfig } | null) => {
+      const session = teamSessionRef.current || teamSession;
+      if (!session || !target?.teamCreate?.enabled) return false;
+      return Boolean(target.teamCreate.inviteCode && target.teamCreate.inviteCode === session.code);
+    },
+    [teamSession]
+  );
+
   const canEditProject = useCallback(
     (target?: { ownerId?: string; teamCreate?: TeamCreateConfig } | null) => {
       if (!target) return false;
       if (isOwnedByMe(target.ownerId)) return true;
+      if (hasActiveTeamSessionFor(target)) return true;
       if (
         authUser &&
         target.teamCreate?.enabled &&
         (target.teamCreate.leaderId === authUser.id ||
-          target.teamCreate.members?.some((m) => m.userId === authUser.id))
+          target.teamCreate.members?.some((m) => m.userId === authUser.id) ||
+          target.teamCreate.allowedUsernames?.some(
+            (n) => n.toLowerCase() === authUser.username.toLowerCase()
+          ))
       ) {
         return true;
       }
       return false;
     },
-    [authUser, isOwnedByMe]
+    [authUser, hasActiveTeamSessionFor, isOwnedByMe]
   );
 
   const isOwnedCurrent = isOwnedByMe(project.ownerId);
@@ -727,10 +770,11 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3000);
   }, []);
 
-  // Hard guard: require signed-in account AND ownership/team membership to stay in Editor mode
+  // Hard guard: require signed-in account OR active Team Create collaborator session
   useEffect(() => {
     if (appView !== 'editor') return;
-    if (!authUser) {
+    const teamAllowed = hasActiveTeamSessionFor(project);
+    if (!authUser && !teamAllowed) {
       setAppView('lobby');
       setAccountModalTab('account');
       setAccountModalOpen(true);
@@ -741,7 +785,7 @@ export default function App() {
       setAppView('lobby');
       showToast('ไม่มีสิทธิ์แก้ไขเกมที่ไม่ใช่ของคุณ');
     }
-  }, [appView, authUser, canEditCurrent, showToast]);
+  }, [appView, authUser, canEditCurrent, hasActiveTeamSessionFor, project, showToast]);
 
   const refreshLocalProjects = useCallback(() => {
     listLocalProjects().then((items) => setLocalProjects(items));
@@ -936,7 +980,7 @@ export default function App() {
   }, []);
 
   const addInventoryItem = useCallback(
-    (name: string, color: string, count: number) => {
+    (name: string, color: string, count: number, sourceObj?: SceneObject) => {
       setInventory((prev) => {
         const cfg = projectRef.current.systems.inventory;
         if (!cfg.enabled) return prev;
@@ -946,6 +990,9 @@ export default function App() {
           next[existingIdx] = {
             ...next[existingIdx],
             count: Math.min(cfg.stackLimit, next[existingIdx].count + count),
+            ...(sourceObj && !next[existingIdx].sourceObject
+              ? { sourceObjectId: sourceObj.id, sourceObject: deepClone(sourceObj) }
+              : {}),
           };
           return next;
         }
@@ -953,7 +1000,16 @@ export default function App() {
           showToast('ช่องเก็บของเต็มแล้ว');
           return prev;
         }
-        return [...prev, { id: createId('item'), name, color, count: Math.min(cfg.stackLimit, count) }];
+        return [
+          ...prev,
+          {
+            id: createId('item'),
+            name,
+            color,
+            count: Math.min(cfg.stackLimit, count),
+            ...(sourceObj ? { sourceObjectId: sourceObj.id, sourceObject: deepClone(sourceObj) } : {}),
+          },
+        ];
       });
     },
     [showToast]
@@ -992,7 +1048,9 @@ export default function App() {
     }
 
     setInventory([]);
-    setActiveSlot(0);
+    setActiveSlot(null);
+    setEquippedSlot(null);
+    setGuiBonusScore(0);
     setPlayerHealth(projectRef.current.systems.health?.maxHealth ?? 100);
 
     const sandbox = new CreatorLogicSandbox({
@@ -1078,7 +1136,8 @@ export default function App() {
       setSelectedId(null);
       setSelectedIds([]);
       setInventory([]);
-      setActiveSlot(0);
+      setActiveSlot(null);
+      setEquippedSlot(null);
       setPlayerHealth(verified.systems.health?.maxHealth ?? 100);
       setShowQuickSettings(false);
       setWardrobeOpen(false);
@@ -1097,6 +1156,18 @@ export default function App() {
       setActiveServerPlayers([]);
       setAppView('playing');
 
+      // Record unique account visit for "ยอดผู้เข้าชมสะสม" & trending ranking
+      try {
+        const visitHeaders: Record<string, string> = {};
+        if (authToken) visitHeaders.Authorization = `Bearer ${authToken}`;
+        fetch(`/api/games/${encodeURIComponent(verified.id)}/visit`, {
+          method: 'POST',
+          headers: visitHeaders,
+        }).catch(() => {});
+      } catch {
+        // non-fatal analytics ping
+      }
+
       try {
         const cached = await getCachedGame(verified.id, verified.checksum);
         if (cached) {
@@ -1112,18 +1183,25 @@ export default function App() {
         setLoadingStages((prev) => ({ ...prev, dataVerified: true }));
       }
     },
-    [showToast, starterGames]
+    [authToken, showToast, starterGames]
   );
 
-  // Strict account + ownership/team check: must be signed in and own/collaborate on the game
+  // Strict account or active Team Create collaborator check
   const enterEditorMode = useCallback(
     (target: ProjectPackage, initialSection: 'build' | 'configure' = 'build') => {
-      if (!authUser) {
+      const session = teamSessionRef.current;
+      const teamAllowed = Boolean(
+        session &&
+          target.teamCreate?.enabled &&
+          target.teamCreate.inviteCode &&
+          target.teamCreate.inviteCode === session.code
+      );
+      if (!authUser && !teamAllowed) {
         openAccountModal('account');
         showToast('กรุณาสมัครสมาชิกหรือเข้าสู่ระบบก่อนสร้างและแก้ไขเกม');
         return;
       }
-      if (!canEditProject(target)) {
+      if (!teamAllowed && !canEditProject(target)) {
         showToast('ไม่สามารถแก้ไขหรือคัดลอกเกมที่ไม่ใช่ของคุณได้');
         return;
       }
@@ -1255,53 +1333,203 @@ export default function App() {
     [accountSettings, authToken, showToast]
   );
 
-  const handlePublishToWeb = useCallback(async () => {
-    if (!authToken || !authUser) {
-      openAccountModal('account');
-      showToast('กรุณาเข้าสู่ระบบก่อนอัปโหลดเกมขึ้นลิงก์เว็บ');
-      return;
-    }
-    const cur = projectRef.current;
-    if (!canEditProject(cur)) {
-      showToast('ไม่มีสิทธิ์อัปโหลดเกมของผู้อื่น');
-      return;
-    }
-    setPublishingWeb(true);
-    try {
-      const res = await fetch('/api/published-games', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ project: cur }),
-      });
-      const data = (await res.json()) as { ok?: boolean; id?: string; sharePath?: string; error?: string };
-      if (!res.ok || !data.ok) {
-        showToast(data.error || 'อัปโหลดขึ้นเว็บไม่สำเร็จ');
+  const handlePublishToWeb = useCallback(
+    async (accessOverride?: ExperienceAccess) => {
+      if (!authToken || !authUser) {
+        openAccountModal('account');
+        showToast('กรุณาเข้าสู่ระบบก่อนอัปโหลดเกมขึ้นลิงก์เว็บ');
         return;
       }
-      const shareUrl = `${window.location.origin}${data.sharePath || `/?play=${encodeURIComponent(cur.id)}`}`;
-      setWebShareUrl(shareUrl);
-      setProject((p) => ({
-        ...p,
+      const cur = projectRef.current;
+      if (!canEditProject(cur)) {
+        showToast('ไม่มีสิทธิ์อัปโหลดเกมของผู้อื่น');
+        return;
+      }
+      const cleanAccess: ExperienceAccess =
+        accessOverride === 'public' || accessOverride === 'friends' || accessOverride === 'private'
+          ? accessOverride
+          : cur.experience?.access || 'private';
+      const payloadProject: ProjectPackage = {
+        ...cur,
         experience: {
-          genre: p.experience?.genre || 'adventure',
-          access: p.experience?.access || 'public',
+          genre: cur.experience?.genre || 'adventure',
+          access: cleanAccess,
           allowWebJoin: true,
-          allowCopying: Boolean(p.experience?.allowCopying),
-          isReleasedImmediately: p.experience?.isReleasedImmediately !== false,
-          ...(p.experience?.releaseAt ? { releaseAt: p.experience.releaseAt } : {}),
-          publishedAt: Date.now(),
+          allowCopying: Boolean(cur.experience?.allowCopying),
+          isReleasedImmediately: cur.experience?.isReleasedImmediately !== false,
+          ...(cur.experience?.releaseAt ? { releaseAt: cur.experience.releaseAt } : {}),
+          publishedAt: cur.experience?.publishedAt,
         },
-      }));
-      showToast('อัปโหลดเกมขึ้นเว็บเรียบร้อย! คัดลอกลิงก์ไปให้เพื่อนเล่นได้เลย');
-    } catch {
-      showToast('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อเปิดเป็นเว็บได้');
-    } finally {
-      setPublishingWeb(false);
-    }
-  }, [authToken, authUser, canEditProject, openAccountModal, showToast]);
+      };
+      setPublishingWeb(true);
+      try {
+        const res = await fetch('/api/published-games', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ project: payloadProject }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          id?: string;
+          access?: ExperienceAccess;
+          publishedAt?: number;
+          sharePath?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          showToast(data.error || 'อัปโหลดขึ้นเว็บไม่สำเร็จ');
+          return;
+        }
+        const savedAccess: ExperienceAccess = data.access || cleanAccess;
+        const publishedAt = data.publishedAt || Date.now();
+        const shareUrl = `${window.location.origin}${data.sharePath || `/?play=${encodeURIComponent(cur.id)}`}`;
+        setWebShareUrl(shareUrl);
+        const nextProj: ProjectPackage = {
+          ...cur,
+          experience: {
+            genre: cur.experience?.genre || 'adventure',
+            access: savedAccess,
+            allowWebJoin: true,
+            allowCopying: Boolean(cur.experience?.allowCopying),
+            isReleasedImmediately: cur.experience?.isReleasedImmediately !== false,
+            ...(cur.experience?.releaseAt ? { releaseAt: cur.experience.releaseAt } : {}),
+            publishedAt,
+          },
+          updatedAt: Date.now(),
+        };
+        setProject(nextProj);
+        saveProjectLocal(nextProj).then(() => refreshLocalProjects());
+        if (savedAccess === 'public') {
+          showToast('เปิดเกมเป็นสาธารณะเรียบร้อย! ผู้เล่นอื่นเห็นและเข้าเล่นได้ทันที');
+        } else if (savedAccess === 'friends') {
+          showToast('อัปโหลดเกมแบบเฉพาะลิงก์เรียบร้อย! แชร์ลิงก์ให้เพื่อนเข้าเล่นได้เลย');
+        } else {
+          showToast('บันทึกเกมขึ้นเว็บแบบส่วนตัว (Private) แล้ว — เปลี่ยนเป็นสาธารณะได้เมื่อพร้อมเปิดให้คนอื่นเล่น');
+        }
+      } catch {
+        showToast('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อเปิดเป็นเว็บได้');
+      } finally {
+        setPublishingWeb(false);
+      }
+    },
+    [authToken, authUser, canEditProject, openAccountModal, refreshLocalProjects, showToast]
+  );
+
+  const handleChangePublishedAccess = useCallback(
+    async (gameId: string, nextAccess: ExperienceAccess): Promise<boolean> => {
+      if (!authToken || !authUser) {
+        openAccountModal('account');
+        showToast('กรุณาเข้าสู่ระบบก่อนเปลี่ยนสถานะความเป็นส่วนตัว');
+        return false;
+      }
+      try {
+        const res = await fetch(`/api/published-games/${encodeURIComponent(gameId)}/access`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ access: nextAccess }),
+        });
+        if (res.status === 404) {
+          // Game not deployed yet: upload it now with the chosen access level
+          const localProj = projectRef.current.id === gameId ? projectRef.current : await loadProjectLocal(gameId);
+          if (!localProj) {
+            showToast('ไม่พบข้อมูลโปรเจกต์ในเครื่อง');
+            return false;
+          }
+          const uploadProj: ProjectPackage = {
+            ...localProj,
+            experience: {
+              genre: localProj.experience?.genre || 'adventure',
+              access: nextAccess,
+              allowWebJoin: true,
+              allowCopying: Boolean(localProj.experience?.allowCopying),
+              isReleasedImmediately: localProj.experience?.isReleasedImmediately !== false,
+              ...(localProj.experience?.releaseAt ? { releaseAt: localProj.experience.releaseAt } : {}),
+            },
+          };
+          const pubRes = await fetch('/api/published-games', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({ project: uploadProj }),
+          });
+          const pubData = (await pubRes.json()) as {
+            ok?: boolean;
+            access?: ExperienceAccess;
+            publishedAt?: number;
+            error?: string;
+          };
+          if (!pubRes.ok || !pubData.ok) {
+            showToast(pubData.error || 'อัปเดตสถานะเกมไม่สำเร็จ');
+            return false;
+          }
+          const savedLocal: ProjectPackage = {
+            ...uploadProj,
+            experience: {
+              ...uploadProj.experience!,
+              access: pubData.access || nextAccess,
+              publishedAt: pubData.publishedAt || Date.now(),
+            },
+            updatedAt: Date.now(),
+          };
+          await saveProjectLocal(savedLocal);
+          await refreshLocalProjects();
+          if (projectRef.current.id === gameId) setProject(savedLocal);
+          showToast(
+            nextAccess === 'public'
+              ? 'เปิดเกมเป็นสาธารณะแล้ว ผู้เล่นอื่นสามารถเห็นและเข้าเล่นได้!'
+              : nextAccess === 'friends'
+              ? 'เปลี่ยนเป็นเฉพาะคนที่มีลิงก์แล้ว'
+              : 'เปลี่ยนเป็นส่วนตัว (Private) เรียบร้อยแล้ว'
+          );
+          return true;
+        }
+        const data = (await res.json()) as { ok?: boolean; access?: ExperienceAccess; error?: string };
+        if (!res.ok || !data.ok) {
+          showToast(data.error || 'เปลี่ยนสถานะความเป็นส่วนตัวไม่สำเร็จ');
+          return false;
+        }
+        const localMatch = projectRef.current.id === gameId ? projectRef.current : await loadProjectLocal(gameId);
+        if (localMatch) {
+          const updatedLocal: ProjectPackage = {
+            ...localMatch,
+            experience: {
+              genre: localMatch.experience?.genre || 'adventure',
+              access: data.access || nextAccess,
+              allowWebJoin: localMatch.experience?.allowWebJoin !== false,
+              allowCopying: Boolean(localMatch.experience?.allowCopying),
+              isReleasedImmediately: localMatch.experience?.isReleasedImmediately !== false,
+              ...(localMatch.experience?.releaseAt ? { releaseAt: localMatch.experience.releaseAt } : {}),
+              publishedAt: localMatch.experience?.publishedAt || Date.now(),
+            },
+            updatedAt: Date.now(),
+          };
+          await saveProjectLocal(updatedLocal);
+          await refreshLocalProjects();
+          if (projectRef.current.id === gameId) setProject(updatedLocal);
+        }
+        showToast(
+          nextAccess === 'public'
+            ? 'เปิดเกมเป็นสาธารณะแล้ว ผู้เล่นอื่นสามารถเห็นและเข้าเล่นได้!'
+            : nextAccess === 'friends'
+            ? 'เปลี่ยนเป็นเฉพาะคนที่มีลิงก์แล้ว'
+            : 'เปลี่ยนเป็นส่วนตัว (Private) เรียบร้อยแล้ว'
+        );
+        return true;
+      } catch {
+        showToast('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ');
+        return false;
+      }
+    },
+    [authToken, authUser, openAccountModal, refreshLocalProjects, showToast]
+  );
 
   // Direct Web Invite Link (#kbg=... for GitHub Pages / ?play=<gameId> for server) auto-launch
   const handledQueryRef = useRef(false);
@@ -1394,8 +1622,13 @@ export default function App() {
 
   // Real-time Team Create Studio WebSocket Sync
   const activeTeamInviteCode = project.teamCreate?.enabled ? project.teamCreate.inviteCode : undefined;
+  const activeTeamToken =
+    authToken ||
+    (teamSession && activeTeamInviteCode && teamSession.code === activeTeamInviteCode
+      ? teamSession.token
+      : null);
   useEffect(() => {
-    if (appView !== 'editor' || !activeTeamInviteCode || !authToken) {
+    if (appView !== 'editor' || !activeTeamInviteCode || !activeTeamToken) {
       setStudioCollaborators([]);
       return;
     }
@@ -1407,7 +1640,7 @@ export default function App() {
       ws.send(
         JSON.stringify({
           type: 'studio:join',
-          token: authToken,
+          token: activeTeamToken,
           code: activeTeamInviteCode,
         })
       );
@@ -1417,6 +1650,8 @@ export default function App() {
       try {
         const msg = JSON.parse(String(event.data || '{}')) as {
           type?: string;
+          code?: string;
+          message?: string;
           team?: TeamCreateConfig;
           project?: Partial<ProjectPackage> | null;
           patch?: Partial<ProjectPackage>;
@@ -1427,7 +1662,9 @@ export default function App() {
             selectedId?: string | null;
           }>;
         };
-        if (msg.type === 'studio:init') {
+        if (msg.type === 'chat:error' && msg.code?.startsWith('STUDIO_')) {
+          showToast(msg.message || 'ไม่สามารถเชื่อมต่อห้อง Team Create ได้');
+        } else if (msg.type === 'studio:init') {
           setStudioCollaborators(msg.collaborators || []);
           if (msg.project || msg.team) {
             isApplyingRemotePatchRef.current = true;
@@ -1479,7 +1716,7 @@ export default function App() {
       studioWsRef.current = null;
       setStudioCollaborators([]);
     };
-  }, [appView, activeTeamInviteCode, authToken]);
+  }, [appView, activeTeamInviteCode, activeTeamToken, showToast]);
 
   useEffect(() => {
     if (appView !== 'editor' || studioWsRef.current?.readyState !== WebSocket.OPEN) return;
@@ -1523,9 +1760,48 @@ export default function App() {
     });
   }, [markProjectEdited]);
 
+  const placeItemsInFront = useCallback((items: SceneObject[]): SceneObject[] => {
+    if (items.length === 0) return items;
+    const anchor = viewportRef.current?.getPlacementPosition([2, 0, 2], { bottomPivot: true });
+    if (!anchor) return items;
+    let sumX = 0;
+    let sumZ = 0;
+    let minBottom = Infinity;
+    for (const o of items) {
+      sumX += o.position[0];
+      sumZ += o.position[2];
+      const isBottomPivot = o.type === 'spawn' || o.type === 'prop_tree' || Boolean(o.csgRecipe);
+      const halfH = isBottomPivot ? 0 : Math.abs(o.scale[1] ?? 1) * 0.5;
+      minBottom = Math.min(minBottom, o.position[1] - halfH);
+    }
+    const cx = sumX / items.length;
+    const cz = sumZ / items.length;
+    const baseBottom = Number.isFinite(minBottom) ? minBottom : 0;
+    const dx = anchor[0] - cx;
+    const dy = anchor[1] - baseBottom;
+    const dz = anchor[2] - cz;
+    return items.map((o) => ({
+      ...o,
+      position: [
+        Number((o.position[0] + dx).toFixed(2)),
+        Number((o.position[1] + dy).toFixed(2)),
+        Number((o.position[2] + dz).toFixed(2)),
+      ],
+    }));
+  }, []);
+
   const handleAddObject = useCallback(
     (type: SceneObjectType) => {
       const obj = createDefaultObject(type, projectRef.current.objects.length);
+      const isBottomPivot = type === 'prop_tree' || type === 'spawn';
+      const placed = viewportRef.current?.getPlacementPosition(obj.scale, { bottomPivot: isBottomPivot });
+      if (placed) {
+        obj.position = [
+          placed[0],
+          type === 'light' ? Number((placed[1] + 3.2).toFixed(2)) : placed[1],
+          placed[2],
+        ];
+      }
       mutateObjects((prev) => [...prev, obj]);
       setSelectedId(obj.id);
       setSelectedIds([obj.id]);
@@ -1535,15 +1811,16 @@ export default function App() {
   );
 
   const handleInsertObjects = useCallback(
-    (items: SceneObject[]) => {
+    (items: SceneObject[], spawnInFront = true) => {
       if (items.length === 0) return;
-      mutateObjects((prev) => [...prev, ...items]);
-      setSelectedId(items[0].id);
-      setSelectedIds(items.map((i) => i.id));
+      const placedItems = spawnInFront ? placeItemsInFront(items) : items;
+      mutateObjects((prev) => [...prev, ...placedItems]);
+      setSelectedId(placedItems[0].id);
+      setSelectedIds(placedItems.map((i) => i.id));
       if (mode !== 'scene') setMode('scene');
-      showToast(`วาง "${items[0].name}" ลงฉากแล้ว (${items.length} ชิ้น)`);
+      showToast(`วาง "${placedItems[0].name}" ลงฉากแล้ว (${placedItems.length} ชิ้น)`);
     },
-    [mutateObjects, mode, showToast]
+    [mutateObjects, mode, showToast, placeItemsInFront]
   );
 
   const handleSelectMany = useCallback((ids: string[], primaryId: string | null) => {
@@ -1618,16 +1895,17 @@ export default function App() {
     (id: string) => {
       const src = projectRef.current.objects.find((o) => o.id === id);
       if (!src) return;
+      const offsetX = duplicateInPlace ? 0 : 2;
       const copy: SceneObject = {
         ...deepClone(src),
         id: createId(src.type),
         name: `${src.name}_copy`,
-        position: [src.position[0] + 2, src.position[1], src.position[2]],
+        position: [src.position[0] + offsetX, src.position[1], src.position[2]],
       };
       mutateObjects((prev) => [...prev, copy]);
       handleSelectSingle(copy.id);
     },
-    [mutateObjects, handleSelectSingle]
+    [mutateObjects, handleSelectSingle, duplicateInPlace]
   );
 
   const handleDuplicateSelectedBatch = useCallback(
@@ -1636,18 +1914,19 @@ export default function App() {
       const set = new Set(ids);
       const sources = projectRef.current.objects.filter((o) => set.has(o.id));
       if (sources.length === 0) return;
+      const offsetX = duplicateInPlace ? 0 : 2;
       const copies: SceneObject[] = sources.map((src) => ({
         ...deepClone(src),
         id: createId(src.type),
         name: `${src.name}_copy`,
-        position: [src.position[0] + 2, src.position[1], src.position[2]],
+        position: [src.position[0] + offsetX, src.position[1], src.position[2]],
       }));
       mutateObjects((prev) => [...prev, ...copies]);
       const copyIds = copies.map((c) => c.id);
       handleSelectMany(copyIds, copyIds[copyIds.length - 1] ?? null);
-      showToast(`ทำสำเนา ${copies.length} ชิ้นแล้ว`);
+      showToast(`ทำสำเนา ${copies.length} ชิ้นแล้ว (${duplicateInPlace ? 'ซ้อนจุดเดิม' : 'ขยับข้าง +2m'})`);
     },
-    [mutateObjects, handleSelectMany, showToast]
+    [mutateObjects, handleSelectMany, showToast, duplicateInPlace]
   );
 
   const handleDropToGround = useCallback(
@@ -1995,13 +2274,31 @@ export default function App() {
     [handleUpdateObject, markProjectEdited, showToast]
   );
 
-  const handleCreateTeamInviteFromStudio = useCallback(async () => {
+  const handleOpenTeamSetupModal = useCallback(() => {
+    if (!authToken || !authUser) {
+      openAccountModal('account');
+      showToast('กรุณาเข้าสู่ระบบก่อนตั้งค่า Team Create');
+      return;
+    }
+    const cur = projectRef.current;
+    setTeamCodeDraft(cur.teamCreate?.inviteCode || '');
+    setTeamAllowedNamesDraft((cur.teamCreate?.allowedUsernames || []).join(', '));
+    setShowTeamSetupModal(true);
+  }, [authToken, authUser, openAccountModal, showToast]);
+
+  const handleSaveTeamSetupFromStudio = useCallback(async () => {
     if (!authToken || !authUser) {
       openAccountModal('account');
       showToast('กรุณาเข้าสู่ระบบก่อนเปิดรหัสทีม');
       return;
     }
     const cur = projectRef.current;
+    const cleanCode = teamCodeDraft.trim().toUpperCase();
+    if (cleanCode && cleanCode.length < 4) {
+      showToast('รหัสโปรเจกต์ต้องมีอย่างน้อย 4 ตัวอักษร (A-Z / 0-9)');
+      return;
+    }
+    setTeamSetupBusy(true);
     try {
       const res = await fetch('/api/studio/team/create', {
         method: 'POST',
@@ -2013,24 +2310,30 @@ export default function App() {
           projectId: cur.id,
           projectName: cur.name,
           project: cur,
+          projectCode: cleanCode || undefined,
+          allowedUsernames: teamAllowedNamesDraft.trim(),
         }),
       });
       const data = (await res.json()) as { ok?: boolean; team?: TeamCreateConfig; error?: string };
       if (!res.ok || !data.ok || !data.team) {
-        showToast(data.error || 'สร้างรหัสทีมไม่สำเร็จ');
+        showToast(data.error || 'บันทึกรหัสทีมไม่สำเร็จ');
         return;
       }
       setProject((p) => ({ ...p, teamCreate: data.team, updatedAt: Date.now() }));
+      setTeamCodeDraft(data.team.inviteCode);
+      setShowTeamSetupModal(false);
       try {
         await navigator.clipboard?.writeText(data.team.inviteCode);
-        showToast(`เปิด Team Create แล้ว! คัดลอกรหัสเชิญ ${data.team.inviteCode} ให้เพื่อนได้เลย`);
+        showToast(`บันทึก Team Create แล้ว! คัดลอกรหัสโปรเจกต์ ${data.team.inviteCode} ให้เพื่อนได้เลย`);
       } catch {
-        showToast(`รหัสเชิญ Team Create: ${data.team.inviteCode}`);
+        showToast(`เปิด Team Create แล้ว · รหัสโปรเจกต์: ${data.team.inviteCode}`);
       }
     } catch {
       showToast('เชื่อมต่อเซิร์ฟเวอร์ทีมไม่สำเร็จ');
+    } finally {
+      setTeamSetupBusy(false);
     }
-  }, [authToken, authUser, openAccountModal, showToast]);
+  }, [authToken, authUser, openAccountModal, showToast, teamAllowedNamesDraft, teamCodeDraft]);
 
   // Studio keyboard shortcuts in Editor Mode
   useEffect(() => {
@@ -2151,8 +2454,8 @@ export default function App() {
     (obj: SceneObject) => {
       const name = obj.itemName || obj.name;
       const color = obj.itemColor || obj.material.color;
-      addInventoryItem(name, color, 1);
-      showToast(`เก็บ "${name}" เข้าช่องเก็บของแล้ว`);
+      addInventoryItem(name, color, 1, obj);
+      showToast(`เก็บ "${name}" เข้าช่องเก็บของแล้ว (กดเลือกเพื่อถือในมือ)`);
     },
     [addInventoryItem, showToast]
   );
@@ -2167,16 +2470,28 @@ export default function App() {
   }, []);
 
   const handleUseInventorySlot = (idx: number) => {
-    setActiveSlot(idx);
     const item = inventory[idx];
     if (!item) return;
-    sandboxRef.current?.emit('itemUsed', { name: item.name, color: item.color, count: item.count });
+    if (equippedSlot === idx || activeSlot === idx) {
+      setEquippedSlot(null);
+      setActiveSlot(null);
+      return;
+    }
+    setActiveSlot(idx);
+    setEquippedSlot(idx);
+    sandboxRef.current?.emit('itemUsed', {
+      name: item.name,
+      color: item.color,
+      count: item.count,
+      sourceObjectId: item.sourceObjectId,
+    });
   };
 
   const handleDropInventoryItem = (idx: number) => {
     setInventory((prev) => {
       const next = prev.filter((_, i) => i !== idx);
-      setActiveSlot((cur) => (next.length === 0 ? 0 : Math.min(cur, next.length - 1)));
+      setActiveSlot((cur) => (cur === null || cur === idx ? null : cur > idx ? cur - 1 : cur));
+      setEquippedSlot((cur) => (cur === null || cur === idx ? null : cur > idx ? cur - 1 : cur));
       return next;
     });
   };
@@ -2336,12 +2651,61 @@ export default function App() {
     }
   }, [animReturnTarget]);
 
+  const handlePlayGuiAction = useCallback(
+    (el: GuiElement, inputValue?: string) => {
+      const action = el.actionType || 'none';
+      if (action === 'emit_event') {
+        sandboxRef.current?.emit('guiClick', {
+          id: el.id,
+          name: el.name,
+          eventName: el.actionEventName || el.name,
+          text: inputValue ?? el.text ?? '',
+          value: el.actionValue ?? '',
+        });
+      } else if (action === 'notify') {
+        showToast(el.actionValue || inputValue || el.text || el.name);
+      } else if (action === 'add_score') {
+        const amt = Number.parseInt(el.actionValue || '10', 10);
+        const delta = Number.isFinite(amt) ? amt : 10;
+        setGuiBonusScore((cur) => cur + delta);
+        showToast(`${delta >= 0 ? '+' : ''}${delta} คะแนน`);
+      } else if (action === 'heal') {
+        const amt = Math.max(1, Number.parseInt(el.actionValue || '20', 10) || 20);
+        setPlayerHealth((cur) => {
+          const maxHpNow = projectRef.current.systems.health?.maxHealth ?? 100;
+          return Math.min(maxHpNow, cur + amt);
+        });
+        showToast(`+${amt} HP`);
+      } else if (action === 'damage') {
+        const amt = Math.max(1, Number.parseInt(el.actionValue || '20', 10) || 20);
+        setPlayerHealth((cur) => {
+          const maxHpNow = projectRef.current.systems.health?.maxHealth ?? 100;
+          const next = Math.max(0, cur - amt);
+          if (next <= 0) {
+            viewportRef.current?.respawnPlayer();
+            showToast('พลังชีวิตหมด! เกิดใหม่ที่จุดเริ่มต้น');
+            return maxHpNow;
+          }
+          return next;
+        });
+      } else if (action === 'respawn') {
+        viewportRef.current?.respawnPlayer();
+        setPlayerHealth(projectRef.current.systems.health?.maxHealth ?? 100);
+        showToast('กลับจุดเกิดแล้ว');
+      } else if (action === 'play_sound') {
+        void soundEngine.playSoundByIdOrName(el.actionValue || 'click');
+      }
+    },
+    [showToast]
+  );
+
   const handleRibbonSwitch = (tab: StudioRibbonTab) => {
     setRibbonTab(tab);
     if (tab === 'home' || tab === 'model') setMode('scene');
     else if (tab === 'logic') {
       if (mode !== 'nodes' && mode !== 'code') setMode('nodes');
-    } else if (tab === 'ai') setMode('ai');
+    } else if (tab === 'gui') setMode('gui');
+    else if (tab === 'ai') setMode('ai');
     else if (tab === 'systems') setMode('systems');
   };
 
@@ -2448,6 +2812,7 @@ export default function App() {
             onPlayPublishedWeb={handlePlayPublishedWeb}
             onEditLocal={handleEditLocal}
             onConfigureLocal={handleConfigureLocal}
+            onToggleGameAccess={handleChangePublishedAccess}
             onCreateNew={() => handleNewFromTemplate('blank')}
             onCreateFromTemplate={(tpl) => {
               if (!authUser) {
@@ -2458,7 +2823,9 @@ export default function App() {
               const cloned = cloneProjectAsOwned(tpl, effectiveCreator);
               handleLoadProject(cloned, `สร้างเกมใหม่จากแม่แบบ "${tpl.name}" แล้ว`);
             }}
-            onOpenTeamProject={(teamProject, team) => {
+            onOpenTeamProject={(teamProject, team, teamAuth) => {
+              teamSessionRef.current = teamAuth ?? null;
+              setTeamSession(teamAuth ?? null);
               const merged: ProjectPackage = {
                 ...teamProject,
                 teamCreate: team,
@@ -2618,6 +2985,7 @@ export default function App() {
           playerAnimations={project.systems.playerAnimations}
           focusSharpnessEnabled={accountSettings.focusSharpnessEnabled !== false}
           maxFpsMode={Boolean(accountSettings.maxFpsMode)}
+          equippedTool={equippedSlot !== null ? inventory[equippedSlot] ?? null : null}
           chatBubbleEnabled={bubbleEnabled}
           chatBubbleMaxDist={project.systems.chat.bubbleMaxDist}
           showOtherPlayers={
@@ -2633,14 +3001,26 @@ export default function App() {
           onStatsUpdate={setRenderStats}
         />
 
-        {/* Unified Top-Right HUD Stack: HP + Controls Hint + Leaderboard toggle + collapsible panel (zero overlap) */}
+        {/* Unified Top-Right HUD Stack: HP bar + controls + Leaderboard toggle + smooth collapsible panel */}
         <div className="absolute safe-top-right z-20 flex flex-col items-end gap-2 max-w-[48dvw] sm:max-w-none pointer-events-none">
           <div className="flex items-center justify-end gap-1.5 flex-wrap pointer-events-auto">
             {healthEnabled && (
-              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-[11px] font-mono-num">
-                <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400/40" />
-                <span className="text-slate-100">{playerHealth}</span>
-                <span className="text-slate-500">/{maxHp}</span>
+              <div className="play-hud-glass flex items-center gap-2 px-3 py-1.5 rounded-xl text-[11px] font-mono-num">
+                <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400/40 shrink-0" />
+                <div className="hidden sm:block w-16 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      playerHealth / Math.max(1, maxHp) > 0.55
+                        ? 'bg-emerald-400'
+                        : playerHealth / Math.max(1, maxHp) > 0.25
+                        ? 'bg-amber-400'
+                        : 'bg-rose-400'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, (playerHealth / Math.max(1, maxHp)) * 100))}%` }}
+                  />
+                </div>
+                <span className="text-slate-50 font-semibold">{playerHealth}</span>
+                <span className="text-slate-400">/{maxHp}</span>
               </div>
             )}
             <button
@@ -2658,10 +3038,10 @@ export default function App() {
                 });
               }}
               title="สลับโหมดรีด FPS สูงสุด (Max FPS)"
-              className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
+              className={`play-hud-glass play-hud-btn flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold cursor-pointer ${
                 accountSettings.maxFpsMode
-                  ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                  : 'bg-[#181b22]/90 border-[#282e3a] text-slate-300 hover:bg-[#242a35]'
+                  ? '!bg-amber-500/25 !border-amber-400/70 text-amber-200'
+                  : 'text-slate-200 hover:!border-white/25'
               }`}
             >
               <Zap className="w-3.5 h-3.5" />
@@ -2682,34 +3062,36 @@ export default function App() {
                 });
               }}
               title="เปิด/ปิด คมชัดเฉพาะจุดบนจอ (Focus Sharpness)"
-              className={`hidden sm:flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-semibold cursor-pointer transition-colors ${
+              className={`play-hud-glass play-hud-btn hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold cursor-pointer ${
                 accountSettings.focusSharpnessEnabled !== false
-                  ? 'bg-sky-600/25 border-sky-400/70 text-sky-200'
-                  : 'bg-[#181b22]/90 border-[#282e3a] text-slate-400 hover:bg-[#242a35]'
+                  ? '!bg-sky-500/22 !border-sky-400/60 text-sky-200'
+                  : 'text-slate-400 hover:!border-white/25 hover:text-slate-200'
               }`}
             >
               <Crosshair className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">Sharp</span>
             </button>
-            <div className="hidden xl:flex items-center gap-2 px-2.5 py-1.5 rounded-md bg-[#181b22]/90 border border-[#282e3a] text-[11px] text-slate-300 font-mono-num">
-              <span>{renderStats.fps} FPS</span>
-              <span aria-hidden="true">·</span>
+            <div className="play-hud-glass hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-xl text-[11px] text-slate-300 font-mono-num">
+              <span className="text-emerald-300">{renderStats.fps} FPS</span>
+              <span aria-hidden="true" className="text-slate-600">·</span>
               <span>{t('play.controlsHint')}</span>
             </div>
             <button
               type="button"
               onClick={() => setShowLeaderboard((p) => !p)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold cursor-pointer shadow-lg transition-colors whitespace-nowrap ${
+              className={`play-hud-glass play-hud-btn flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap ${
                 showLeaderboard
-                  ? 'bg-amber-600/30 border-amber-500/60 text-amber-200'
-                  : 'bg-[#181b22]/95 border-[#282e3a] hover:border-slate-500 text-slate-200'
+                  ? '!bg-amber-500/25 !border-amber-400/65 text-amber-100'
+                  : 'text-slate-100 hover:!border-white/25'
               }`}
               title={`${t('play.leaderboard')} (Tab)`}
               aria-label={t('play.leaderboard')}
             >
-              <span className="text-amber-400">🏆</span>
+              <span className="text-amber-300">🏆</span>
               <span className="hidden sm:inline">{t('play.leaderboard')}</span>
-              <span className="text-[10px] font-mono-num opacity-80">{leaderboardEntries.length}</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-white/[0.08] text-[10px] font-mono-num">
+                {leaderboardEntries.length}
+              </span>
             </button>
           </div>
 
@@ -2721,8 +3103,10 @@ export default function App() {
           />
         </div>
 
-        {/* Top-left Play Menu + ChatDrawer */}
+        {/* Creator-built ScreenGui elements rendered live during Play Mode */}
+        <PlayGuiOverlay guis={project.guis || []} onAction={handlePlayGuiAction} />
 
+        {/* Top-left Play Menu + Animated Quick Settings + ChatDrawer */}
         <div className="absolute safe-top-left z-20 flex flex-col items-start gap-2 max-w-[52dvw] sm:max-w-none pointer-events-auto">
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
@@ -2731,10 +3115,10 @@ export default function App() {
                 setShowQuickSettings(false);
                 setAppView('lobby');
               }}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-xs text-slate-100 cursor-pointer whitespace-nowrap"
+              className="play-hud-glass play-hud-btn flex items-center gap-1.5 px-3 py-1.5 rounded-xl hover:!border-white/25 text-xs font-medium text-slate-100 cursor-pointer whitespace-nowrap"
               title={t('play.backLobby')}
             >
-              <Home className="w-3.5 h-3.5" />
+              <Home className="w-3.5 h-3.5 text-sky-300" />
               <span className="hidden sm:inline">{t('play.backLobby')}</span>
             </button>
 
@@ -2742,15 +3126,15 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => enterEditorMode(project, 'build')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-xs text-slate-200 cursor-pointer whitespace-nowrap"
+                className="play-hud-glass play-hud-btn flex items-center gap-1.5 px-3 py-1.5 rounded-xl hover:!border-white/25 text-xs font-medium text-slate-100 cursor-pointer whitespace-nowrap"
                 title={t('play.editGame')}
               >
-                <Wrench className="w-3.5 h-3.5" />
+                <Wrench className="w-3.5 h-3.5 text-amber-300" />
                 <span className="hidden sm:inline">{t('play.editGame')}</span>
               </button>
             ) : (
               <span
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/85 border border-[#282e3a] text-xs text-slate-400 select-none whitespace-nowrap"
+                className="play-hud-glass flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs text-slate-400 select-none whitespace-nowrap"
                 title={t('play.playOnly')}
               >
                 <Lock className="w-3.5 h-3.5" />
@@ -2761,10 +3145,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowQuickSettings((p) => !p)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs cursor-pointer whitespace-nowrap ${
+              className={`play-hud-glass play-hud-btn flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer whitespace-nowrap ${
                 showQuickSettings
-                  ? 'bg-blue-600/25 border-blue-500/60 text-blue-200'
-                  : 'bg-[#181b22]/95 border-[#282e3a] hover:border-slate-500 text-slate-200'
+                  ? '!bg-sky-500/25 !border-sky-400/65 text-sky-100'
+                  : 'text-slate-100 hover:!border-white/25'
               }`}
               title={t('play.settings')}
             >
@@ -2785,7 +3169,7 @@ export default function App() {
                   return { ...p, systems: { ...p.systems, audio: { ...cur, enabled: !cur.enabled } } };
                 });
               }}
-              className="flex items-center justify-center p-1.5 rounded-md bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-slate-200 cursor-pointer"
+              className="play-hud-glass play-hud-btn flex items-center justify-center p-2 rounded-xl hover:!border-white/25 text-slate-100 cursor-pointer"
               title={project.systems.audio?.enabled === false ? t('play.soundOn') : t('play.soundOff')}
               aria-label={project.systems.audio?.enabled === false ? t('play.soundOn') : t('play.soundOff')}
             >
@@ -2799,22 +3183,30 @@ export default function App() {
             <FullscreenButton
               showLabel
               onToast={showToast}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#181b22]/95 border border-[#282e3a] hover:border-slate-500 text-xs text-slate-200 cursor-pointer whitespace-nowrap"
+              className="play-hud-glass play-hud-btn flex items-center gap-1.5 px-3 py-1.5 rounded-xl hover:!border-white/25 text-xs font-medium text-slate-100 cursor-pointer whitespace-nowrap"
             />
           </div>
 
-          {/* Quick Settings Popover: Unified Graphics Slider + Camera Turn Speed */}
-          {showQuickSettings && (
-            <div className="w-76 max-w-[calc(100vw-2rem)] bg-[#14171d]/96 border border-[#2c3342] rounded-lg p-3.5 shadow-xl space-y-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
-                  <Gauge className="w-3.5 h-3.5 text-sky-400" />
+          {/* Smooth Animated Quick Settings Popover */}
+          <div className="relative">
+            <div
+              data-state={showQuickSettings ? 'open' : 'closed'}
+              aria-hidden={!showQuickSettings}
+              className={`play-panel-shell play-hud-glass w-76 max-w-[calc(100vw-2rem)] rounded-2xl p-3.5 space-y-3.5 ${
+                showQuickSettings ? 'relative mb-2' : 'absolute top-0 left-0 z-30'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/[0.08]">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+                  <span className="w-6 h-6 rounded-lg bg-sky-500/15 border border-sky-400/30 flex items-center justify-center">
+                    <Gauge className="w-3.5 h-3.5 text-sky-300" />
+                  </span>
                   <span>{t('play.quickSettingsTitle')}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowQuickSettings(false)}
-                  className="p-0.5 text-slate-400 hover:text-slate-100 cursor-pointer"
+                  className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -2831,24 +3223,24 @@ export default function App() {
                   onChange={(v) => handleChangeGraphicsLevel(Math.round(v))}
                 />
                 <div className="grid grid-cols-3 gap-2 pt-1 text-[10px]">
-                  <div>
-                    <div className="text-slate-500">{t('play.resolution')}</div>
-                    <div className="font-mono-num text-slate-200">{graphicsProfile.pixelScale.toFixed(2)}x</div>
+                  <div className="rounded-lg bg-black/25 px-2 py-1 border border-white/[0.06]">
+                    <div className="text-slate-400">{t('play.resolution')}</div>
+                    <div className="font-mono-num text-slate-100">{graphicsProfile.pixelScale.toFixed(2)}x</div>
                   </div>
-                  <div>
-                    <div className="text-slate-500">{t('play.viewDistance')}</div>
-                    <div className="font-mono-num text-slate-200">{graphicsProfile.viewDistance} ม.</div>
+                  <div className="rounded-lg bg-black/25 px-2 py-1 border border-white/[0.06]">
+                    <div className="text-slate-400">{t('play.viewDistance')}</div>
+                    <div className="font-mono-num text-slate-100">{graphicsProfile.viewDistance} ม.</div>
                   </div>
-                  <div>
-                    <div className="text-slate-500">{t('play.lightingShadows')}</div>
-                    <div className="text-slate-200">
+                  <div className="rounded-lg bg-black/25 px-2 py-1 border border-white/[0.06]">
+                    <div className="text-slate-400">{t('play.lightingShadows')}</div>
+                    <div className="text-slate-100">
                       {graphicsProfile.shadowsEnabled ? `${graphicsProfile.shadowMapSize}px` : t('play.off')}
                     </div>
                   </div>
                 </div>
               </div>
 
-              <div className="pt-2.5 border-t border-[#282e3a] space-y-1.5">
+              <div className="pt-2.5 border-t border-white/[0.08] space-y-1.5">
                 <NumericSlider
                   label={t('play.cameraSpeed')}
                   value={cameraSensitivity}
@@ -2859,26 +3251,26 @@ export default function App() {
                   unit="x"
                   onChange={(v) => handleChangeCameraSensitivity(v)}
                 />
-                <div className="flex justify-between text-[10px] text-slate-500 font-mono-num">
+                <div className="flex justify-between text-[10px] text-slate-400 font-mono-num">
                   <span>{t('play.slow')} (0.2x)</span>
                   <span>{t('play.normal')} (1.0x)</span>
                   <span>{t('play.fast')} (2.5x)</span>
                 </div>
               </div>
 
-              <div className="pt-2.5 border-t border-[#282e3a] space-y-1.5">
+              <div className="pt-2.5 border-t border-white/[0.08] space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-100">
                     <Globe className="w-3.5 h-3.5 text-sky-400" />
                     <span>{t('play.languageLabel')}</span>
                   </span>
                   <button
                     type="button"
                     onClick={handleEnableAutoLanguage}
-                    className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer border ${
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-medium cursor-pointer border transition-colors ${
                       languageMode === 'auto'
-                        ? 'bg-sky-600/25 border-sky-500/60 text-sky-200'
-                        : 'bg-[#1a1f29] border-[#282e3a] text-slate-400 hover:text-slate-200'
+                        ? 'bg-sky-500/25 border-sky-400/60 text-sky-200'
+                        : 'bg-white/[0.05] border-white/[0.1] text-slate-300 hover:bg-white/[0.1]'
                     }`}
                   >
                     {t('play.auto')} {detectedCountry ? `(${detectedCountry})` : ''}
@@ -2890,10 +3282,10 @@ export default function App() {
                       key={opt.code}
                       type="button"
                       onClick={() => handleSelectLanguage(opt.code)}
-                      className={`px-1.5 py-1 rounded text-[10px] font-medium cursor-pointer border truncate ${
+                      className={`px-1.5 py-1 rounded-lg text-[10px] font-medium cursor-pointer border truncate transition-colors ${
                         language === opt.code
-                          ? 'bg-blue-600/30 border-blue-500 text-white'
-                          : 'bg-[#111317] border-[#282e3a] text-slate-300 hover:border-slate-500'
+                          ? 'bg-sky-500/30 border-sky-400/70 text-white'
+                          : 'bg-black/25 border-white/[0.08] text-slate-300 hover:border-white/25'
                       }`}
                       title={opt.nativeName}
                     >
@@ -2903,8 +3295,8 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="pt-2.5 border-t border-[#282e3a] space-y-2">
-                <div className="text-[11px] font-semibold text-slate-200">
+              <div className="pt-2.5 border-t border-white/[0.08] space-y-2">
+                <div className="text-[11px] font-semibold text-slate-100">
                   {t('play.shareTitle')}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -2932,7 +3324,7 @@ export default function App() {
                         showToast(`${t('play.roomLinkPrefix')} ${shareUrl}`);
                       }
                     }}
-                    className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer"
+                    className="play-hud-btn flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[11px] font-semibold text-slate-950 cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     <span>{t('play.copyInvite')}</span>
@@ -2941,8 +3333,8 @@ export default function App() {
                     <button
                       type="button"
                       disabled={publishingWeb}
-                      onClick={handlePublishToWeb}
-                      className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-[11px] font-semibold text-white cursor-pointer"
+                      onClick={() => handlePublishToWeb()}
+                      className="play-hud-btn flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-[11px] font-semibold text-slate-950 cursor-pointer"
                       title={t('play.updateForShare')}
                     >
                       <span>{publishingWeb ? t('play.deploying') : t('play.deploy')}</span>
@@ -2951,7 +3343,7 @@ export default function App() {
                 </div>
               </div>
             </div>
-          )}
+          </div>
 
           {/* ChatDrawer mounts immediately during loading so room:init advances chatReady */}
           <ChatDrawer
@@ -2992,35 +3384,38 @@ export default function App() {
           />
         </div>
 
-        {/* Dynamic Inventory Hotbar: hidden when empty, shows ONLY held items */}
+        {/* Dynamic Frosted Inventory Hotbar */}
         {project.systems.inventory.enabled && inventory.length > 0 && (
-          <div className="absolute safe-bottom left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#181b22]/95 border border-[#282e3a] max-w-[calc(100dvw-1rem)] overflow-x-auto">
+          <div className="play-hud-glass absolute safe-bottom left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-2.5 py-2 rounded-2xl max-w-[calc(100dvw-1rem)] overflow-x-auto">
             {inventory.map((item, idx) => {
               const isActive = idx === activeSlot;
+              const isEquipped = idx === equippedSlot;
               return (
-                <div key={item.id} className="relative shrink-0">
+                <div key={item.id} className="relative shrink-0 animate-play-slot">
                   <button
                     type="button"
                     onClick={() => handleUseInventorySlot(idx)}
-                    className={`w-14 h-14 rounded-md border flex flex-col items-center justify-center p-1.5 transition-colors cursor-pointer ${
-                      isActive
-                        ? 'border-blue-500 bg-blue-600/20'
-                        : 'border-[#282e3a] bg-[#111317] hover:border-slate-500'
+                    className={`play-hud-btn w-14 h-14 rounded-xl border flex flex-col items-center justify-center p-1.5 cursor-pointer ${
+                      isEquipped
+                        ? 'border-amber-400/90 bg-amber-500/20 ring-1 ring-amber-400/60 shadow-[0_0_16px_rgba(251,191,36,0.28)]'
+                        : isActive
+                        ? 'border-sky-400/70 bg-sky-500/20'
+                        : 'border-white/[0.1] bg-black/35 hover:border-white/30'
                     }`}
-                    title={`${item.name} (${t('play.itemUse')})`}
+                    title={`${item.name} (${isEquipped ? 'กำลังถือในมือ — กดเพื่อเก็บ' : 'กดเพื่อถือในมือ'})`}
                   >
                     <span
-                      className="w-5 h-5 rounded-sm mb-1"
+                      className="w-5 h-5 rounded-md mb-1 ring-1 ring-white/25 shadow-inner"
                       style={{ backgroundColor: item.color }}
                     />
                     <span
                       data-no-translate="true"
-                      className="text-[10px] text-slate-200 truncate w-full text-center leading-none"
+                      className="text-[10px] text-slate-100 font-medium truncate w-full text-center leading-none"
                     >
                       {item.name}
                     </span>
                     {item.count > 1 && (
-                      <span className="absolute top-0.5 right-1 text-[9px] font-mono-num text-amber-300">
+                      <span className="absolute top-1 right-1.5 text-[9px] font-mono-num font-bold text-amber-200">
                         {item.count}
                       </span>
                     )}
@@ -3029,7 +3424,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => handleDropInventoryItem(idx)}
-                      className="absolute -top-2 -right-2 p-0.5 rounded-full bg-[#20242d] border border-[#282e3a] text-slate-300 hover:text-red-400 cursor-pointer"
+                      className="play-hud-btn absolute -top-2 -right-2 p-1 rounded-full bg-slate-900 border border-white/20 text-slate-300 hover:text-rose-400 hover:border-rose-400/50 cursor-pointer shadow-md"
                       title={t('play.dropItem')}
                     >
                       <Trash2 className="w-2.5 h-2.5" />
@@ -3041,9 +3436,9 @@ export default function App() {
           </div>
         )}
 
-        {/* Toast Feedback (only shown once loading curtain lifts) */}
+        {/* Animated Toast Feedback */}
         {!showLoadingOverlay && toast && (
-          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-md bg-[#181b22]/95 border border-blue-500/50 text-xs text-slate-100 shadow-lg pointer-events-none whitespace-nowrap max-w-[90vw] truncate">
+          <div className="play-hud-glass animate-play-toast absolute top-14 left-1/2 z-30 px-4 py-2 rounded-xl border-sky-400/40 text-xs font-medium text-slate-100 pointer-events-none whitespace-nowrap max-w-[90vw] truncate">
             {toast.text}
           </div>
         )}
@@ -3096,6 +3491,7 @@ export default function App() {
             { id: 'home' as const, label: t('studio.homeTab') },
             { id: 'model' as const, label: t('studio.modelTab') },
             { id: 'logic' as const, label: t('studio.logicTab') },
+            { id: 'gui' as const, label: 'GUIs' },
             { id: 'ai' as const, label: t('studio.aiTab') },
           ].map((tab) => (
             <button
@@ -3106,13 +3502,18 @@ export default function App() {
                 ribbonTab === tab.id
                   ? tab.id === 'ai'
                     ? 'border-[#ff2a3c] text-white bg-[#ff2a3c]/15'
+                    : tab.id === 'gui'
+                    ? 'border-emerald-400 text-white bg-emerald-500/15'
                     : 'border-[#00a2ff] text-white bg-[#00a2ff]/12'
                   : tab.id === 'ai'
                   ? 'border-transparent text-[#ff6b78] hover:text-white'
+                  : tab.id === 'gui'
+                  ? 'border-transparent text-emerald-300 hover:text-white'
                   : 'border-transparent text-slate-400 hover:text-white'
               }`}
             >
               {tab.id === 'ai' && <Bot className="w-3.5 h-3.5 text-[#ff2a3c]" />}
+              {tab.id === 'gui' && <LayoutTemplate className="w-3.5 h-3.5 text-emerald-400" />}
               <span>{tab.label}</span>
             </button>
           ))}
@@ -3186,17 +3587,17 @@ export default function App() {
           {project.teamCreate?.enabled ? (
             <button
               type="button"
-              onClick={async () => {
-                const code = project.teamCreate?.inviteCode || '';
-                try {
-                  await navigator.clipboard?.writeText(code);
-                  showToast(`รหัสทีม ${code} · ออนไลน์ ${Math.max(1, studioCollaborators.length)} คน (คัดลอกแล้ว)`);
-                } catch {
-                  showToast(`รหัสทีม: ${code}`);
+              onClick={() => {
+                if (isOwnedCurrent) {
+                  handleOpenTeamSetupModal();
+                  return;
                 }
+                const code = project.teamCreate?.inviteCode || '';
+                navigator.clipboard?.writeText(code).catch(() => undefined);
+                showToast(`รหัสโปรเจกต์ ${code} · ออนไลน์ ${Math.max(1, studioCollaborators.length)} คน`);
               }}
-              className="hidden sm:flex items-center gap-1.5 px-2 py-1.5 rounded bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-xs text-sky-200 whitespace-nowrap cursor-pointer"
-              title="คัดลอกรหัสเชิญ Team Create"
+              className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-xs text-sky-200 whitespace-nowrap cursor-pointer"
+              title={isOwnedCurrent ? 'ตั้งค่าชื่อผู้ร่วมสร้างและรหัสโปรเจกต์ Team Create' : 'คัดลอกรหัสโปรเจกต์ Team Create'}
             >
               <Users className="w-3.5 h-3.5 text-sky-400" />
               <span className="font-mono-num">{project.teamCreate.inviteCode}</span>
@@ -3207,12 +3608,12 @@ export default function App() {
           ) : (
             <button
               type="button"
-              onClick={handleCreateTeamInviteFromStudio}
-              className="hidden lg:flex items-center gap-1 px-2 py-1.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-xs text-sky-200 whitespace-nowrap cursor-pointer"
+              onClick={handleOpenTeamSetupModal}
+              className="flex items-center gap-1 px-2 py-1.5 rounded bg-[#20242d] hover:bg-[#2a303c] text-xs text-sky-200 whitespace-nowrap cursor-pointer"
               title="เปิดโหมดสร้างเกมร่วมกับเพื่อน (Team Create)"
             >
               <Users className="w-3.5 h-3.5 text-sky-400" />
-              <span>Team Create</span>
+              <span className="hidden sm:inline">Team Create</span>
             </button>
           )}
           <button
@@ -3231,7 +3632,9 @@ export default function App() {
             title={t('nav.account')}
           >
             <User className="w-3.5 h-3.5 text-sky-400" />
-            <span className="max-w-[72px] truncate">{authUser ? authUser.username : t('nav.account')}</span>
+            <span className="max-w-[72px] truncate">
+              {authUser ? authUser.username : teamSession ? teamSession.username : t('nav.account')}
+            </span>
           </button>
           <button
             type="button"
@@ -3406,6 +3809,34 @@ export default function App() {
               >
                 <Copy className="w-4 h-4" />
                 <span className="text-[10px] mt-0.5">{t('studio.duplicate')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setDuplicateInPlace((prev) => {
+                    const next = !prev;
+                    try {
+                      localStorage.setItem('korabox_dup_in_place', next ? '1' : '0');
+                    } catch {
+                      // ignore storage error
+                    }
+                    showToast(
+                      next
+                        ? 'โหมด Duplicate: ซ้อนจุดเดิม (0m)'
+                        : 'โหมด Duplicate: ขยับข้าง (+2m)'
+                    );
+                    return next;
+                  })
+                }
+                className={`flex flex-col items-center justify-center px-2 h-11 rounded border text-[9px] font-semibold cursor-pointer ${
+                  duplicateInPlace
+                    ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-200'
+                    : 'bg-[#1b1f27] border-[#2c3342] text-slate-300 hover:bg-[#242934]'
+                }`}
+                title="เลือกรูปแบบตอน Duplicate: ซ้อนจุดเดิม หรือ ขยับข้าง +2m"
+              >
+                <span>{duplicateInPlace ? 'ซ้อนเดิม' : 'ขยับ+2m'}</span>
+                <span className="text-[8px] opacity-75">Duplicate</span>
               </button>
               <button
                 type="button"
@@ -3813,6 +4244,13 @@ export default function App() {
           </div>
         )}
 
+        {ribbonTab === 'gui' && (
+          <div className="flex items-center gap-2.5 text-xs text-emerald-200">
+            <LayoutTemplate className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>โหมด GUIs: สร้างและตกแต่งปุ่ม ข้อความ กรอบ แถบพลัง และอินพุต พร้อมผูกอีเวนต์ guiClick เข้าโค้ดได้ทันที</span>
+          </div>
+        )}
+
         {ribbonTab === 'ai' && (
           <div className="flex items-center gap-2.5 text-xs text-violet-200">
             <Bot className="w-4 h-4 text-violet-400 shrink-0" />
@@ -4104,7 +4542,7 @@ export default function App() {
                     onUpdate={handleUpdateObject}
                     onUpdateBatch={handleUpdateBatch}
                     onDuplicate={handleDuplicateObject}
-                    onDuplicateBatch={handleInsertObjects}
+                    onDuplicateBatch={(items) => handleInsertObjects(items, false)}
                     onDuplicateSelectedBatch={handleDuplicateSelectedBatch}
                     onDelete={handleDeleteObject}
                     onDeleteBatch={handleDeleteBatch}
@@ -4148,6 +4586,16 @@ export default function App() {
           />
         )}
 
+        {mode === 'gui' && (
+          <GuiDesigner
+            guis={project.guis || []}
+            onChange={(guis) =>
+              markProjectEdited((p) => ({ ...p, guis, updatedAt: Date.now() }))
+            }
+            onNotify={showToast}
+          />
+        )}
+
         {mode === 'ai' && (
           <StudioAIPanel
             project={project}
@@ -4172,10 +4620,11 @@ export default function App() {
                 ...(r.lightRange !== undefined ? { lightRange: r.lightRange } : {}),
               }));
               if (built.length > 0) {
-                mutateObjects((prev) => [...prev, ...built]);
-                setSelectedId(built[0].id);
-                setSelectedIds(built.map((b) => b.id));
-                showToast(`AI เพิ่มวัตถุ 3D ลงในฉากแล้ว ${built.length} ชิ้น`);
+                const placedBuilt = placeItemsInFront(built);
+                mutateObjects((prev) => [...prev, ...placedBuilt]);
+                setSelectedId(placedBuilt[0].id);
+                setSelectedIds(placedBuilt.map((b) => b.id));
+                showToast(`AI เพิ่มวัตถุ 3D ลงในฉากแล้ว ${placedBuilt.length} ชิ้น`);
               }
             }}
             onUpsertScript={(scriptSpec) => {
@@ -4287,6 +4736,7 @@ export default function App() {
               }
               if (dest === 'scene') setRibbonTab('home');
               else if (dest === 'nodes' || dest === 'code') setRibbonTab('logic');
+              else if (dest === 'gui') setRibbonTab('gui');
               else if (dest === 'systems') setRibbonTab('systems');
               else if (dest === 'ai') setRibbonTab('ai');
               setMode(dest);
@@ -4343,6 +4793,11 @@ export default function App() {
             }
             onBakeLights={handleBakeLights}
             onPublishToWeb={handlePublishToWeb}
+            onChangePublishedAccess={(nextAccess) => {
+              if (projectRef.current.experience?.publishedAt) {
+                handleChangePublishedAccess(projectRef.current.id, nextAccess);
+              }
+            }}
             onBuildGithubShareLink={async (customBaseUrl?: string) => {
               const token = await encodeProjectForShareHash(projectRef.current);
               const fallbackBase =
@@ -4503,6 +4958,97 @@ export default function App() {
           }}
           onToast={showToast}
         />
+      )}
+
+      {showTeamSetupModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-xl bg-[#11151d] border border-[#232b3b] p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-sky-400" />
+                <h3 className="text-sm font-bold text-white">Team Create · ร่วมสร้างโปรเจกต์</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTeamSetupModal(false)}
+                className="text-xs text-slate-400 hover:text-white px-2 py-1 rounded bg-[#1a202c] cursor-pointer"
+              >
+                ปิด
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-200 mb-1">
+                  ชื่อผู้เล่นที่จะสร้างด้วย (คั่นด้วย , )
+                </label>
+                <input
+                  type="text"
+                  value={teamAllowedNamesDraft}
+                  onChange={(e) => setTeamAllowedNamesDraft(e.target.value)}
+                  placeholder="เช่น PlayerA, FriendB (เว้นว่าง = ใครก็ได้ที่มีรหัส)"
+                  className="w-full px-3 py-2 rounded-lg bg-[#0a0d13] border border-[#263042] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                />
+                <p className="mt-1 text-[11px] text-slate-400">
+                  เพื่อนแค่ใส่ชื่อผู้เล่นให้ตรงกับรายการนี้ + รหัสโปรเจกต์ในหน้า Lobby ก็เข้ามาสร้างพร้อมกันได้ทันที
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-200 mb-1">
+                  รหัสของโปรเจกต์ (4–16 ตัวอักษร A-Z / 0-9)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={teamCodeDraft}
+                    onChange={(e) => setTeamCodeDraft(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 16))}
+                    placeholder="กำหนดเองหรือเว้นว่างให้สุ่มอัตโนมัติ"
+                    className="flex-1 px-3 py-2 rounded-lg bg-[#0a0d13] border border-[#263042] text-xs font-mono-num text-sky-200 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                  />
+                  {project.teamCreate?.inviteCode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const code = project.teamCreate?.inviteCode || '';
+                        navigator.clipboard?.writeText(code).catch(() => undefined);
+                        showToast(`คัดลอกรหัสโปรเจกต์ ${code} แล้ว`);
+                      }}
+                      className="px-2.5 py-2 rounded-lg bg-[#1a2230] hover:bg-[#232d40] border border-[#2e3b52] text-xs text-sky-200 cursor-pointer"
+                    >
+                      คัดลอก
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {studioCollaborators.length > 0 && (
+                <div className="rounded-lg bg-[#0b0f16] border border-[#1d2534] px-3 py-2 text-[11px] text-slate-300">
+                  <span className="text-sky-300 font-semibold">กำลังออนไลน์ ({studioCollaborators.length}): </span>
+                  {studioCollaborators.map((c) => c.username).join(', ')}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowTeamSetupModal(false)}
+                className="px-3 py-2 rounded-lg bg-[#1a202c] hover:bg-[#232a39] text-xs text-slate-200 cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={teamSetupBusy}
+                onClick={() => void handleSaveTeamSetupFromStudio()}
+                className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-xs font-semibold text-white cursor-pointer"
+              >
+                {teamSetupBusy ? 'กำลังบันทึก...' : 'บันทึกรหัส & เปิด Team Create'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       </div>
     );

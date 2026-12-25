@@ -720,6 +720,13 @@ Events.on('gameStart', () => {
       fogDensity: 0.006,
       exposure: 1.08,
     },
+    experience: {
+      genre: 'adventure',
+      access: owner ? 'private' : 'public',
+      allowWebJoin: true,
+      allowCopying: false,
+      isReleasedImmediately: true,
+    },
     quality: 'auto',
     graphicsLevel: 6,
   });

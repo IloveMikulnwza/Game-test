@@ -183,6 +183,10 @@ export function createWaterVolumeMaterial(
   return mat;
 }
 
+const _waterInvQuat = new THREE.Quaternion();
+const _waterEuler = new THREE.Euler();
+const _waterLocal = new THREE.Vector3();
+
 /**
  * Checks whether a world-space point is inside any visible water volume (OBB check).
  */
@@ -191,31 +195,29 @@ export function findWaterVolumeAtPoint(
   objects: SceneObject[]
 ): { obj: SceneObject; surfaceY: number; depth: number } | null {
   let best: { obj: SceneObject; surfaceY: number; depth: number } | null = null;
-  const invQuat = new THREE.Quaternion();
-  const euler = new THREE.Euler();
-  const local = new THREE.Vector3();
 
-  for (const obj of objects) {
+  for (let i = 0; i < objects.length; i++) {
+    const obj = objects[i];
     if (!obj.visible || obj.negate || !isWaterObject(obj)) continue;
     const sx = Math.max(0.05, Math.abs(obj.scale[0]));
     const sy = Math.max(0.05, Math.abs(obj.scale[1]));
     const sz = Math.max(0.05, Math.abs(obj.scale[2]));
 
-    local.set(point.x - obj.position[0], point.y - obj.position[1], point.z - obj.position[2]);
+    _waterLocal.set(point.x - obj.position[0], point.y - obj.position[1], point.z - obj.position[2]);
     if (obj.rotation[0] !== 0 || obj.rotation[1] !== 0 || obj.rotation[2] !== 0) {
-      euler.set(obj.rotation[0], obj.rotation[1], obj.rotation[2]);
-      invQuat.setFromEuler(euler).invert();
-      local.applyQuaternion(invQuat);
+      _waterEuler.set(obj.rotation[0], obj.rotation[1], obj.rotation[2]);
+      _waterInvQuat.setFromEuler(_waterEuler).invert();
+      _waterLocal.applyQuaternion(_waterInvQuat);
     }
 
     const hx = sx * 0.5;
     const hy = sy * 0.5;
     const hz = sz * 0.5;
     if (
-      Math.abs(local.x) <= hx + 0.05 &&
-      Math.abs(local.z) <= hz + 0.05 &&
-      local.y >= -hy - 0.1 &&
-      local.y <= hy + 0.15
+      Math.abs(_waterLocal.x) <= hx + 0.05 &&
+      Math.abs(_waterLocal.z) <= hz + 0.05 &&
+      _waterLocal.y >= -hy - 0.1 &&
+      _waterLocal.y <= hy + 0.15
     ) {
       const surfaceY = obj.position[1] + hy;
       const depth = Math.max(0, surfaceY - point.y);

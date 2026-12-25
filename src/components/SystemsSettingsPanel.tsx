@@ -87,7 +87,8 @@ interface SystemsSettingsPanelProps {
   onChangeScriptLanguage?: (lang: ScriptLanguage) => void;
   onImportAnimationClip?: (clip: AnimationClip) => void;
   onBakeLights?: () => void;
-  onPublishToWeb?: () => void;
+  onPublishToWeb?: (accessOverride?: ExperienceAccess) => void;
+  onChangePublishedAccess?: (access: ExperienceAccess) => void;
   onBuildGithubShareLink?: (customBaseUrl?: string) => Promise<string>;
   onDownloadGithubHtml?: (customBaseUrl?: string) => Promise<void>;
   onExportJson?: () => void;
@@ -122,9 +123,9 @@ const GENRES: { id: ExperienceGenre; label: string }[] = [
 ];
 
 const ACCESS_OPTIONS: { id: ExperienceAccess; label: string; desc: string }[] = [
-  { id: 'public', label: 'สาธารณะ (Public)', desc: 'ทุกคนที่มีลิงก์หรือเข้าผ่านล็อบบี้สามารถจอยเล่นด้วยกันได้' },
-  { id: 'friends', label: 'เฉพาะคนที่มีลิงก์ (Unlisted / Friends)', desc: 'ต้องกดเข้าผ่านลิงก์ ?play= ที่คุณส่งให้เพื่อนเท่านั้น' },
-  { id: 'private', label: 'ส่วนตัว (Private)', desc: 'เฉพาะบัญชีผู้สร้างเท่านั้นที่เข้าทดสอบได้' },
+  { id: 'private', label: 'ส่วนตัว (Private · ค่าเริ่มต้น)', desc: 'เกมใหม่จะตั้งค่าเป็นส่วนตัวก่อน เฉพาะบัญชีผู้สร้างและทีมเท่านั้นที่เห็นและเข้าทดสอบได้' },
+  { id: 'friends', label: 'เฉพาะคนที่มีลิงก์ (Unlisted / Friends)', desc: 'ไม่แสดงในหน้าล็อบบี้รวม ต้องกดเข้าผ่านลิงก์ ?play= ที่คุณส่งให้เพื่อนเท่านั้น' },
+  { id: 'public', label: 'สาธารณะ (Public)', desc: 'แสดงในหมวด "เกมใหม่" และหน้าล็อบบี้ เพื่อให้ผู้เล่นอื่นเห็นและเข้าเล่นได้ทุกคน' },
 ];
 
 export function SystemsSettingsPanel({
@@ -152,10 +153,12 @@ export function SystemsSettingsPanel({
   onChangeScriptLanguage,
   onImportAnimationClip,
   onPublishToWeb,
+  onChangePublishedAccess,
   onBuildGithubShareLink,
   onDownloadGithubHtml,
   onExportJson,
   onSwitchToBuild,
+  onBakeLights,
   onToast,
 }: SystemsSettingsPanelProps) {
   const { language, languageMode, detectedCountry, setLanguage, setAutoLanguage, t } = useI18n();
@@ -181,7 +184,7 @@ export function SystemsSettingsPanel({
   };
   const expCfg: ExperienceMetaConfig = {
     genre: experience?.genre || 'adventure',
-    access: experience?.access || 'public',
+    access: experience?.access || 'private',
     allowWebJoin: experience?.allowWebJoin !== false,
     allowCopying: Boolean(experience?.allowCopying),
     isReleasedImmediately: experience?.isReleasedImmediately !== false,
@@ -466,18 +469,34 @@ export function SystemsSettingsPanel({
               </section>
 
               <section className="bg-[#181b22] border border-[#282e3a] rounded-lg p-5 space-y-3">
-                <div className="text-sm font-semibold text-slate-100">ความเป็นส่วนตัวและการเข้าถึง</div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-semibold text-slate-100">ความเป็นส่วนตัวและการเข้าถึง</div>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      expCfg.access === 'public'
+                        ? 'text-emerald-300'
+                        : expCfg.access === 'friends'
+                        ? 'text-amber-300'
+                        : 'text-slate-300'
+                    }`}
+                  >
+                    สถานะปัจจุบัน: {expCfg.access === 'public' ? 'สาธารณะ (เปิดให้คนอื่นเล่นได้)' : expCfg.access === 'friends' ? 'เฉพาะลิงก์' : 'ส่วนตัว (ยังไม่เปิดให้คนอื่นเล่น)'}
+                  </span>
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {ACCESS_OPTIONS.map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() =>
-                        onUpdateMeta({ experience: { ...expCfg, access: opt.id } })
-                      }
+                      onClick={() => {
+                        onUpdateMeta({ experience: { ...expCfg, access: opt.id } });
+                        if (onChangePublishedAccess) onChangePublishedAccess(opt.id);
+                      }}
                       className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
                         expCfg.access === opt.id
-                          ? 'bg-blue-600/15 border-blue-500 text-slate-100'
+                          ? opt.id === 'public'
+                            ? 'bg-emerald-600/15 border-emerald-500 text-slate-100'
+                            : 'bg-blue-600/15 border-blue-500 text-slate-100'
                           : 'bg-[#12151c] border-[#282e3a] text-slate-300 hover:border-slate-500'
                       }`}
                     >
@@ -972,7 +991,76 @@ export function SystemsSettingsPanel({
                       </label>
                     </div>
                   )}
-                  <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
+                  <div className="space-y-2 pt-2 border-t border-[#222733]">
+                    <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
+                      <span>ลำแสงลอดช่อง (Volumetric God Rays)</span>
+                      <input
+                        type="checkbox"
+                        checked={resolved.godRaysEnabled !== false}
+                        onChange={(e) => updateLight({ godRaysEnabled: e.target.checked })}
+                        className="accent-amber-400 w-4 h-4"
+                      />
+                    </label>
+                    {resolved.godRaysEnabled !== false && (
+                      <div className="space-y-2 pl-2 border-l-2 border-amber-400/30">
+                        <NumericSlider
+                          label="ความเข้มลำแสง (God Rays Intensity)"
+                          value={resolved.godRaysIntensity ?? 0.55}
+                          min={0.05}
+                          max={1.5}
+                          step={0.05}
+                          decimals={2}
+                          accentClass="accent-amber-400"
+                          onChange={(v) => updateLight({ godRaysIntensity: v })}
+                        />
+                        <NumericSlider
+                          label="ต่างความสว่างขั้นต่ำ (Δ Source - Local)"
+                          value={resolved.godRaysThreshold ?? 2.0}
+                          min={0.5}
+                          max={6.0}
+                          step={0.1}
+                          decimals={1}
+                          accentClass="accent-amber-400"
+                          onChange={(v) => updateLight({ godRaysThreshold: v })}
+                        />
+                        <label className="flex items-center justify-between text-[11px] text-slate-300 cursor-pointer">
+                          <span>ฝุ่นละอองในลำแสง (Dust Motes)</span>
+                          <input
+                            type="checkbox"
+                            checked={resolved.godRaysDustMotes !== false}
+                            onChange={(e) => updateLight({ godRaysDustMotes: e.target.checked })}
+                            className="accent-amber-400 w-3.5 h-3.5"
+                          />
+                        </label>
+                        <p className="text-[10px] text-slate-400 leading-snug">
+                          แสดงลำแสงเฉพาะเมื่อมีวัตถุขวาง + มีช่องแสงลอด และจุดรับแสงสว่างต่ำกว่าจุดกำเนิดอย่างน้อย{' '}
+                          {(resolved.godRaysThreshold ?? 2.0).toFixed(1)}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                  <div className="space-y-2 pt-2 border-t border-[#222733]">
+                    <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer">
+                      <span>อบแสงและเงานิ่งคมชัด (Bake Static Lights)</span>
+                      <input
+                        type="checkbox"
+                        checked={lighting.bakeStaticLights === true}
+                        onChange={(e) => updateLight({ bakeStaticLights: e.target.checked })}
+                        className="accent-emerald-400 w-4 h-4"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => onBakeLights?.()}
+                      className="w-full py-1.5 px-3 rounded-md bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/45 text-[11px] font-medium text-emerald-200 transition-colors cursor-pointer"
+                    >
+                      Bake Lights (อบแสงและเงาวัตถุนิ่งตอนนี้)
+                    </button>
+                    <p className="text-[10px] text-slate-400 leading-snug">
+                      อบเงาประชิดพื้นและวงแสงสำหรับวัตถุที่ตั้งเป็น Anchored พร้อมล็อกความละเอียดเงาสูงสุดให้คมชัดไม่เบลอ
+                    </p>
+                  </div>
+                  <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer pt-2 border-t border-[#222733]">
                     <span>เปิดเงาจริง (Global Shadows)</span>
                     <input
                       type="checkbox"
@@ -1789,18 +1877,53 @@ export function SystemsSettingsPanel({
                     </div>
                     <div className="text-xs text-slate-400">
                       จำกัดห้องละ {systems.chat.maxPlayersPerServer ?? 12} คน · แนว {GENRES.find((g) => g.id === expCfg.genre)?.label}
+                      {' · '}
+                      <span className={expCfg.access === 'public' ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>
+                        {expCfg.access === 'public' ? 'สาธารณะ' : expCfg.access === 'friends' ? 'เฉพาะลิงก์' : 'ส่วนตัว (Private)'}
+                      </span>
                       {expCfg.publishedAt ? ` · อัปเดตล่าสุด ${new Date(expCfg.publishedAt).toLocaleString('th-TH')}` : ''}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={publishingWeb || !onPublishToWeb}
-                    onClick={onPublishToWeb}
-                    className="flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    <Rocket className="w-4 h-4" />
-                    <span>{publishingWeb ? 'กำลัง Deploy...' : 'Deploy อัปเดตขึ้นเว็บ'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={publishingWeb || !onPublishToWeb}
+                      onClick={() => onPublishToWeb?.()}
+                      className="flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      <Rocket className="w-4 h-4" />
+                      <span>{publishingWeb ? 'กำลัง Deploy...' : 'Deploy อัปเดตขึ้นเว็บ'}</span>
+                    </button>
+                    {expCfg.access === 'public' ? (
+                      <button
+                        type="button"
+                        disabled={publishingWeb}
+                        onClick={() => {
+                          onUpdateMeta({ experience: { ...expCfg, access: 'private' } });
+                          if (onChangePublishedAccess) onChangePublishedAccess('private');
+                          else onPublishToWeb?.('private');
+                        }}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#20242d] hover:bg-[#2a303c] border border-amber-500/50 text-xs font-semibold text-amber-200 cursor-pointer"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>เปลี่ยนเป็นส่วนตัว (Private)</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={publishingWeb}
+                        onClick={() => {
+                          onUpdateMeta({ experience: { ...expCfg, access: 'public' } });
+                          if (onChangePublishedAccess) onChangePublishedAccess('public');
+                          else onPublishToWeb?.('public');
+                        }}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        <Rocket className="w-3.5 h-3.5" />
+                        <span>เปิดให้คนอื่นเล่น (Public)</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="pt-3 border-t border-[#282e3a] space-y-2">

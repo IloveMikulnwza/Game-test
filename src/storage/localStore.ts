@@ -39,6 +39,8 @@ export interface LocalProjectSummary {
   scriptCount: number;
   nodeCount: number;
   maxPlayersPerServer?: number;
+  access?: 'public' | 'friends' | 'private';
+  publishedAt?: number;
 }
 
 function toSignedPackage(project: ProjectPackage): ProjectPackage {
@@ -127,6 +129,8 @@ export async function listLocalProjects(): Promise<LocalProjectSummary[]> {
         scriptCount: Array.isArray(p.scripts) ? p.scripts.length : 0,
         nodeCount: Array.isArray(p.nodes) ? p.nodes.length : 0,
         maxPlayersPerServer: p.systems?.chat?.maxPlayersPerServer ?? 12,
+        access: p.experience?.access || 'private',
+        publishedAt: p.experience?.publishedAt,
       }));
   } catch {
     return [];

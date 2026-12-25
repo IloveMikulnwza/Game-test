@@ -11,7 +11,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createId } from '../engine/coreKernel.ts';
 import { checkScriptSyntax, detectScriptLanguage } from '../engine/sandbox.ts';
 import type {
@@ -121,6 +121,12 @@ const API_DOCS: ApiDocGroup[] = [
         desc: 'ทำงานเมื่อผู้เล่นกดใช้ไอเทมใน Hotbar (มี data.name)',
         exampleJs: "Events.on('itemUsed', (data) => {\n  if (data.name === 'ยาฟื้นฟู') Player.heal(30);\n});\n",
         exampleK: "on('itemUsed', function(data)\n  if data.name == 'ยาฟื้นฟู' then Player.heal(30) end\nend)\n",
+      },
+      {
+        sig: "Events.on('guiClick', (data) => ...)",
+        desc: 'ทำงานเมื่อผู้เล่นกดปุ่ม GUI ที่ตั้ง Action เป็น emit_event (มี data.name, data.eventName, data.text)',
+        exampleJs: "Events.on('guiClick', (data) => {\n  if (data.eventName === 'openShop') {\n    Player.notify('เปิดร้านค้าแล้ว!');\n  }\n});\n",
+        exampleK: "on('guiClick', function(data)\n  if data.eventName == 'openShop' then\n    Player.notify('เปิดร้านค้าแล้ว!')\n  end\nend)\n",
       },
       {
         sig: "Events.emit('ชื่ออีเวนต์', payload)",
@@ -289,6 +295,102 @@ const JS_GUIDE: LanguageGuideItem[] = [
   },
 ];
 
+const KEYWORDS = new Set([
+  'if', 'else', 'elseif', 'then', 'end', 'for', 'while', 'do', 'repeat', 'until',
+  'return', 'break', 'continue', 'function', 'local', 'let', 'const', 'var',
+  'true', 'false', 'null', 'undefined', 'nil', 'and', 'or', 'not',
+  'new', 'try', 'catch', 'finally', 'throw', 'async', 'await', 'switch', 'case', 'default', 'in', 'of',
+]);
+
+const ENGINE_APIS = new Set([
+  'Events', 'Player', 'World', 'Humanoid', 'Inventory', 'Chat', 'Log', 'UI', 'Audio', 'Sound', 'Effects', 'Script', 'Timer', 'Math', 'JSON',
+]);
+
+const KNOWN_GLOBAL_FUNCS = new Set([
+  'on', 'emit', 'print', 'warn', 'error', 'Number', 'String', 'Boolean', 'Array', 'Object', 'parseInt', 'parseFloat', 'isNaN',
+]);
+
+const DANGEROUS_GLOBALS = new Set([
+  'window', 'document', 'eval', 'Function', 'fetch', 'XMLHttpRequest', 'localStorage', 'sessionStorage', 'globalThis',
+]);
+
+const TOKEN_REGEX = /(\/\/[^\n]*|--[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b|\.\.|~=|===|!==|==|!=|<=|>=|=>|[+\-*/%=<>!&|?:.,;()[\]{}])/g;
+
+function highlightCodeLine(line: string, isKScript: boolean): ReactNode[] {
+  if (!line) return ['\u00A0'];
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  TOKEN_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = TOKEN_REGEX.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(<span key={`t${keyIdx++}`}>{line.slice(lastIndex, match.index)}</span>);
+    }
+    const tok = match[0];
+    const nextChar = line[match.index + tok.length] ?? '';
+    const nextNonSpace = line.slice(match.index + tok.length).trimStart()[0] ?? '';
+
+    if (tok.startsWith('//') || tok.startsWith('/*') || (isKScript && tok.startsWith('--'))) {
+      nodes.push(<span key={`c${keyIdx++}`} className="text-slate-500 italic">{tok}</span>);
+    } else if (tok === '--' || tok.startsWith('--')) {
+      nodes.push(<span key={`c${keyIdx++}`} className="text-slate-500 italic">{tok}</span>);
+    } else if (tok.startsWith("'") || tok.startsWith('"') || tok.startsWith('`')) {
+      nodes.push(<span key={`s${keyIdx++}`} className="text-emerald-300">{tok}</span>);
+    } else if (/^\d/.test(tok)) {
+      nodes.push(<span key={`n${keyIdx++}`} className="text-amber-300">{tok}</span>);
+    } else if (DANGEROUS_GLOBALS.has(tok)) {
+      nodes.push(
+        <span
+          key={`d${keyIdx++}`}
+          className="text-red-300 underline decoration-wavy decoration-red-400"
+          title="คำสั่งนี้ถูกบล็อกใน Sandbox เพื่อความปลอดภัย"
+        >
+          {tok}
+        </span>
+      );
+    } else if (KEYWORDS.has(tok)) {
+      nodes.push(<span key={`k${keyIdx++}`} className="text-fuchsia-300 font-semibold">{tok}</span>);
+    } else if (ENGINE_APIS.has(tok)) {
+      nodes.push(<span key={`a${keyIdx++}`} className="text-sky-300 font-semibold">{tok}</span>);
+    } else if (KNOWN_GLOBAL_FUNCS.has(tok) && (nextChar === '(' || nextNonSpace === '(')) {
+      nodes.push(<span key={`g${keyIdx++}`} className="text-yellow-200 font-medium">{tok}</span>);
+    } else if (/^[A-Za-z_]/.test(tok) && (nextChar === '(' || nextNonSpace === '(')) {
+      nodes.push(<span key={`f${keyIdx++}`} className="text-amber-200">{tok}</span>);
+    } else if (/^[A-Za-z_]/.test(tok) && match.index > 0 && line[match.index - 1] === '.') {
+      nodes.push(<span key={`p${keyIdx++}`} className="text-cyan-200">{tok}</span>);
+    } else if (/^[=+\-*/%<>!&|?:.~]+$/.test(tok)) {
+      nodes.push(<span key={`o${keyIdx++}`} className="text-sky-200/80">{tok}</span>);
+    } else if (/^[()[\]{},;]$/.test(tok)) {
+      nodes.push(<span key={`b${keyIdx++}`} className="text-slate-400">{tok}</span>);
+    } else {
+      nodes.push(<span key={`i${keyIdx++}`} className="text-slate-100">{tok}</span>);
+    }
+    lastIndex = match.index + tok.length;
+  }
+
+  if (lastIndex < line.length) {
+    nodes.push(<span key={`e${keyIdx++}`}>{line.slice(lastIndex)}</span>);
+  }
+  return nodes;
+}
+
+function extractErrorLine(errorMsg: string | undefined, code: string): number | null {
+  if (!errorMsg) return null;
+  const lineMatch = errorMsg.match(/(?:line|บรรทัด)\s*(\d+)/i) || errorMsg.match(/<anonymous>:(\d+):/);
+  if (lineMatch) {
+    const raw = Number.parseInt(lineMatch[1], 10);
+    // new Function wraps user code with 2 header lines in V8 stack traces
+    if (Number.isFinite(raw) && raw > 0) {
+      return Math.max(1, errorMsg.includes('<anonymous>') ? raw - 2 : raw);
+    }
+  }
+  const totalLines = code.split('\n').length;
+  if (/unexpected end of input/i.test(errorMsg)) return totalLines;
+  return null;
+}
+
 export function CodeEditor({
   scripts,
   scriptLanguage = 'hybrid',
@@ -303,6 +405,8 @@ export function CodeEditor({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<AssistantSidebarTab>('ai');
   const [showTopGuide, setShowTopGuide] = useState<boolean>(scriptLanguage === 'kscript');
+  const preRef = useRef<HTMLPreElement | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
 
   const activeScript = scripts.find((s) => s.id === activeId) ?? scripts[0] ?? null;
   const detectedLang = activeScript
@@ -320,6 +424,25 @@ export function CodeEditor({
       setShowTopGuide(true);
     }
   }, [detectedLang, scriptLanguage]);
+
+  // Live debounced syntax check so creators immediately see if their code is valid
+  useEffect(() => {
+    if (!activeScript) {
+      setSyntaxResult(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSyntaxResult(checkScriptSyntax(activeScript.code, scriptLanguage, activeScript.name));
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [activeScript?.id, activeScript?.code, activeScript?.name, scriptLanguage]);
+
+  const errorLine = syntaxResult && !syntaxResult.ok ? extractErrorLine(syntaxResult.error, activeScript?.code || '') : null;
+
+  const highlightedLines = useMemo(() => {
+    const rawLines = (activeScript?.code || '').split('\n');
+    return rawLines.map((line) => highlightCodeLine(line, isKScript));
+  }, [activeScript?.code, isKScript]);
 
   const addScript = (customName?: string, customCode?: string) => {
     const ext = isKScript ? 'kscript' : 'js';
@@ -354,7 +477,6 @@ export function CodeEditor({
     onChange(
       scripts.map((s) => (s.id === activeScript.id ? { ...s, ...patch, updatedAt: Date.now() } : s))
     );
-    setSyntaxResult(null);
   };
 
   const insertCode = (snippet: string) => {
@@ -626,52 +748,110 @@ export function CodeEditor({
 
             {syntaxResult && (
               <div
-                className={`flex items-center gap-2 px-4 py-1.5 text-xs border-b ${
+                className={`flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-xs border-b ${
                   syntaxResult.ok
                     ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
-                    : 'bg-red-500/10 border-red-500/20 text-red-300'
+                    : 'bg-red-500/10 border-red-500/25 text-red-300'
                 }`}
               >
-                {syntaxResult.ok ? (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>ไม่พบข้อผิดพลาดด้านไวยากรณ์ ({isKScript ? 'KoraScript' : 'Safe JS'})</span>
-                  </>
-                ) : (
-                  <>
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{syntaxResult.error}</span>
-                  </>
-                )}
+                <div className="flex items-center gap-2 min-w-0">
+                  {syntaxResult.ok ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>โค้ดถูกต้อง พร้อมใช้งาน ({isKScript ? 'KoraScript' : 'Safe JS'})</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {errorLine ? `บรรทัด ${errorLine}: ` : ''}
+                        {syntaxResult.error}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className="hidden lg:flex items-center gap-2.5 text-[10px] text-slate-400 shrink-0">
+                  <span><span className="inline-block w-2 h-2 rounded-full bg-fuchsia-300 mr-1" />คำสั่ง</span>
+                  <span><span className="inline-block w-2 h-2 rounded-full bg-sky-300 mr-1" />API เกม</span>
+                  <span><span className="inline-block w-2 h-2 rounded-full bg-amber-200 mr-1" />ฟังก์ชัน</span>
+                  <span><span className="inline-block w-2 h-2 rounded-full bg-emerald-300 mr-1" />ข้อความ</span>
+                  <span><span className="inline-block w-2 h-2 rounded-full bg-amber-300 mr-1" />ตัวเลข</span>
+                </div>
               </div>
             )}
 
-            <div className="flex-1 flex overflow-auto bg-[#0f1217] font-mono-num text-[13px] leading-6">
-              <div className="py-3 px-3 text-right text-slate-600 select-none bg-[#11141a] border-r border-[#222833] shrink-0">
-                {Array.from({ length: lineCount }).map((_, idx) => (
-                  <div key={idx}>{idx + 1}</div>
-                ))}
+            <div className="flex-1 flex min-h-0 overflow-hidden bg-[#0f1217] font-mono-num text-[13px] leading-6">
+              <div
+                ref={gutterRef}
+                className="py-3 px-2.5 text-right text-slate-600 select-none bg-[#11141a] border-r border-[#222833] shrink-0 overflow-hidden"
+              >
+                {Array.from({ length: lineCount }).map((_, idx) => {
+                  const ln = idx + 1;
+                  const isErrLine = errorLine === ln;
+                  return (
+                    <div
+                      key={idx}
+                      className={
+                        isErrLine
+                          ? 'text-red-300 font-bold bg-red-500/20 -mx-2.5 px-2.5 rounded-sm'
+                          : ''
+                      }
+                    >
+                      {ln}
+                    </div>
+                  );
+                })}
               </div>
-              <textarea
-                value={activeScript.code}
-                spellCheck={false}
-                onChange={(e) => updateActive({ code: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Tab') {
-                    e.preventDefault();
-                    const el = e.currentTarget;
-                    const start = el.selectionStart;
-                    const end = el.selectionEnd;
-                    const next = el.value.slice(0, start) + '  ' + el.value.slice(end);
-                    updateActive({ code: next });
-                    requestAnimationFrame(() => {
-                      el.selectionStart = start + 2;
-                      el.selectionEnd = start + 2;
-                    });
-                  }
-                }}
-                className="flex-1 p-3 bg-transparent text-slate-100 outline-none resize-none min-w-0 w-full"
-              />
+              <div className="relative flex-1 min-w-0 min-h-0 overflow-hidden">
+                <pre
+                  ref={preRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 m-0 p-3 overflow-hidden whitespace-pre font-mono-num text-[13px] leading-6"
+                >
+                  {highlightedLines.map((lineNodes, idx) => {
+                    const isErrLine = errorLine === idx + 1;
+                    return (
+                      <div
+                        key={idx}
+                        className={isErrLine ? 'bg-red-500/18 -mx-3 px-3 ring-1 ring-inset ring-red-500/40' : ''}
+                      >
+                        {lineNodes}
+                      </div>
+                    );
+                  })}
+                </pre>
+                <textarea
+                  value={activeScript.code}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  onScroll={(e) => {
+                    if (preRef.current) {
+                      preRef.current.scrollTop = e.currentTarget.scrollTop;
+                      preRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                    }
+                    if (gutterRef.current) {
+                      gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                    }
+                  }}
+                  onChange={(e) => updateActive({ code: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Tab') {
+                      e.preventDefault();
+                      const el = e.currentTarget;
+                      const start = el.selectionStart;
+                      const end = el.selectionEnd;
+                      const next = el.value.slice(0, start) + '  ' + el.value.slice(end);
+                      updateActive({ code: next });
+                      requestAnimationFrame(() => {
+                        el.selectionStart = start + 2;
+                        el.selectionEnd = start + 2;
+                      });
+                    }
+                  }}
+                  className="relative z-10 w-full h-full p-3 bg-transparent text-transparent caret-white selection:bg-sky-500/35 outline-none resize-none whitespace-pre overflow-auto font-mono-num text-[13px] leading-6"
+                />
+              </div>
             </div>
           </>
         )}

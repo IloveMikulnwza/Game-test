@@ -591,7 +591,7 @@ function getPantsPatternTexture(
  * Builds a soft radial light-glow CanvasTexture for pre-baked static light decals.
  */
 export function createBakedLightTexture(colorHex: string): THREE.CanvasTexture {
-  const size = 128;
+  const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -600,12 +600,47 @@ export function createBakedLightTexture(colorHex: string): THREE.CanvasTexture {
   const r = Math.round(col.r * 255);
   const g = Math.round(col.g * 255);
   const b = Math.round(col.b * 255);
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.62)`);
-  grad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, 0.24)`);
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.78)`);
+  grad.addColorStop(0.28, `rgba(${r}, ${g}, ${b}, 0.48)`);
+  grad.addColorStop(0.62, `rgba(${r}, ${g}, ${b}, 0.16)`);
   grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Builds a crisp rectangular contact ambient-occlusion shadow texture for baked stationary objects.
+ */
+export function createBakedContactAOTexture(strength = 0.62): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+  const pad = 16;
+  const steps = 14;
+  for (let i = 0; i < steps; i++) {
+    const t = i / (steps - 1);
+    const inset = pad * (1 - t);
+    const rad = Math.max(2, (1 - t) * 18);
+    const alpha = Math.pow(t, 1.85) * (strength / (steps * 0.34));
+    ctx.fillStyle = `rgba(4, 7, 14, ${Math.min(0.45, alpha).toFixed(4)})`;
+    const x = inset;
+    const y = inset;
+    const w = size - inset * 2;
+    const h = size - inset * 2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, rad);
+    ctx.fill();
+  }
+  // Crisp inner footprint seam
+  ctx.fillStyle = `rgba(2, 4, 10, ${Math.min(0.75, strength * 0.65).toFixed(3)})`;
+  ctx.fillRect(pad + 6, pad + 6, size - (pad + 6) * 2, size - (pad + 6) * 2);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -678,6 +713,7 @@ export function createPlayerAvatar(
     color: outfit.skinColor,
     roughness: 0.62,
     metalness: 0.02,
+    shadowSide: THREE.FrontSide,
   });
 
   const shirtMat = has2DShirt
@@ -686,6 +722,7 @@ export function createPlayerAvatar(
         map: shirtMap || undefined,
         roughness: outfit.shirtPattern === 'armor' ? 0.28 : 0.6,
         metalness: outfit.shirtPattern === 'armor' ? 0.42 : 0.03,
+        shadowSide: THREE.FrontSide,
       })
     : skinMat;
 
@@ -695,6 +732,7 @@ export function createPlayerAvatar(
         map: hasCustomShirt2d && shirtMap ? shirtMap : undefined,
         roughness: 0.6,
         metalness: 0.03,
+        shadowSide: THREE.FrontSide,
       })
     : skinMat;
 
@@ -704,6 +742,7 @@ export function createPlayerAvatar(
         map: pantsMap || undefined,
         roughness: pants2DPattern === 'armor' ? 0.3 : 0.62,
         metalness: pants2DPattern === 'armor' ? 0.38 : 0.03,
+        shadowSide: THREE.FrontSide,
       })
     : skinMat;
 
@@ -736,6 +775,7 @@ export function createPlayerAvatar(
         polygonOffset: true,
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
+        shadowSide: THREE.DoubleSide,
       });
     });
   };
@@ -931,8 +971,8 @@ export function createPlayerAvatar(
     }
   };
 
-  // Classic R6 legs: 1x2x1 flush under torso with subtle Blender-style bevel (pivot at hip Y = 2*S = 1.0)
-  const legGeo = new RoundedBoxGeometry(0.985 * S, 1.985 * S, 0.985 * S, 3, 0.05 * S);
+  // Classic R6 legs: 1x2x1 flush down to Y=0 with crisp bevel so leg shadows never detach from the feet
+  const legGeo = new RoundedBoxGeometry(0.99 * S, 2.02 * S, 0.99 * S, 3, 0.025 * S);
 
   const buildLeg = (
     sideX: number,
@@ -948,17 +988,27 @@ export function createPlayerAvatar(
     // Skin base under detailed per-face pants (or cropped pants) so transparent pixels show real skin
     const baseMat = hasDetailedFaces || effectivePantLenMode !== 'full' ? skinMat : pantsMat;
     const leg = new THREE.Mesh(legGeo, baseMat);
-    leg.position.y = -1.0 * S;
+    leg.position.y = -1.005 * S;
     leg.castShadow = true;
     leg.receiveShadow = true;
     pivot.add(leg);
+
+    // Flush flat sole pad inside the rounded foot base so the shadow attaches continuously right at Y=0
+    const solePad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95 * S, 0.08 * S, 0.95 * S),
+      effectivePantLenMode === 'full' ? pantsMat : baseMat
+    );
+    solePad.position.y = -1.965 * S;
+    solePad.castShadow = true;
+    solePad.receiveShadow = true;
+    pivot.add(solePad);
 
     const pantH =
       effectivePantLenMode === 'short'
         ? 0.96 * S
         : effectivePantLenMode === 'knee'
         ? 1.38 * S
-        : 1.99 * S;
+        : 2.01 * S;
     const pantCenterY = -pantH * 0.5;
 
     if (hasDetailedFaces) {
@@ -1537,14 +1587,23 @@ export function createPlayerAvatar(
     hasDetailedRightArm
   );
 
-  // Classic R6 seamless LatheGeometry rounded-cylinder head sitting snug on torso top Y=4.0*S
+  // Classic R6 seamless LatheGeometry rounded-cylinder head seated solidly on torso top Y=4.0*S with neck connector
   const headGroup = new THREE.Group();
-  headGroup.position.set(0, 4.51 * S, 0);
+  headGroup.position.set(0, 4.46 * S, 0);
 
   const headGeo = createClassicR6HeadGeometry(0.55 * S, 1.04 * S, 32);
   const head = new THREE.Mesh(headGeo, skinMat);
   head.castShadow = true;
   head.receiveShadow = true;
+
+  // Flush skin neck connector eliminating any sky/light gap between the rounded head bottom and torso
+  const neckMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28 * S, 0.34 * S, 0.28 * S, 18),
+    skinMat
+  );
+  neckMesh.position.y = -0.44 * S;
+  neckMesh.castShadow = true;
+  neckMesh.receiveShadow = true;
 
   // Curved face decal hugging the front (-Z) cylindrical surface cleanly at any viewing angle
   const faceArc = Math.PI * 0.48;
@@ -1571,7 +1630,7 @@ export function createPlayerAvatar(
   );
   facePlane.position.set(0, 0.02 * S, 0);
 
-  headGroup.add(head, facePlane);
+  headGroup.add(head, neckMesh, facePlane);
 
   // Optional 3D Headgear / Hat attached to headGroup (หัว)
   if (outfit.hatType !== 'none') {
@@ -1873,7 +1932,13 @@ export function buildSceneObjectGroup(
   group.name = obj.id;
   group.userData = { objectId: obj.id };
 
-  const wantsShadow = obj.castShadow !== false;
+  const isWaterCheckEarly = isWaterObject(obj);
+  const isGlassEarly =
+    !isWaterCheckEarly &&
+    (obj.textureId === 'glass' ||
+      obj.surfacePreset === 'glass' ||
+      (obj.material.opacity < 0.88 && obj.material.metalness < 0.35 && obj.material.roughness < 0.45));
+  const wantsShadow = obj.castShadow !== false && !isGlassEarly;
   const isReal = Boolean(options?.realisticLighting);
   const isSwGl = Boolean(options?.isSoftwareGl);
   const specBoost = Math.max(0.2, options?.specularBoost ?? (isReal ? 1.2 : 1.0));
@@ -1968,11 +2033,13 @@ export function buildSceneObjectGroup(
       obj.surfacePreset === 'glass' ||
       (obj.material.opacity < 0.88 && obj.material.metalness < 0.35 && obj.material.roughness < 0.45));
   const refl = obj.material.reflectance;
+  const isZeroReflectance = refl !== undefined && refl <= 0.01;
   const cc = obj.material.clearcoat;
   const ccr = obj.material.clearcoatRoughness;
   const usePhysicalPbr =
     isReal &&
     !isWater &&
+    !isZeroReflectance &&
     (isGlassSurface ||
       obj.material.metalness >= 0.4 ||
       obj.material.roughness <= 0.38 ||
@@ -1991,47 +2058,66 @@ export function buildSceneObjectGroup(
       specularBoost: specBoost,
     });
   } else if (usePhysicalPbr) {
+    // Glass: default 50% reflectance (0.5), smooth crisp dielectric (non-metallic!), clearly see-through
+    const effectiveGlassRefl = refl !== undefined ? Math.max(0, refl) : 0.5;
     const canTransmit = isGlassSurface && !isSwGl && obj.material.opacity < 0.96;
-    const reflMul = refl !== undefined ? Math.max(0.1, refl) : 1.0;
+    const reflMul = isGlassSurface ? effectiveGlassRefl * 2.0 : refl !== undefined ? Math.max(0, refl) : 1.0;
     const physMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(obj.material.color),
-      roughness: isGlassSurface ? Math.min(0.14, Math.max(0.015, obj.material.roughness)) : obj.material.roughness,
-      metalness: isGlassSurface ? 0.02 : obj.material.metalness,
+      roughness: isGlassSurface ? Math.min(0.08, Math.max(0.015, obj.material.roughness)) : obj.material.roughness,
+      metalness: isGlassSurface ? 0.0 : obj.material.metalness,
       transparent: obj.material.opacity < 0.99 || isGlassSurface,
-      opacity: canTransmit ? Math.max(0.86, obj.material.opacity) : obj.material.opacity,
+      opacity: isGlassSurface
+        ? canTransmit
+          ? THREE.MathUtils.clamp(obj.material.opacity, 0.28, 0.72)
+          : THREE.MathUtils.clamp(obj.material.opacity, 0.25, 0.65)
+        : obj.material.opacity,
       emissive: obj.material.emissive ? new THREE.Color(obj.material.emissive) : new THREE.Color('#000000'),
       emissiveIntensity: obj.material.emissiveIntensity ?? 0,
       ior: isGlassSurface ? 1.52 : 1.48,
-      reflectivity: refl !== undefined ? Math.max(0, Math.min(2.5, refl * 1.35)) : 1.0,
-      clearcoat: cc !== undefined ? Math.max(0, Math.min(1, cc)) : isGlassSurface ? 1.0 : obj.material.roughness <= 0.28 ? 0.85 : 0.35,
-      clearcoatRoughness: ccr !== undefined ? Math.max(0.01, Math.min(1, ccr)) : isGlassSurface ? 0.025 : 0.08,
-      specularIntensity: (isGlassSurface ? 1.35 : 1.15) * specBoost * (0.7 + reflMul * 0.4),
+      reflectivity: isGlassSurface ? Math.max(0, Math.min(1.0, effectiveGlassRefl * 1.1)) : Math.max(0, Math.min(2.0, reflMul)),
+      clearcoat: isGlassSurface
+        ? Math.min(0.95, 0.25 + effectiveGlassRefl * 1.35)
+        : cc !== undefined
+        ? Math.max(0, Math.min(1, cc))
+        : obj.material.roughness <= 0.28
+        ? 0.8
+        : 0.25,
+      clearcoatRoughness: ccr !== undefined ? Math.max(0.01, Math.min(1, ccr)) : isGlassSurface ? 0.02 : 0.08,
+      specularIntensity: isGlassSurface ? Math.min(1.4, 0.95 * reflMul) : 1.15 * specBoost * reflMul,
       specularColor: new THREE.Color('#ffffff'),
-      anisotropy: obj.textureId === 'metal' || obj.material.metalness >= 0.65 ? 0.72 : 0,
-      envMapIntensity: (isGlassSurface ? 2.25 : obj.material.metalness >= 0.5 ? 1.9 : 1.45) * specBoost * (0.75 + reflMul * 0.35),
+      anisotropy: !isGlassSurface && (obj.textureId === 'metal' || obj.material.metalness >= 0.65) ? 0.72 : 0,
+      envMapIntensity: isGlassSurface
+        ? 1.35 * specBoost * (0.2 + effectiveGlassRefl * 1.6)
+        : (obj.material.metalness >= 0.5 ? 1.9 : 1.4) * specBoost * reflMul,
       side: isGlassSurface ? THREE.DoubleSide : THREE.FrontSide,
     });
     if (canTransmit) {
-      physMat.transmission = THREE.MathUtils.clamp(1.0 - obj.material.opacity * 0.55, 0.35, 0.92);
-      physMat.thickness = Math.max(0.35, Math.min(2.0, Math.min(obj.scale[0], obj.scale[2])));
+      physMat.transmission = THREE.MathUtils.clamp(1.0 - obj.material.opacity * 0.62, 0.45, 0.9);
+      physMat.thickness = Math.max(0.15, Math.min(1.2, Math.min(obj.scale[0], obj.scale[2])));
       physMat.attenuationColor = new THREE.Color(obj.material.color);
-      physMat.attenuationDistance = 4.5;
+      physMat.attenuationDistance = 5.5;
     }
     mat = physMat;
   } else {
     mat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(obj.material.color),
-      roughness: obj.material.roughness,
-      metalness: obj.material.metalness,
-      transparent: obj.material.opacity < 0.99,
+      roughness: isZeroReflectance ? Math.max(0.96, obj.material.roughness) : obj.material.roughness,
+      metalness: isZeroReflectance ? 0.0 : isGlassSurface ? 0.0 : obj.material.metalness,
+      transparent: obj.material.opacity < 0.99 || isGlassSurface,
       opacity: obj.material.opacity,
       emissive: obj.material.emissive ? new THREE.Color(obj.material.emissive) : new THREE.Color('#000000'),
       emissiveIntensity: obj.material.emissiveIntensity ?? 0,
-      envMapIntensity:
-        (obj.material.metalness >= 0.5 ? 1.5 : obj.material.roughness <= 0.25 ? 1.25 : 0.95) *
-        (isReal ? specBoost : 1.0) *
-        (refl !== undefined ? 0.65 + refl * 0.7 : 1.0),
+      envMapIntensity: isZeroReflectance
+        ? 0.0
+        : (obj.material.metalness >= 0.5 ? 1.75 : obj.material.roughness <= 0.25 ? 1.3 : 0.95) *
+          (isReal ? specBoost : 1.05) *
+          (refl !== undefined ? Math.max(0, refl) : 1.0),
+      side: isGlassSurface ? THREE.DoubleSide : THREE.FrontSide,
     });
+  }
+  if (!isWater && !isGlassSurface && obj.material.opacity >= 0.95) {
+    mat.shadowSide = THREE.FrontSide;
   }
 
   const cutters = options?.cutters;
@@ -2382,30 +2468,100 @@ export function buildSceneObjectGroup(
     if (castShadow) {
       realLight.castShadow = true;
       if (realLight instanceof THREE.DirectionalLight) {
-        const sd = 22;
+        const sd = 16;
         realLight.shadow.mapSize.set(1024, 1024);
-        realLight.shadow.camera.near = 0.2;
-        realLight.shadow.camera.far = 90;
+        realLight.shadow.camera.near = 0.5;
+        realLight.shadow.camera.far = 65;
         realLight.shadow.camera.left = -sd;
         realLight.shadow.camera.right = sd;
         realLight.shadow.camera.top = sd;
         realLight.shadow.camera.bottom = -sd;
-        realLight.shadow.bias = -0.0005;
-        realLight.shadow.normalBias = 0.02;
+        realLight.shadow.bias = -0.00045;
+        realLight.shadow.normalBias = 0.035;
+        realLight.shadow.radius = 1.15;
       } else if (realLight instanceof THREE.SpotLight) {
         realLight.shadow.mapSize.set(1024, 1024);
-        realLight.shadow.camera.near = 0.2;
+        realLight.shadow.camera.near = 0.25;
         realLight.shadow.camera.far = Math.max(6, range || 32);
-        realLight.shadow.bias = -0.0005;
-        realLight.shadow.normalBias = 0.025;
+        realLight.shadow.bias = -0.0004;
+        realLight.shadow.normalBias = 0.028;
+        realLight.shadow.radius = 1.15;
       } else {
-        // PointLight cube shadow map: tight near/far bounds & normalBias for crisp shadows near thin walls
+        // PointLight cube shadow map: compact 512 faces + proper texel-scaled normalBias
         realLight.shadow.mapSize.set(512, 512);
-        realLight.shadow.camera.near = 0.2;
+        realLight.shadow.camera.near = 0.25;
         realLight.shadow.camera.far = Math.max(6, range || 32);
-        realLight.shadow.bias = -0.0025;
-        realLight.shadow.normalBias = 0.04;
+        realLight.shadow.bias = -0.0006;
+        realLight.shadow.normalBias = 0.045;
       }
+    }
+
+    // Soft additive volumetric light beam cone for spot/directional lights (hidden during reflections)
+    if (!isSwGl && (kind === 'spot' || kind === 'directional') && intensity > 0.5) {
+      const beamLen = Math.min(24, Math.max(4, (range || 18) * 0.62));
+      const angleDeg = kind === 'spot' ? Math.max(8, Math.min(68, obj.lightAngle ?? 38)) : 24;
+      const beamRad = Math.tan(THREE.MathUtils.degToRad(angleDeg)) * beamLen;
+      const beamGeo = new THREE.ConeGeometry(beamRad, beamLen, 20, 1, true);
+      beamGeo.translate(0, -beamLen * 0.5, 0);
+      const beamMat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+          uColor: { value: lightColor.clone() },
+          uOpacity: { value: Math.min(0.18, 0.045 + intensity * 0.003) },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+          void main() {
+            vUv = uv;
+            vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+            vViewPos = -mvPos.xyz;
+            vNormalView = normalize(normalMatrix * normal);
+            gl_Position = projectionMatrix * mvPos;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          varying vec2 vUv;
+          varying vec3 vNormalView;
+          varying vec3 vViewPos;
+          void main() {
+            vec3 viewDir = normalize(vViewPos);
+            float edge = pow(abs(dot(vNormalView, viewDir)), 1.6);
+            float heightFade = smoothstep(0.0, 0.72, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
+            float alpha = uOpacity * edge * heightFade;
+            gl_FragColor = vec4(uColor, alpha);
+          }
+        `,
+      });
+      const beamMesh = new THREE.Mesh(beamGeo, beamMat);
+      beamMesh.userData.isVolumetricRay = true;
+      beamMesh.raycast = () => {};
+      beamMesh.renderOrder = 2;
+      group.add(beamMesh);
+    }
+
+    // Cubemap-only emissive core so metallic parts reflect placed lights cleanly without showing orbs in main camera
+    if (intensity > 0.08) {
+      const glowScale = Math.min(2.6, 0.95 + Math.sqrt(intensity) * 0.18);
+      const coreMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.32, 12, 10),
+        new THREE.MeshBasicMaterial({
+          color: lightColor.clone().multiplyScalar(glowScale),
+          toneMapped: false,
+        })
+      );
+      coreMesh.visible = false;
+      coreMesh.castShadow = false;
+      coreMesh.receiveShadow = false;
+      coreMesh.raycast = () => {};
+      coreMesh.userData = { objectId: obj.id, isReflectionLightCore: true };
+      group.add(coreMesh);
     }
 
     // Studio Editor only: lightweight wireframe handle + invisible pick sphere (zero model in Play Mode)

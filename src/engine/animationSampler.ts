@@ -76,6 +76,34 @@ function lerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
 
+const _sortedBoneCache = new WeakMap<
+  AnimationKeyframe[],
+  { len: number; byBone: Map<string, AnimationKeyframe[]> }
+>();
+
+function getSortedTracksForClip(clip: AnimationClip): Map<string, AnimationKeyframe[]> {
+  const kfs = clip.keyframes;
+  const cached = _sortedBoneCache.get(kfs);
+  if (cached && cached.len === kfs.length) {
+    return cached.byBone;
+  }
+  const byBone = new Map<string, AnimationKeyframe[]>();
+  for (let i = 0; i < kfs.length; i++) {
+    const kf = kfs[i];
+    let arr = byBone.get(kf.boneId);
+    if (!arr) {
+      arr = [];
+      byBone.set(kf.boneId, arr);
+    }
+    arr.push(kf);
+  }
+  for (const list of byBone.values()) {
+    list.sort((a, b) => a.time - b.time);
+  }
+  _sortedBoneCache.set(kfs, { len: kfs.length, byBone });
+  return byBone;
+}
+
 /**
  * Samples an AnimationClip at a given playback time and returns a map of
  * boneId -> interpolated local rotation, positionOffset, and scale.
@@ -89,18 +117,9 @@ export function sampleAnimationClipPose(
   const dur = Math.max(0.05, clip.duration || 1);
   const t = clip.loop ? ((timeSec % dur) + dur) % dur : Math.max(0, Math.min(dur, timeSec));
 
-  const byBone = new Map<string, AnimationKeyframe[]>();
-  for (const kf of clip.keyframes) {
-    let arr = byBone.get(kf.boneId);
-    if (!arr) {
-      arr = [];
-      byBone.set(kf.boneId, arr);
-    }
-    arr.push(kf);
-  }
+  const byBone = getSortedTracksForClip(clip);
 
   for (const [boneId, list] of byBone.entries()) {
-    list.sort((a, b) => a.time - b.time);
     if (list.length === 1 || t <= list[0].time) {
       const first = list[0];
       result[boneId] = {

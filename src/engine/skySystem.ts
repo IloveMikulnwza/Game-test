@@ -31,6 +31,10 @@ export interface ResolvedLighting {
   volumetricFog: boolean;
   volumetricDensity: number;
   volumetricColor: string;
+  godRaysEnabled: boolean;
+  godRaysIntensity: number;
+  godRaysThreshold: number;
+  godRaysDustMotes: boolean;
   lightColorTint: string;
   ambientTint: string;
   shadowEnabled: boolean;
@@ -64,6 +68,10 @@ export interface SkyPresetDefinition
     | 'volumetricFog'
     | 'volumetricDensity'
     | 'volumetricColor'
+    | 'godRaysEnabled'
+    | 'godRaysIntensity'
+    | 'godRaysThreshold'
+    | 'godRaysDustMotes'
     | 'lightColorTint'
     | 'ambientTint'
     | 'rimEnabled'
@@ -290,14 +298,18 @@ export function resolveLightingFromSettings(l: LightingSettings): ResolvedLighti
     volumetricFog: l.volumetricFog ?? isReal,
     volumetricDensity: l.volumetricDensity ?? (isReal ? 0.35 : 0),
     volumetricColor: l.volumetricColor ?? l.fogColor ?? base.skyHorizonColor,
+    godRaysEnabled: l.godRaysEnabled ?? true,
+    godRaysIntensity: l.godRaysIntensity ?? (isReal ? 0.55 : 0.38),
+    godRaysThreshold: l.godRaysThreshold ?? 2.0,
+    godRaysDustMotes: l.godRaysDustMotes ?? true,
     lightColorTint: lightTintHex,
     ambientTint: ambientTintHex,
     shadowEnabled: l.shadowEnabled !== false,
-    shadowSoftness: l.shadowSoftness ?? (isReal ? 1.45 : 1.8),
+    shadowSoftness: l.shadowSoftness ?? (isReal ? 1.15 : 1.25),
     shadowMapResolution: l.shadowMapResolution ?? (isReal ? 2048 : 1024),
-    shadowBias: l.shadowBias ?? (isReal ? -0.00018 : -0.0004),
-    shadowNormalBias: l.shadowNormalBias ?? (isReal ? 0.014 : 0.02),
-    shadowDistance: l.shadowDistance ?? (isReal ? 32 : 24),
+    shadowBias: l.shadowBias ?? -0.00045,
+    shadowNormalBias: l.shadowNormalBias ?? 0.028,
+    shadowDistance: l.shadowDistance ?? (isReal ? 14 : 13),
     toneMappingMode: l.toneMappingMode ?? 'aces',
     contrast: l.contrast ?? (isReal ? 1.06 : 1.0),
     saturation: l.saturation ?? (isReal ? 1.08 : 1.0),
@@ -310,7 +322,11 @@ export function resolveLightingFromSettings(l: LightingSettings): ResolvedLighti
 /**
  * Converts Roblox-style ClockTime (0..24) + Azimuth (deg) to a normalized sun/moon direction vector.
  */
-export function computeSunDirection(clockTime: number, sunAzimuthDeg: number): THREE.Vector3 {
+export function computeSunDirection(
+  clockTime: number,
+  sunAzimuthDeg: number,
+  out?: THREE.Vector3
+): THREE.Vector3 {
   const t = ((clockTime % 24) + 24) % 24;
   // 6:00 = sunrise (0 deg), 12:00 = zenith (90 deg), 18:00 = sunset (180 deg)
   const elevAngle = ((t - 6) / 12) * Math.PI;
@@ -319,7 +335,7 @@ export function computeSunDirection(clockTime: number, sunAzimuthDeg: number): T
   const y = sinE >= -0.05 ? Math.max(0.08, sinE) : Math.max(0.28, -sinE * 0.65);
   const horiz = Math.sqrt(Math.max(0.02, 1 - y * y));
   const az = ((sunAzimuthDeg ?? 42) * Math.PI) / 180;
-  return new THREE.Vector3(Math.cos(az) * horiz, y, Math.sin(az) * horiz).normalize();
+  return (out ?? new THREE.Vector3()).set(Math.cos(az) * horiz, y, Math.sin(az) * horiz).normalize();
 }
 
 const SKY_VERTEX_SHADER = /* glsl */ `
