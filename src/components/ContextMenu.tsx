@@ -43,6 +43,7 @@ interface ContextMenuProps {
   onAddEffect: (id: string, effectType: PartEffectType) => void;
   onLinkToNode: (obj: SceneObject) => void;
   onAddScript: (obj: SceneObject) => void;
+  onQuickAdd?: (type: 'block' | 'sphere' | 'light' | 'spawn') => void;
 }
 
 type SubMenu = 'none' | 'texture' | 'decal' | 'sound' | 'effect';
@@ -84,6 +85,7 @@ export function ContextMenu({
   onAddEffect,
   onLinkToNode,
   onAddScript,
+  onQuickAdd,
 }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [subMenu, setSubMenu] = useState<SubMenu>('none');
@@ -120,7 +122,82 @@ export function ContextMenu({
     };
   }, [x, y, subMenu]);
 
-  if (!object) return null;
+  if (!object) {
+    if (!hasClipboard && !onQuickAdd) return null;
+    return (
+      <div
+        ref={menuRef}
+        style={{ left: pos.left, top: pos.top }}
+        onContextMenu={(e) => e.preventDefault()}
+        className="fixed z-[120] w-[236px] rounded-lg bg-[#14171d] border border-[#2d3544] shadow-2xl text-xs text-slate-200 select-none py-1.5 px-1.5 space-y-0.5"
+      >
+        <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-sky-400 border-b border-[#252b38] mb-1">
+          Studio Actions
+        </div>
+        {hasClipboard && (
+          <button
+            type="button"
+            onClick={() => {
+              onPaste();
+              onClose();
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-[#232936] text-left cursor-pointer text-sky-200"
+          >
+            <Clipboard className="w-3.5 h-3.5" />
+            <span>วางวัตถุ (Paste)</span>
+          </button>
+        )}
+        {onQuickAdd && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                onQuickAdd('block');
+                onClose();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-[#232936] text-left cursor-pointer"
+            >
+              <Box className="w-3.5 h-3.5 text-sky-400" />
+              <span>+ เพิ่ม Part (Block)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onQuickAdd('sphere');
+                onClose();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-[#232936] text-left cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+              <span>+ เพิ่ม Sphere</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onQuickAdd('light');
+                onClose();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-[#232936] text-left cursor-pointer"
+            >
+              <Flame className="w-3.5 h-3.5 text-amber-400" />
+              <span>+ เพิ่ม Light (แสง)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onQuickAdd('spawn');
+                onClose();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-[#232936] text-left cursor-pointer"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-emerald-400" />
+              <span>+ เพิ่มจุดเกิด (Spawn)</span>
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

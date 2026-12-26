@@ -609,6 +609,11 @@ export function AnimationsStudio({
   );
   const presetBtnRef = useRef<HTMLButtonElement>(null);
   const [presetMenuPos, setPresetMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [animContextMenu, setAnimContextMenu] = useState<{
+    boneId: string | null;
+    x: number;
+    y: number;
+  } | null>(null);
 
   useEffect(() => {
     const onWinResize = () => {
@@ -1191,14 +1196,67 @@ export function AnimationsStudio({
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downPt: { x: number; y: number } | null = null;
+    let longPressTimer: number | null = null;
+    let longPressTriggered = false;
+    let contextDownPt = { x: 0, y: 0 };
+
+    const clearLongPress = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    const openBoneContextAt = (clientX: number, clientY: number) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(rig.group.children, true);
+      let pickedBone: string | null = null;
+      for (const hit of hits) {
+        const bId = hit.object.userData?.boneId as string | undefined;
+        if (bId) {
+          pickedBone = bId;
+          setSelectedBoneId(bId);
+          break;
+        }
+      }
+      setAnimContextMenu({ boneId: pickedBone, x: clientX, y: clientY });
+    };
+
     const onPointerDown = (ev: PointerEvent) => {
+      contextDownPt = { x: ev.clientX, y: ev.clientY };
+      longPressTriggered = false;
+      clearLongPress();
       if (draggingGizmoRef.current || tc.axis !== null) {
         downPt = null;
         return;
       }
+      if (ev.pointerType === 'touch' && ev.button === 0) {
+        const cx = ev.clientX;
+        const cy = ev.clientY;
+        longPressTimer = window.setTimeout(() => {
+          longPressTimer = null;
+          if (!draggingGizmoRef.current) {
+            longPressTriggered = true;
+            openBoneContextAt(cx, cy);
+          }
+        }, 440);
+      }
       downPt = { x: ev.clientX, y: ev.clientY };
     };
+    const onPointerMove = (ev: PointerEvent) => {
+      if (longPressTimer !== null && Math.hypot(ev.clientX - contextDownPt.x, ev.clientY - contextDownPt.y) > 10) {
+        clearLongPress();
+      }
+    };
     const onPointerUp = (ev: PointerEvent) => {
+      clearLongPress();
+      if (longPressTriggered || ev.button === 2) {
+        downPt = null;
+        return;
+      }
       if (!downPt || draggingGizmoRef.current || tc.axis !== null) {
         downPt = null;
         return;
@@ -1219,8 +1277,17 @@ export function AnimationsStudio({
         }
       }
     };
+    const onContextMenu = (ev: MouseEvent) => {
+      ev.preventDefault();
+      clearLongPress();
+      const dist = Math.hypot(ev.clientX - contextDownPt.x, ev.clientY - contextDownPt.y);
+      if (dist > 8) return;
+      openBoneContextAt(ev.clientX, ev.clientY);
+    };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('contextmenu', onContextMenu);
 
     const applyRigPose = (bMap: Map<string, THREE.Object3D>, clip: AnimationClip, t: number) => {
       for (const [bId, bObj] of bMap.entries()) {
@@ -1495,8 +1562,11 @@ export function AnimationsStudio({
         kfDragRafRef.current = null;
       }
       ro.disconnect();
+      clearLongPress();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       tc.removeEventListener('dragging-changed', handleDraggingChanged as never);
       tc.removeEventListener('objectChange', handleObjectChange);
       tc.dispose();
@@ -3370,6 +3440,48 @@ export function AnimationsStudio({
             </div>
           </div>
         </div>
+      )}
+      {animContextMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-[125]"
+            onClick={() => setAnimContextMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setAnimContextMenu(null);
+            }}
+          />
+          <div
+            style={{
+              left: Math.max(8, Math.min(animContextMenu.x, (typeof window !== 'undefined' ? window.innerWidth : 1280) - 228)),
+              top: Math.max(8, Math.min(animContextMenu.y, (typeof window !== 'undefined' ? window.innerHeight : 720) - 260)),
+            }}
+            onContextMenu={(e) => e.preventDefault()}
+            className="fixed z-[130] w-[220px] rounded-xl bg-[#222327] border border-[#3e4047] shadow-2xl text-xs text-slate-200 p-1.5 space-y-0.5 select-none"
+          >
+            <div className="px-2.5 py-1 text-[10px] font-bold text-[#f59e0b] border-b border-[#34363c] mb-1 truncate">
+              {animContextMenu.boneId ? `กระดูก: ${animContextMenu.boneId}` : 'Animations Studio'}
+            </div>
+            <button type="button" onClick={() => { handleInsertKeyBone(); setAnimContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#32343b] cursor-pointer">
+              + เพิ่มคีย์เฟรมกระดูกนี้ (Key)
+            </button>
+            <button type="button" onClick={() => { handleKeyAllBones(); setAnimContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#32343b] cursor-pointer">
+              Key ทุกกระดูก (Key All)
+            </button>
+            <button type="button" onClick={() => { handleMirrorPose(); setAnimContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#32343b] cursor-pointer">
+              สมมาตรท่าซ้าย ↔ ขวา (Mirror)
+            </button>
+            <button type="button" onClick={() => { handleCopyPose(); setAnimContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#32343b] cursor-pointer">
+              คัดลอกท่าปัจจุบัน (Copy Pose)
+            </button>
+            <button type="button" onClick={() => { handlePastePose(false); setAnimContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#32343b] cursor-pointer">
+              วางท่า (Paste Pose)
+            </button>
+            <button type="button" onClick={() => { handleResetAllBones(); setAnimContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer">
+              รีเซ็ตท่ากระดูกทั้งหมด
+            </button>
+          </div>
+        </>
       )}
     </div>
   );

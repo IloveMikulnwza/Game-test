@@ -309,8 +309,14 @@ export function AdvanceModelingStudio({
   onToast,
 }: AdvanceModelingStudioProps) {
   const [project, setProject] = useState<ModelingProject>(() =>
-    createStarterModelingProject('anime_base')
+    createStarterModelingProject('blank')
   );
+  const [modelContextMenu, setModelContextMenu] = useState<{
+    partId: string | null;
+    x: number;
+    y: number;
+  } | null>(null);
+  const outlinerHoldTimerRef = useRef<number | null>(null);
   const [presets, setPresets] = useState<ModelingProject[]>([]);
   const [spawnLibrary, setSpawnLibrary] = useState<SpawnableModelRecord[]>([]);
   const [localProjects, setLocalProjects] = useState<LocalProjectSummary[]>([]);
@@ -1588,7 +1594,42 @@ export function AdvanceModelingStudio({
       tex.needsUpdate = true;
     };
 
+    let longPressTimer: number | null = null;
+    let longPressTriggered = false;
+    let contextDownPt = { x: 0, y: 0 };
+
+    const clearLongPress = () => {
+      if (longPressTimer !== null) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    const openModelingContextAt = (clientX: number, clientY: number) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const mHits = raycaster.intersectObjects(modelRoot.children, false);
+      let hitPartId: string | null = null;
+      for (const h of mHits) {
+        const pId = h.object.userData?.partId as string | undefined;
+        if (pId) {
+          hitPartId = pId;
+          break;
+        }
+      }
+      if (hitPartId) {
+        selectPart(hitPartId, false);
+      }
+      setModelContextMenu({ partId: hitPartId, x: clientX, y: clientY });
+    };
+
     const onPointerDown = (ev: PointerEvent) => {
+      contextDownPt = { x: ev.clientX, y: ev.clientY };
+      longPressTriggered = false;
+      clearLongPress();
+
       if (draggingGizmoRef.current || tc.axis !== null) return;
       if (modeRef.current === 'sculpt') {
         const pId = selectedPartIdRef.current;
@@ -1634,10 +1675,24 @@ export function AdvanceModelingStudio({
           }
         }
       }
+      if (ev.pointerType === 'touch' && ev.button === 0 && modeRef.current !== 'sculpt' && modeRef.current !== 'weight' && modeRef.current !== 'paint') {
+        const cx = ev.clientX;
+        const cy = ev.clientY;
+        longPressTimer = window.setTimeout(() => {
+          longPressTimer = null;
+          if (!draggingGizmoRef.current) {
+            longPressTriggered = true;
+            openModelingContextAt(cx, cy);
+          }
+        }, 440);
+      }
       downPt = { x: ev.clientX, y: ev.clientY };
     };
 
     const onPointerMove = (ev: PointerEvent) => {
+      if (longPressTimer !== null && Math.hypot(ev.clientX - contextDownPt.x, ev.clientY - contextDownPt.y) > 10) {
+        clearLongPress();
+      }
       if (modeRef.current === 'sculpt') {
         handleSculptStroke(ev, false);
       } else if (modeRef.current === 'weight') {
@@ -1650,6 +1705,7 @@ export function AdvanceModelingStudio({
     };
 
     const onPointerUp = (ev: PointerEvent) => {
+      clearLongPress();
       if (sculptingRef.current) {
         sculptingRef.current = false;
         lastSculptLocalRef.current = null;
@@ -1686,6 +1742,10 @@ export function AdvanceModelingStudio({
             parts: prev.parts.map((pt) => (pt.id === pId ? { ...pt, textureDataUrl: url } : pt)),
           }));
         }
+        return;
+      }
+      if (longPressTriggered || ev.button === 2) {
+        downPt = null;
         return;
       }
       if (!downPt || draggingGizmoRef.current || tc.axis !== null) {
@@ -1729,8 +1789,17 @@ export function AdvanceModelingStudio({
       }
     };
 
+    const onContextMenu = (ev: MouseEvent) => {
+      ev.preventDefault();
+      clearLongPress();
+      const dist = Math.hypot(ev.clientX - contextDownPt.x, ev.clientY - contextDownPt.y);
+      if (dist > 8) return; // Keep right-click drag OrbitControls pan smooth
+      openModelingContextAt(ev.clientX, ev.clientY);
+    };
+
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('pointerup', onPointerUp);
 
     let rafId = 0;
@@ -1820,8 +1889,10 @@ export function AdvanceModelingStudio({
     return () => {
       window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      clearLongPress();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('pointerup', onPointerUp);
       tc.removeEventListener('dragging-changed', onDraggingChanged as never);
       tc.removeEventListener('objectChange', onObjectChange);
@@ -2368,6 +2439,36 @@ export function AdvanceModelingStudio({
       <div
         key={pt.id}
         onClick={(e) => selectPart(pt.id, e.shiftKey || e.ctrlKey || e.metaKey || multiSelectMode)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          selectPart(pt.id, false);
+          setModelContextMenu({ partId: pt.id, x: e.clientX, y: e.clientY });
+        }}
+        onTouchStart={(e) => {
+          if (e.touches.length !== 1) return;
+          const t0 = e.touches[0];
+          const cx = t0.clientX;
+          const cy = t0.clientY;
+          if (outlinerHoldTimerRef.current) window.clearTimeout(outlinerHoldTimerRef.current);
+          outlinerHoldTimerRef.current = window.setTimeout(() => {
+            outlinerHoldTimerRef.current = null;
+            selectPart(pt.id, false);
+            setModelContextMenu({ partId: pt.id, x: cx, y: cy });
+          }, 440);
+        }}
+        onTouchMove={() => {
+          if (outlinerHoldTimerRef.current) {
+            window.clearTimeout(outlinerHoldTimerRef.current);
+            outlinerHoldTimerRef.current = null;
+          }
+        }}
+        onTouchEnd={() => {
+          if (outlinerHoldTimerRef.current) {
+            window.clearTimeout(outlinerHoldTimerRef.current);
+            outlinerHoldTimerRef.current = null;
+          }
+        }}
         className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border cursor-pointer ${indent ? 'ml-3' : ''} ${
           isPrimary
             ? 'bg-[#00a2ff]/22 border-[#00a2ff] text-white'
@@ -2411,37 +2512,22 @@ export function AdvanceModelingStudio({
 
   const renderPartTools = () => (
     <div className="space-y-3 text-xs">
-      {/* Starter Templates */}
-      <div>
-        <div className="text-[10px] font-bold uppercase tracking-wider text-[#00a2ff] mb-1.5">
-          แม่แบบเริ่มต้น (Templates)
-        </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          {[
-            { id: 'anime_base', label: 'Anime + R15' },
-            { id: 'r6_hero', label: 'R6 Hero + Cape' },
-            { id: 'hair_pack', label: 'ทรงผมอนิเมะ' },
-            { id: 'sword_set', label: 'ดาบ / อาวุธ' },
-            { id: 'blank', label: 'กระดานเปล่า' },
-          ].map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => {
-                const next = createStarterModelingProject(tpl.id as 'blank');
-                pushUndo();
-                setProject(next);
-                selectPart(next.parts[0]?.id || '', false);
-                setSelectedBoneId(next.bones[0]?.id || null);
-                onToast(`โหลดแม่แบบ "${tpl.label}" แล้ว`);
-              }}
-              className="px-2 py-1.5 rounded-lg bg-[#0d111a] border border-[#1c2230] hover:border-[#00a2ff] text-[11px] text-slate-200 cursor-pointer text-left truncate"
-            >
-              {tpl.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      {/* Clean Workspace Reset (no low-quality starter presets) */}
+      <button
+        type="button"
+        onClick={() => {
+          const next = createStarterModelingProject('blank');
+          pushUndo();
+          setProject(next);
+          selectPart(next.parts[0]?.id || '', false);
+          setSelectedBoneId(next.bones[0]?.id || null);
+          onToast('เปิดกระดานใหม่ (Base Cube) แล้ว');
+        }}
+        className="w-full px-2.5 py-1.5 rounded-lg bg-[#0d111a] border border-[#1c2230] hover:border-[#00a2ff] text-[11px] font-semibold text-slate-200 cursor-pointer flex items-center justify-center gap-1.5"
+      >
+        <Plus className="w-3.5 h-3.5 text-[#00a2ff]" />
+        เริ่มใหม่ (กระดานเปล่า / Base Cube)
+      </button>
 
       {/* Add Primitives (25+ meshes) */}
       <div className="space-y-1.5">
@@ -3682,7 +3768,7 @@ export function AdvanceModelingStudio({
       <div className="grid grid-cols-2 gap-1.5">
         {(
           [
-            ['r15_anime', 'R15 Anime'],
+            ['r15_anime', 'R15 Humanoid'],
             ['r6_balanced', 'R6 Balanced'],
             ['prop_single', 'Prop / Weapon'],
             ['none', 'ไม่มีกระดูก'],
@@ -4771,6 +4857,95 @@ export function AdvanceModelingStudio({
             );
           })}
         </nav>
+      )}
+      {/* Unified Studio Right-Click / Long-Press Context Menu */}
+      {modelContextMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-[125]"
+            onClick={() => setModelContextMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setModelContextMenu(null);
+            }}
+          />
+          <div
+            style={{
+              left: Math.max(8, Math.min(modelContextMenu.x, (typeof window !== 'undefined' ? window.innerWidth : 1280) - 246)),
+              top: Math.max(8, Math.min(modelContextMenu.y, (typeof window !== 'undefined' ? window.innerHeight : 720) - 360)),
+            }}
+            onContextMenu={(e) => e.preventDefault()}
+            className="fixed z-[130] w-[238px] rounded-xl bg-[#11151e] border border-[#2a3447] shadow-2xl text-xs text-slate-200 p-1.5 space-y-0.5 select-none"
+          >
+            {(() => {
+              const ctxPart = modelContextMenu.partId
+                ? project.parts.find((p) => p.id === modelContextMenu.partId) || null
+                : null;
+              if (!ctxPart) {
+                return (
+                  <>
+                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#00a2ff] border-b border-[#222a3a] mb-1">
+                      Studio Quick Actions
+                    </div>
+                    <button type="button" onClick={() => { handleAddPrimitive('box'); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                      <Plus className="w-3.5 h-3.5 text-[#00a2ff]" /> + เพิ่ม Cube
+                    </button>
+                    <button type="button" onClick={() => { handleAddPrimitive('sphere'); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                      <Plus className="w-3.5 h-3.5 text-cyan-400" /> + เพิ่ม Sphere
+                    </button>
+                    <button type="button" onClick={() => { handleAddCurveHair(); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                      <Spline className="w-3.5 h-3.5 text-purple-400" /> + เพิ่ม Hair Curve
+                    </button>
+                    <button type="button" onClick={() => { snapCameraView('focus'); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                      <Maximize2 className="w-3.5 h-3.5 text-slate-300" /> โฟกัสโมเดล
+                    </button>
+                    <button type="button" onClick={() => { handleRenderPngSnapshot(); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                      <Camera className="w-3.5 h-3.5 text-emerald-400" /> ถ่ายภาพ PNG
+                    </button>
+                  </>
+                );
+              }
+              return (
+                <>
+                  <div className="px-2.5 py-1 text-[10px] font-bold text-[#38bdf8] border-b border-[#222a3a] mb-1 truncate">
+                    {ctxPart.name}
+                  </div>
+                  <button type="button" onClick={() => { selectPart(ctxPart.id, false); snapCameraView('focus'); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                    <Maximize2 className="w-3.5 h-3.5 text-sky-400" /> โฟกัสที่ชิ้นนี้
+                  </button>
+                  <button type="button" onClick={() => { selectPart(ctxPart.id, false); handleDuplicateSelected(false); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                    <Copy className="w-3.5 h-3.5 text-slate-300" /> ทำสำเนา (Duplicate)
+                  </button>
+                  <button type="button" onClick={() => { selectPart(ctxPart.id, false); handleDuplicateSelected(true); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                    <FlipHorizontal2 className="w-3.5 h-3.5 text-pink-400" /> Mirror X (สมมาตร)
+                  </button>
+                  <div className="grid grid-cols-2 gap-1 px-1 py-1 border-y border-[#222a3a] my-0.5 text-[10px]">
+                    <button type="button" onClick={() => { updatePartFn(ctxPart.id, applyMeshSubdivide); setModelContextMenu(null); }} className="py-1 rounded bg-[#182030] hover:bg-[#00a2ff]/25 text-center cursor-pointer">Subdivide</button>
+                    <button type="button" onClick={() => { updatePartFn(ctxPart.id, applyMeshDoubleSubdiv); setModelContextMenu(null); }} className="py-1 rounded bg-[#182030] hover:bg-[#00a2ff]/25 text-center cursor-pointer">2× Subdiv</button>
+                    <button type="button" onClick={() => { updatePartFn(ctxPart.id, (pt) => applyMeshSmooth(pt, 0.35)); setModelContextMenu(null); }} className="py-1 rounded bg-[#182030] hover:bg-[#00a2ff]/25 text-center cursor-pointer">Smooth</button>
+                    <button type="button" onClick={() => { updatePartFn(ctxPart.id, (pt) => applyMeshSolidify(pt, 0.06)); setModelContextMenu(null); }} className="py-1 rounded bg-[#182030] hover:bg-[#00a2ff]/25 text-center cursor-pointer">Solidify</button>
+                  </div>
+                  <button type="button" onClick={() => { selectPart(ctxPart.id, false); setMode('sculpt'); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                    <Paintbrush className="w-3.5 h-3.5 text-[#00a2ff]" /> ปั้น (Sculpt)
+                  </button>
+                  <button type="button" onClick={() => { selectPart(ctxPart.id, false); setMode('paint'); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                    <Palette className="w-3.5 h-3.5 text-cyan-400" /> วาดสีพื้นผิว (Paint)
+                  </button>
+                  <button type="button" onClick={() => { selectPart(ctxPart.id, false); handleAddBoneAtSelectedPart(); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                    <Bone className="w-3.5 h-3.5 text-amber-400" /> สร้างกระดูกแม่ที่นี่
+                  </button>
+                  <button type="button" onClick={() => { updatePart(ctxPart.id, { locked: !ctxPart.locked }); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[#1e2636] cursor-pointer flex items-center gap-2">
+                    {ctxPart.locked ? <Unlock className="w-3.5 h-3.5 text-amber-400" /> : <Lock className="w-3.5 h-3.5 text-slate-400" />}
+                    <span>{ctxPart.locked ? 'ปลดล็อก' : 'ล็อกพาร์ท'}</span>
+                  </button>
+                  <button type="button" onClick={() => { selectPart(ctxPart.id, false); handleDeleteSelected(); setModelContextMenu(null); }} className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-500/20 text-rose-300 cursor-pointer flex items-center gap-2">
+                    <Trash2 className="w-3.5 h-3.5" /> ลบพาร์ท
+                  </button>
+                </>
+              );
+            })()}
+          </div>
+        </>
       )}
     </div>
   );

@@ -1611,6 +1611,15 @@ export default function App() {
     [authToken, authUser, openAccountModal, refreshLocalProjects, showToast]
   );
 
+  // Suppress default browser right-click menu site-wide so desktop right-click always uses studio actions cleanly
+  useEffect(() => {
+    const suppressNativeContextMenu = (ev: MouseEvent) => {
+      ev.preventDefault();
+    };
+    window.addEventListener('contextmenu', suppressNativeContextMenu);
+    return () => window.removeEventListener('contextmenu', suppressNativeContextMenu);
+  }, []);
+
   // Direct Web Invite Link (#kbg=... for GitHub Pages / ?play=<gameId> for server) auto-launch
   const handledQueryRef = useRef(false);
   useEffect(() => {
@@ -5340,6 +5349,7 @@ export default function App() {
           onAddEffect={handleContextAddEffect}
           onLinkToNode={handleLinkObjectToNode}
           onAddScript={handleAddScriptToObject}
+          onQuickAdd={(type) => handleAddObject(type)}
         />
       )}
 

@@ -1924,126 +1924,22 @@ export function applySculptBrush(
   return modified;
 }
 
-// ---------- Starter Templates ----------
+// ---------- Starter Scene (Clean Blank Workspace, no low-quality starter presets) ----------
 
-export function createStarterModelingProject(
-  templateId: 'blank' | 'anime_base' | 'r6_hero' | 'hair_pack' | 'sword_set'
-): ModelingProject {
+export function createStarterModelingProject(_templateId: 'blank' = 'blank'): ModelingProject {
   const now = Date.now();
-  if (templateId === 'blank') {
-    return {
-      id: makeId('mproj'),
-      name: 'โมเดลใหม่ (Advance)',
-      category: 'custom',
-      rigPreset: 'r6_balanced',
-      parts: [
-        createModelingPart('box', { name: 'Base Cube', position: [0, 1.2, 0], color: '#38bdf8', boneId: 'torso', segBoost: 1 }),
-      ],
-      bones: createRigBones('r6_balanced'),
-      groups: [],
-      welds: [],
-      wearable: { ...DEFAULT_WEARABLE },
-      createdAt: now,
-      updatedAt: now,
-    };
-  }
-  if (templateId === 'anime_base') {
-    const bones = createRigBones('r15_anime');
-    const parts: ModelingPart[] = [
-      createModelingPart('sphere', { name: 'Head (หัว)', position: [0, 2.28, 0], scale: [0.95, 1.0, 0.92], color: '#fde2c8', boneId: 'head', roughness: 0.68, segBoost: 1 }),
-      createModelingPart('capsule', { name: 'Torso (ลำตัว)', position: [0, 1.56, 0], scale: [0.85, 0.92, 0.65], color: '#00a2ff', boneId: 'chest', roughness: 0.55 }),
-      createModelingPart('cylinder', { name: 'Skirt (กระโปรง)', position: [0, 1.04, 0], scale: [1.18, 0.56, 0.98], color: '#1e293b', boneId: 'pelvis', roughness: 0.68 }),
-      createModelingPart('capsule', { name: 'Arm L', position: [0.54, 1.52, 0], rotation: [0, 0, -0.22], scale: [0.36, 0.85, 0.36], color: '#fde2c8', boneId: 'upperArmL' }),
-      createModelingPart('capsule', { name: 'Arm R', position: [-0.54, 1.52, 0], rotation: [0, 0, 0.22], scale: [0.36, 0.85, 0.36], color: '#fde2c8', boneId: 'upperArmR' }),
-      createModelingPart('capsule', { name: 'Leg L', position: [0.18, 0.56, 0], scale: [0.42, 0.95, 0.42], color: '#fde2c8', boneId: 'upperLegL' }),
-      createModelingPart('capsule', { name: 'Leg R', position: [-0.18, 0.56, 0], scale: [0.42, 0.95, 0.42], color: '#fde2c8', boneId: 'upperLegR' }),
-      createModelingPart('hair_strand', { name: 'Hair Bangs C', position: [0, 2.52, 0.38], rotation: [-0.18, 0, 0], scale: [0.95, 0.52, 0.8], color: '#0f172a', boneId: 'head', doubleSide: true }),
-      createModelingPart('hair_strand', { name: 'Hair Side L', position: [0.38, 2.48, 0.14], rotation: [0, 0.2, 0.12], scale: [0.85, 0.78, 0.8], color: '#0f172a', boneId: 'head', doubleSide: true }),
-      createModelingPart('hair_strand', { name: 'Hair Side R', position: [-0.38, 2.48, 0.14], rotation: [0, -0.2, -0.12], scale: [0.85, 0.78, 0.8], color: '#0f172a', boneId: 'head', doubleSide: true }),
-      createModelingPart('hair_strand', { name: 'Hair Back', position: [0, 2.46, -0.34], rotation: [0.22, 0, 0], scale: [1.85, 1.05, 1.1], color: '#1e293b', boneId: 'head', doubleSide: true }),
-      createModelingPart('cat_ear', { name: 'Ear L', position: [0.28, 2.62, 0], rotation: [0, 0, -0.32], scale: [1, 1, 1], color: '#ff2a3c', boneId: 'head' }),
-      createModelingPart('cat_ear', { name: 'Ear R', position: [-0.28, 2.62, 0], rotation: [0, 0, 0.32], scale: [1, 1, 1], color: '#ff2a3c', boneId: 'head' }),
-    ];
-    return {
-      id: makeId('mproj'),
-      name: 'Anime Base Character',
-      category: 'character',
-      rigPreset: 'r15_anime',
-      parts: autoBindPartsToBones(parts, bones),
-      bones,
-      groups: [],
-      welds: [],
-      wearable: { ...DEFAULT_WEARABLE, slot: 'full_avatar', attachBoneId: 'root' },
-      createdAt: now,
-      updatedAt: now,
-    };
-  }
-  if (templateId === 'hair_pack') {
-    const bones = createRigBones('r6_balanced');
-    const parts: ModelingPart[] = [
-      createModelingPart('sphere', { name: 'Hair Cap', position: [0, 2.55, -0.04], scale: [1.05, 0.85, 1.05], color: '#00a2ff', boneId: 'head', segBoost: 1 }),
-      createModelingPart('hair_strand', { name: 'Bang L', position: [0.22, 2.75, 0.42], rotation: [-0.1, 0.15, 0.15], scale: [0.9, 0.56, 0.9], color: '#38bdf8', boneId: 'head' }),
-      createModelingPart('hair_strand', { name: 'Bang R', position: [-0.22, 2.75, 0.42], rotation: [-0.1, -0.15, -0.15], scale: [0.9, 0.56, 0.9], color: '#38bdf8', boneId: 'head' }),
-      createModelingPart('hair_strand', { name: 'Long Back L', position: [0.28, 2.5, -0.45], rotation: [0.25, 0, 0.1], scale: [1.2, 1.15, 1.1], color: '#0284c7', boneId: 'head' }),
-      createModelingPart('hair_strand', { name: 'Long Back R', position: [-0.28, 2.5, -0.45], rotation: [0.25, 0, -0.1], scale: [1.2, 1.15, 1.1], color: '#0284c7', boneId: 'head' }),
-      createModelingPart('halo_ring', { name: 'Halo Accent', position: [0, 3.05, -0.06], scale: [0.9, 0.9, 0.9], color: '#f8fafc', emissive: '#00a2ff', emissiveIntensity: 0.9, boneId: 'head' }),
-    ];
-    return {
-      id: makeId('mproj'),
-      name: 'Styled Hair Accessory',
-      category: 'hair',
-      rigPreset: 'r6_balanced',
-      parts: autoBindPartsToBones(parts, bones),
-      bones,
-      groups: [],
-      welds: [],
-      wearable: { enabled: true, slot: 'hair', attachBoneId: 'head', offset: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
-      createdAt: now,
-      updatedAt: now,
-    };
-  }
-  if (templateId === 'sword_set') {
-    const bones = createRigBones('prop_single');
-    const parts: ModelingPart[] = [
-      createModelingPart('blade', { name: 'Plasma Blade', position: [0, 1.15, 0], scale: [1.15, 1.15, 1.15], color: '#00a2ff', metalness: 0.85, roughness: 0.18, emissive: '#00a2ff', emissiveIntensity: 0.35, boneId: 'handle' }),
-      createModelingPart('torus', { name: 'Energy Guard', position: [0, 0.62, 0], rotation: [Math.PI * 0.5, 0, 0], scale: [0.55, 0.55, 0.4], color: '#ff2a3c', metalness: 0.6, roughness: 0.25, emissive: '#ff2a3c', emissiveIntensity: 0.45, boneId: 'handle' }),
-    ];
-    return {
-      id: makeId('mproj'),
-      name: 'KS Plasma Blade',
-      category: 'weapon',
-      rigPreset: 'prop_single',
-      parts: autoBindPartsToBones(parts, bones),
-      bones,
-      groups: [],
-      welds: [],
-      wearable: { enabled: true, slot: 'hand', attachBoneId: 'rightArm', offset: [0, -0.5, 0.3], rotation: [90, 0, 0], scale: [0.85, 0.85, 0.85] },
-      createdAt: now,
-      updatedAt: now,
-    };
-  }
-  const bones = createRigBones('r6_balanced');
-  const parts: ModelingPart[] = [
-    createModelingPart('box', { name: 'Head', position: [0, 2.48, 0], scale: [0.8, 0.8, 0.8], color: '#f5d0a9', boneId: 'head', segBoost: 1 }),
-    createModelingPart('box', { name: 'Torso', position: [0, 1.5, 0], scale: [1.15, 1.15, 0.62], color: '#0f172a', boneId: 'torso', segBoost: 1 }),
-    createModelingPart('box', { name: 'Left Arm', position: [0.82, 1.48, 0], scale: [0.52, 1.12, 0.52], color: '#00a2ff', boneId: 'leftArm' }),
-    createModelingPart('box', { name: 'Right Arm', position: [-0.82, 1.48, 0], scale: [0.52, 1.12, 0.52], color: '#ff2a3c', boneId: 'rightArm' }),
-    createModelingPart('box', { name: 'Left Leg', position: [0.27, 0.5, 0], scale: [0.52, 1.05, 0.52], color: '#1e293b', boneId: 'leftLeg' }),
-    createModelingPart('box', { name: 'Right Leg', position: [-0.27, 0.5, 0], scale: [0.52, 1.05, 0.52], color: '#1e293b', boneId: 'rightLeg' }),
-    createModelingPart('cape_plane', { name: 'Hero Cape', position: [0, 2.02, -0.32], scale: [1.05, 1.0, 1.0], color: '#ff2a3c', boneId: 'torso', doubleSide: true }),
-    createModelingPart('armor_plate', { name: 'Shoulder Guard L', position: [0.82, 2.02, 0], rotation: [0, 0, -0.22], scale: [0.82, 0.65, 0.85], color: '#00a2ff', metalness: 0.72, roughness: 0.25, boneId: 'leftArm', doubleSide: true }),
-    createModelingPart('armor_plate', { name: 'Shoulder Guard R', position: [-0.82, 2.02, 0], rotation: [0, 0, 0.22], scale: [0.82, 0.65, 0.85], color: '#ff2a3c', metalness: 0.72, roughness: 0.25, boneId: 'rightArm', doubleSide: true }),
-  ];
   return {
     id: makeId('mproj'),
-    name: 'R6 Cyber Hero + Cape',
-    category: 'character',
+    name: 'โมเดลใหม่ (Advance)',
+    category: 'custom',
     rigPreset: 'r6_balanced',
-    parts: autoBindPartsToBones(parts, bones),
-    bones,
+    parts: [
+      createModelingPart('box', { name: 'Base Cube', position: [0, 1.2, 0], color: '#38bdf8', boneId: 'torso', segBoost: 1 }),
+    ],
+    bones: createRigBones('r6_balanced'),
     groups: [],
     welds: [],
-    wearable: { ...DEFAULT_WEARABLE, slot: 'full_avatar', attachBoneId: 'root' },
+    wearable: { ...DEFAULT_WEARABLE },
     createdAt: now,
     updatedAt: now,
   };
