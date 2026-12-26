@@ -1,4 +1,5 @@
 import {
+  Boxes,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
@@ -126,6 +127,7 @@ interface GameLobbyProps {
   onOpenStorage: () => void;
   onOpenWardrobe?: () => void;
   onOpenAnimationsStudio?: () => void;
+  onOpenAdvanceModeling?: () => void;
   onOpenAccount?: () => void;
   onOpenSettings?: () => void;
   onOpenLanguage?: () => void;
@@ -395,6 +397,7 @@ export function GameLobby({
   onOpenStorage,
   onOpenWardrobe,
   onOpenAnimationsStudio,
+  onOpenAdvanceModeling,
   onOpenAccount,
   onOpenSettings,
   onOpenLanguage,
@@ -828,6 +831,17 @@ export function GameLobby({
                   <span>Animations Studio</span>
                 </button>
               )}
+              {onOpenAdvanceModeling && (
+                <button
+                  type="button"
+                  onClick={onOpenAdvanceModeling}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-sky-200 hover:text-white hover:bg-[#141821] border border-[#00a2ff]/35 hover:border-[#00a2ff]/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Advance Modeling & Rigging Studio"
+                >
+                  <Boxes className="w-3.5 h-3.5 text-[#00a2ff]" />
+                  <span>Advance Modeling</span>
+                </button>
+              )}
               {onOpenFriends && (
                 <button
                   type="button"
@@ -1007,6 +1021,17 @@ export function GameLobby({
               <span>Animations Studio</span>
             </button>
           )}
+          {onOpenAdvanceModeling && (
+            <button
+              type="button"
+              onClick={onOpenAdvanceModeling}
+              className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold text-sky-200 hover:text-white hover:bg-[#141821] border border-[#00a2ff]/35 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Advance Modeling & Rigging Studio"
+            >
+              <Boxes className="w-3.5 h-3.5 text-[#00a2ff]" />
+              <span>Advance Modeling</span>
+            </button>
+          )}
           {onOpenFriends && (
             <button
               type="button"
@@ -1139,6 +1164,16 @@ export function GameLobby({
                     >
                       <Clapperboard className="w-4 h-4 text-amber-400" />
                       <span>Animations Studio</span>
+                    </button>
+                  )}
+                  {onOpenAdvanceModeling && (
+                    <button
+                      type="button"
+                      onClick={onOpenAdvanceModeling}
+                      className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#141821] hover:bg-[#1c2331] border border-[#00a2ff]/50 text-xs font-semibold text-sky-200 cursor-pointer"
+                    >
+                      <Boxes className="w-4 h-4 text-[#00a2ff]" />
+                      <span>Advance Modeling & Rig</span>
                     </button>
                   )}
                 </div>

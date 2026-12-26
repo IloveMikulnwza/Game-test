@@ -2058,51 +2058,41 @@ export function buildSceneObjectGroup(
       specularBoost: specBoost,
     });
   } else if (usePhysicalPbr) {
-    // Glass: default 50% reflectance (0.5), smooth crisp dielectric (non-metallic!), clearly see-through
+    // Glass: single-pass translucent dielectric pulling directly from the baked reflection cubemap (no double-scene transmission pass!)
     const effectiveGlassRefl = refl !== undefined ? Math.max(0, refl) : 0.5;
-    const canTransmit = isGlassSurface && !isSwGl && obj.material.opacity < 0.96;
     const reflMul = isGlassSurface ? effectiveGlassRefl * 2.0 : refl !== undefined ? Math.max(0, refl) : 1.0;
+    const userClearcoat = cc !== undefined && cc > 0.08 ? Math.max(0, Math.min(1, cc)) : 0;
     const physMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(obj.material.color),
-      roughness: isGlassSurface ? Math.min(0.08, Math.max(0.015, obj.material.roughness)) : obj.material.roughness,
+      roughness: isGlassSurface ? Math.min(0.06, Math.max(0.015, obj.material.roughness)) : obj.material.roughness,
       metalness: isGlassSurface ? 0.0 : obj.material.metalness,
       transparent: obj.material.opacity < 0.99 || isGlassSurface,
       opacity: isGlassSurface
-        ? canTransmit
-          ? THREE.MathUtils.clamp(obj.material.opacity, 0.28, 0.72)
-          : THREE.MathUtils.clamp(obj.material.opacity, 0.25, 0.65)
+        ? THREE.MathUtils.clamp(obj.material.opacity, 0.22, 0.68)
         : obj.material.opacity,
       emissive: obj.material.emissive ? new THREE.Color(obj.material.emissive) : new THREE.Color('#000000'),
       emissiveIntensity: obj.material.emissiveIntensity ?? 0,
       ior: isGlassSurface ? 1.52 : 1.48,
-      reflectivity: isGlassSurface ? Math.max(0, Math.min(1.0, effectiveGlassRefl * 1.1)) : Math.max(0, Math.min(2.0, reflMul)),
-      clearcoat: isGlassSurface
-        ? Math.min(0.95, 0.25 + effectiveGlassRefl * 1.35)
-        : cc !== undefined
-        ? Math.max(0, Math.min(1, cc))
-        : obj.material.roughness <= 0.28
-        ? 0.8
-        : 0.25,
+      reflectivity: isGlassSurface ? Math.max(0, Math.min(1.0, effectiveGlassRefl * 1.15)) : Math.max(0, Math.min(2.0, reflMul)),
+      clearcoat: userClearcoat,
       clearcoatRoughness: ccr !== undefined ? Math.max(0.01, Math.min(1, ccr)) : isGlassSurface ? 0.02 : 0.08,
-      specularIntensity: isGlassSurface ? Math.min(1.4, 0.95 * reflMul) : 1.15 * specBoost * reflMul,
+      specularIntensity: isGlassSurface ? Math.min(1.5, 1.05 * reflMul) : 1.15 * specBoost * reflMul,
       specularColor: new THREE.Color('#ffffff'),
-      anisotropy: !isGlassSurface && (obj.textureId === 'metal' || obj.material.metalness >= 0.65) ? 0.72 : 0,
+      anisotropy: !isGlassSurface && (obj.textureId === 'metal' || obj.material.metalness >= 0.65) ? 0.6 : 0,
       envMapIntensity: isGlassSurface
-        ? 1.35 * specBoost * (0.2 + effectiveGlassRefl * 1.6)
-        : (obj.material.metalness >= 0.5 ? 1.9 : 1.4) * specBoost * reflMul,
+        ? 1.55 * specBoost * (0.2 + effectiveGlassRefl * 1.6)
+        : (obj.material.metalness >= 0.5 ? 1.95 : 1.4) * specBoost * reflMul,
       side: isGlassSurface ? THREE.DoubleSide : THREE.FrontSide,
     });
-    if (canTransmit) {
-      physMat.transmission = THREE.MathUtils.clamp(1.0 - obj.material.opacity * 0.62, 0.45, 0.9);
-      physMat.thickness = Math.max(0.15, Math.min(1.2, Math.min(obj.scale[0], obj.scale[2])));
-      physMat.attenuationColor = new THREE.Color(obj.material.color);
-      physMat.attenuationDistance = 5.5;
+    if (isGlassSurface) {
+      physMat.depthWrite = false;
     }
+    physMat.userData.usesBakedReflection = true;
     mat = physMat;
   } else {
     mat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(obj.material.color),
-      roughness: isZeroReflectance ? Math.max(0.96, obj.material.roughness) : obj.material.roughness,
+      roughness: isZeroReflectance ? 1.0 : obj.material.roughness,
       metalness: isZeroReflectance ? 0.0 : isGlassSurface ? 0.0 : obj.material.metalness,
       transparent: obj.material.opacity < 0.99 || isGlassSurface,
       opacity: obj.material.opacity,
@@ -2115,9 +2105,15 @@ export function buildSceneObjectGroup(
           (refl !== undefined ? Math.max(0, refl) : 1.0),
       side: isGlassSurface ? THREE.DoubleSide : THREE.FrontSide,
     });
+    if (isZeroReflectance) {
+      mat.envMap = null;
+      mat.userData.noReflection = true;
+    } else if (isGlassSurface || obj.material.metalness >= 0.28 || obj.textureId === 'metal' || obj.surfacePreset === 'metal') {
+      mat.userData.usesBakedReflection = true;
+    }
   }
   if (!isWater && !isGlassSurface && obj.material.opacity >= 0.95) {
-    mat.shadowSide = THREE.FrontSide;
+    mat.shadowSide = THREE.DoubleSide;
   }
 
   const cutters = options?.cutters;
@@ -2148,18 +2144,21 @@ export function buildSceneObjectGroup(
     nMap.offset.set(texOffX, texOffY);
     nMap.needsUpdate = true;
 
-    const rMap = pbr.roughnessMap.clone();
-    rMap.wrapS = THREE.RepeatWrapping;
-    rMap.wrapT = THREE.RepeatWrapping;
-    rMap.anisotropy = maxAniso;
-    rMap.repeat.set(useUnitRepeat ? 1 : repX, useUnitRepeat ? 1 : repY);
-    rMap.offset.set(texOffX, texOffY);
-    rMap.needsUpdate = true;
-
     mat.normalMap = nMap;
     const nScale = texId === 'brick' || texId === 'studs' ? 0.85 : texId === 'wood' ? 0.72 : 0.55;
     mat.normalScale = new THREE.Vector2(nScale, nScale);
-    mat.roughnessMap = rMap;
+
+    // Keep zero-reflectance surfaces strictly matte (avoid roughnessMap dipping roughness below 1.0)
+    if (!isZeroReflectance) {
+      const rMap = pbr.roughnessMap.clone();
+      rMap.wrapS = THREE.RepeatWrapping;
+      rMap.wrapT = THREE.RepeatWrapping;
+      rMap.anisotropy = maxAniso;
+      rMap.repeat.set(useUnitRepeat ? 1 : repX, useUnitRepeat ? 1 : repY);
+      rMap.offset.set(texOffX, texOffY);
+      rMap.needsUpdate = true;
+      mat.roughnessMap = rMap;
+    }
   };
 
   // Apply built-in procedural texture (if chosen) to primitive solids — world-tiled by default so stretching repeats cleanly

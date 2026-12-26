@@ -1,4 +1,33 @@
+import * as THREE from 'three';
 import type { AnimationClip, AnimationEasing, AnimationKeyframe, Vec3 } from './types.ts';
+
+const _eulerA = new THREE.Euler(0, 0, 0, 'XYZ');
+const _eulerB = new THREE.Euler(0, 0, 0, 'XYZ');
+const _quatA = new THREE.Quaternion();
+const _quatB = new THREE.Quaternion();
+const _quatOut = new THREE.Quaternion();
+const _eulerOut = new THREE.Euler(0, 0, 0, 'XYZ');
+
+function slerpEulerXYZ(a: Vec3, b: Vec3, t: number): Vec3 {
+  if (
+    Math.abs(a[0] - b[0]) < 1e-5 &&
+    Math.abs(a[1] - b[1]) < 1e-5 &&
+    Math.abs(a[2] - b[2]) < 1e-5
+  ) {
+    return [a[0], a[1], a[2]];
+  }
+  _eulerA.set(a[0], a[1], a[2], 'XYZ');
+  _eulerB.set(b[0], b[1], b[2], 'XYZ');
+  _quatA.setFromEuler(_eulerA);
+  _quatB.setFromEuler(_eulerB);
+  _quatOut.copy(_quatA).slerp(_quatB, t);
+  _eulerOut.setFromQuaternion(_quatOut, 'XYZ');
+  return [
+    Number.isFinite(_eulerOut.x) ? _eulerOut.x : a[0],
+    Number.isFinite(_eulerOut.y) ? _eulerOut.y : a[1],
+    Number.isFinite(_eulerOut.z) ? _eulerOut.z : a[2],
+  ];
+}
 
 export interface SampledBonePose {
   rotation: Vec3;
@@ -151,7 +180,7 @@ export function sampleAnimationClipPose(
     const span = Math.max(0.0001, next.time - prev.time);
     const alpha = applyAnimationEasing((t - prev.time) / span, prev.easing, prev.bezier);
     result[boneId] = {
-      rotation: lerpVec3(prev.rotation, next.rotation, alpha),
+      rotation: slerpEulerXYZ(prev.rotation, next.rotation, alpha),
       positionOffset: lerpVec3(prev.positionOffset ?? [0, 0, 0], next.positionOffset ?? [0, 0, 0], alpha),
       scale: lerpVec3(prev.scale ?? [1, 1, 1], next.scale ?? [1, 1, 1], alpha),
     };

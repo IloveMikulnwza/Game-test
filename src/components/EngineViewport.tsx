@@ -62,6 +62,7 @@ import {
   type BubbleSpriteBundle,
 } from '../engine/chatBubbleSprite.ts';
 import {
+  computePlayerShadowConfig,
   deriveGraphicsProfile,
   type AnimationClip,
   type AudioSystemConfig,
@@ -77,6 +78,8 @@ import {
   type RemotePlayerState,
   type RenderStats,
   type SceneObject,
+  type StudioCameraPacket,
+  type StudioCollaboratorState,
   type Vec3,
 } from '../engine/types.ts';
 
@@ -121,6 +124,7 @@ interface EngineViewportProps {
   playerAnimations?: PlayerAnimationSlots;
   focusSharpnessEnabled?: boolean;
   maxFpsMode?: boolean;
+  playerShadowSharpness?: number;
   equippedTool?: InventoryItem | null;
   onFallDamage?: (amount: number) => void;
   onLocalPose?: (pose: PlayerTransformPacket) => void;
@@ -133,6 +137,8 @@ interface EngineViewportProps {
   onTriggerTouch: (tag: string, objectId: string) => void;
   onCollectItem: (obj: SceneObject) => void;
   onStatsUpdate: (stats: RenderStats) => void;
+  studioCollaborators?: StudioCollaboratorState[];
+  onStudioCameraChange?: (cam: StudioCameraPacket) => void;
 }
 
 // Pre-allocated math helpers at module scope to prevent GC churn in render loop
@@ -193,6 +199,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     playerAnimations,
     focusSharpnessEnabled = true,
     maxFpsMode = false,
+    playerShadowSharpness = 0,
     equippedTool = null,
     onFallDamage,
     onLocalPose,
@@ -205,6 +212,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     onTriggerTouch,
     onCollectItem,
     onStatsUpdate,
+    studioCollaborators,
+    onStudioCameraChange,
   },
   ref
 ) {
@@ -242,12 +251,15 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   const playerAnimsRef = useRef<PlayerAnimationSlots | undefined>(playerAnimations);
   const focusSharpnessRef = useRef(focusSharpnessEnabled);
   const maxFpsRef = useRef(maxFpsMode);
+  const playerShadowSharpnessRef = useRef(playerShadowSharpness);
   const equippedToolRef = useRef<InventoryItem | null>(equippedTool);
   const underwaterHudRef = useRef(false);
   const onFallDamageRef = useRef(onFallDamage);
   const onLocalPoseRef = useRef(onLocalPose);
   const onSceneReadyRef = useRef(onSceneReady);
   const sceneReadyFiredRef = useRef(false);
+  const envDebounceRef = useRef<number | null>(null);
+  const prevEnvNonGraphicsSigRef = useRef<string>('');
   const onSelectRef = useRef(onSelectObject);
   const onSelectManyRef = useRef(onSelectObjects);
   const onContextMenuRef = useRef(onObjectContextMenu);
@@ -256,6 +268,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   const onTriggerRef = useRef(onTriggerTouch);
   const onCollectRef = useRef(onCollectItem);
   const onStatsRef = useRef(onStatsUpdate);
+  const studioCollaboratorsRef = useRef<StudioCollaboratorState[]>(studioCollaborators ?? []);
+  const onStudioCameraChangeRef = useRef(onStudioCameraChange);
+  const syncStudioCollaboratorsRef = useRef<() => void>(() => {});
 
   objectsRef.current = objects;
   animationsRef.current = animations;
@@ -276,6 +291,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   playerAnimsRef.current = playerAnimations;
   focusSharpnessRef.current = focusSharpnessEnabled;
   maxFpsRef.current = maxFpsMode;
+  playerShadowSharpnessRef.current = playerShadowSharpness;
   equippedToolRef.current = equippedTool;
   onFallDamageRef.current = onFallDamage;
   onLocalPoseRef.current = onLocalPose;
@@ -288,6 +304,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   onTriggerRef.current = onTriggerTouch;
   onCollectRef.current = onCollectItem;
   onStatsRef.current = onStatsUpdate;
+  studioCollaboratorsRef.current = studioCollaborators ?? [];
+  onStudioCameraChangeRef.current = onStudioCameraChange;
 
   // Imperative handles bridging React/Sandbox to Three.js scene
   const runtimeStateRef = useRef<{
@@ -390,8 +408,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     customAnimElapsed: 0,
     poseBlend: {
       stateKey: '',
-      fadeElapsed: 0.5,
-      fadeDuration: 0.5,
+      fadeElapsed: 0.1,
+      fadeDuration: 0.1,
       fromLeftArm: [0, 0, 0],
       fromRightArm: [0, 0, 0],
       fromLeftLeg: [0, 0, 0],
@@ -428,6 +446,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   const rebuildSceneRef = useRef<() => void>(() => {});
   const syncSelectionRef = useRef<() => void>(() => {});
   const syncEnvironmentRef = useRef<() => void>(() => {});
+  const prevRebuildSigRef = useRef<string>('');
   const syncModeRef = useRef<() => void>(() => {});
   const syncLocalOutfitRef = useRef<() => void>(() => {});
 
@@ -771,22 +790,46 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       );
     };
 
-    const hasReflectiveMetalParts = (): boolean => {
-      const list = objectsRef.current;
-      for (let i = 0; i < list.length; i++) {
-        const o = list[i];
-        if (!o.visible || o.negate || isWaterObject(o) || isGlassSceneObj(o)) continue;
-        if (o.material.reflectance !== undefined && o.material.reflectance <= 0.02) continue;
-        if (
-          o.material.metalness >= 0.28 ||
-          o.textureId === 'metal' ||
-          o.surfacePreset === 'metal' ||
-          (o.material.reflectance !== undefined && o.material.reflectance > 0.3)
-        ) {
-          return true;
+    let sceneObjById = new Map<string, SceneObject>();
+    let cachedHasMetal = false;
+    let cachedHasWater = false;
+    let cachedHasGlass = false;
+    let cachedHasEffects = false;
+    let lastBakedEnvSig = '';
+
+    const isReflectiveMetalObj = (o: SceneObject): boolean => {
+      if (!o.visible || o.negate || isWaterObject(o) || isGlassSceneObj(o)) return false;
+      if (o.material.reflectance !== undefined && o.material.reflectance <= 0.02) return false;
+      return (
+        o.material.metalness >= 0.28 ||
+        o.textureId === 'metal' ||
+        o.surfacePreset === 'metal' ||
+        (o.material.reflectance !== undefined && o.material.reflectance >= 0.6 && o.material.roughness <= 0.45)
+      );
+    };
+
+    const hasReflectiveWorldParts = (): boolean => cachedHasMetal || cachedHasWater || cachedHasGlass;
+
+    const bindBakedReflectionEnv = (envTex: THREE.Texture | null) => {
+      worldGroup.traverse((node) => {
+        if (!(node as THREE.Mesh).isMesh) return;
+        const m = node as THREE.Mesh;
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (let i = 0; i < mats.length; i++) {
+          const std = mats[i] as THREE.MeshStandardMaterial;
+          if (!std) continue;
+          if (std.userData?.noReflection) {
+            if (std.envMap !== null) {
+              std.envMap = null;
+              std.envMapIntensity = 0;
+              std.needsUpdate = true;
+            }
+          } else if (std.userData?.usesBakedReflection && std.envMap !== envTex) {
+            std.envMap = envTex;
+            std.needsUpdate = true;
+          }
         }
-      }
-      return false;
+      });
     };
 
     // Shadow-projected Colored Glass / Cup Caustics:
@@ -917,12 +960,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       lightRayCaster.set(origin, dir);
       const hits = lightRayCaster.intersectObjects(targets, true);
       let glassTint: THREE.Color | null = null;
-      const curList = objectsRef.current;
       for (let i = 0; i < hits.length; i++) {
         const h = hits[i];
         const hitId = resolveRayHitId(h);
         if (!hitId) return { blocked: true, hitDist: h.distance, glassTint };
-        const obj = curList.find((o) => o.id === hitId);
+        const obj = sceneObjById.get(hitId);
         if (isGlassSceneObj(obj) && obj) {
           const gc = new THREE.Color(obj.material.color);
           if (!glassTint) glassTint = gc;
@@ -1281,280 +1323,10 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       }
     };
 
-    const rebuildLightRays = (anchorX: number, anchorY: number, anchorZ: number, force = false) => {
-      if (isSoftwareGl || maxFpsRef.current) {
-        clearLightRays();
-        lightRaysGroup.visible = false;
-        return;
-      }
-      const resolved = resolveLightingFromSettings(lightingRef.current);
-      const wantRays =
-        resolved.godRaysEnabled !== false &&
-        resolved.shadowEnabled &&
-        solidRaycastTargets.length > 0;
-      if (!wantRays) {
-        clearLightRays();
-        lightRaysGroup.visible = false;
-        return;
-      }
-      const sunDir = computeSunDirection(resolved.clockTime, resolved.sunAzimuth);
-      const cfgSig = `${resolved.godRaysEnabled}|${resolved.godRaysIntensity.toFixed(2)}|${resolved.godRaysThreshold.toFixed(2)}|${resolved.godRaysDustMotes}|${resolved.brightness.toFixed(2)}|${resolved.ambientIntensity.toFixed(2)}|${resolved.sunColor}`;
-      const moved = Math.hypot(anchorX - lastLightRayAnchor.x, anchorY - lastLightRayAnchor.y, anchorZ - lastLightRayAnchor.z);
-      const sunChanged = sunDir.distanceTo(lastLightRaySun) > 0.04;
-      if (!force && moved < 3.6 && !sunChanged && cfgSig === lastGodRayCfgSig) return;
-
-      lastLightRayAnchor.set(anchorX, anchorY, anchorZ);
-      lastLightRaySun.copy(sunDir);
-      lastGodRayCfgSig = cfgSig;
+    const rebuildLightRays = (_anchorX: number, _anchorY: number, _anchorZ: number, _force = false) => {
+      // Automatic procedural god rays / dust motes disabled so creators author light beams manually.
       clearLightRays();
-
-      const minContrast = Math.max(0.1, resolved.godRaysThreshold ?? 2.0);
-      const rayStrength = Math.max(0.05, Math.min(1.5, resolved.godRaysIntensity ?? 0.55));
-      const wantDust = resolved.godRaysDustMotes !== false;
-
-      _rayColor.set(resolved.sunColor).lerp(_rayWarmWhite, 0.28);
-      const baseOpacity = Math.min(0.32, 0.14 * rayStrength);
-      const basePoolOpacity = Math.min(0.28, 0.15 * rayStrength);
-      sharedDustMat.color.copy(_rayColor);
-      sharedDustMat.opacity = Math.min(0.75, 0.42 * rayStrength);
-
-      const maxBeams = 8;
-      let spawned = 0;
-
-      const estimateLocalBrightness = (px: number, py: number, pz: number, occlusionFrac: number): number => {
-        let lum = resolved.ambientIntensity * (1.0 - occlusionFrac * 0.58);
-        const curObjs = objectsRef.current;
-        for (let i = 0; i < curObjs.length; i++) {
-          const o = curObjs[i];
-          if (o.type !== 'light' || o.visible === false) continue;
-          const li = o.lightIntensity ?? 0;
-          if (li <= 0.1) continue;
-          const dist = Math.hypot(o.position[0] - px, o.position[1] - py, o.position[2] - pz);
-          const rng = o.lightRange || 20;
-          if (dist < rng) {
-            const att = Math.max(0, 1 - dist / rng);
-            lum += li * att * att * 0.45;
-          }
-        }
-        return lum;
-      };
-
-      // --- Source A: Sun Directional Light (merged opening clusters + stained glass pass-through) ---
-      const sunSourceLum = resolved.brightness;
-      if (sunDir.y > 0.06 && sunSourceLum >= minContrast) {
-        const worldUp = Math.abs(sunDir.y) > 0.92 ? _rayDirVec.set(1, 0, 0) : _rayDirVec.set(0, 1, 0);
-        _rayRight.crossVectors(worldUp, sunDir).normalize();
-        _rayUp.crossVectors(sunDir, _rayRight).normalize();
-
-        const cols = 7;
-        const rows = 5;
-        const step = 2.6;
-        const hitGrid: boolean[] = new Array(cols * rows).fill(false);
-        const tintGrid: (THREE.Color | null)[] = new Array(cols * rows).fill(null);
-
-        for (let r = 0; r < rows; r++) {
-          const upOff = (r - (rows - 1) * 0.5) * step + 3.0;
-          for (let c = 0; c < cols; c++) {
-            const sideOff = (c - (cols - 1) * 0.5) * step;
-            _rayOrigin
-              .set(anchorX, anchorY, anchorZ)
-              .addScaledVector(_rayRight, sideOff)
-              .addScaledVector(_rayUp, upOff);
-            const trace = traceRayWithGlass(_rayOrigin, sunDir, 44);
-            hitGrid[r * cols + c] = trace.blocked;
-            tintGrid[r * cols + c] = trace.glassTint;
-          }
-        }
-
-        // Find connected gap cells adjacent to blockers (merge into clean single geometric shafts!)
-        const isGapCandidate = (idx: number, r: number, c: number): boolean => {
-          if (hitGrid[idx]) return false;
-          return (
-            (c > 0 && hitGrid[idx - 1]) ||
-            (c < cols - 1 && hitGrid[idx + 1]) ||
-            (r > 0 && hitGrid[idx - cols]) ||
-            (r < rows - 1 && hitGrid[idx + cols])
-          );
-        };
-
-        const visited = new Array<boolean>(cols * rows).fill(false);
-        _rayDownVec.copy(sunDir).negate();
-
-        for (let r = 0; r < rows && spawned < maxBeams; r++) {
-          for (let c = 0; c < cols && spawned < maxBeams; c++) {
-            const startIdx = r * cols + c;
-            if (visited[startIdx] || !isGapCandidate(startIdx, r, c)) continue;
-            // Flood-fill connected opening cluster
-            const queue: Array<[number, number]> = [[r, c]];
-            visited[startIdx] = true;
-            let minR = r, maxR = r, minC = c, maxC = c;
-            let sumR = 0, sumC = 0, count = 0;
-            let clusterTint: THREE.Color | null = null;
-            let blockedNeighbors = 0;
-
-            while (queue.length > 0) {
-              const [cr, cc] = queue.pop()!;
-              const ci = cr * cols + cc;
-              count++;
-              sumR += cr;
-              sumC += cc;
-              if (cr < minR) minR = cr;
-              if (cr > maxR) maxR = cr;
-              if (cc < minC) minC = cc;
-              if (cc > maxC) maxC = cc;
-              if (tintGrid[ci]) {
-                if (!clusterTint) clusterTint = tintGrid[ci]!.clone();
-                else clusterTint.lerp(tintGrid[ci]!, 0.5);
-              }
-              const dirs: Array<[number, number]> = [[-1, 0], [1, 0], [0, -1], [0, 1]];
-              for (const [dr, dc] of dirs) {
-                const nr = cr + dr;
-                const nc = cc + dc;
-                if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
-                const ni = nr * cols + nc;
-                if (hitGrid[ni]) {
-                  blockedNeighbors++;
-                } else if (!visited[ni] && isGapCandidate(ni, nr, nc)) {
-                  visited[ni] = true;
-                  queue.push([nr, nc]);
-                }
-              }
-            }
-
-            const avgR = sumR / count;
-            const avgC = sumC / count;
-            const sideOff = (avgC - (cols - 1) * 0.5) * step;
-            const upOff = (avgR - (rows - 1) * 0.5) * step + 3.0;
-            const occFrac = Math.min(1, blockedNeighbors / Math.max(2, count * 2.2));
-
-            _rayProbePos
-              .set(anchorX, anchorY, anchorZ)
-              .addScaledVector(_rayRight, sideOff)
-              .addScaledVector(_rayUp, upOff)
-              .addScaledVector(_rayDownVec, 3.0);
-
-            const localLum = estimateLocalBrightness(_rayProbePos.x, _rayProbePos.y, _rayProbePos.z, occFrac);
-            if (sunSourceLum - localLum < minContrast) continue;
-
-            // Anchor STRICTLY at the opening face (never overhanging behind the wall!)
-            const openingPos = new THREE.Vector3(anchorX, anchorY, anchorZ)
-              .addScaledVector(_rayRight, sideOff)
-              .addScaledVector(_rayUp, upOff);
-            const widthX = Math.max(step * 0.85, (maxC - minC + 1) * step * 0.68);
-            const widthZ = Math.max(step * 0.85, (maxR - minR + 1) * step * 0.68);
-            // Match actual opening shape: isolated corner = triangle, wider opening = rectangular trapezoid
-            const shape: 'rect' | 'tri' | 'cone' = count === 1 ? 'tri' : 'rect';
-            const shaftColor = clusterTint ? _rayColor.clone().multiply(clusterTint).lerp(clusterTint, 0.35) : _rayColor;
-
-            addShapedVolumetricShaft(
-              openingPos,
-              _rayDownVec,
-              22,
-              widthX,
-              widthZ,
-              shape,
-              shaftColor,
-              clusterTint ? baseOpacity * 1.25 : baseOpacity,
-              clusterTint ? basePoolOpacity * 1.35 : basePoolOpacity,
-              wantDust,
-              startIdx + 17
-            );
-            spawned += 1;
-          }
-        }
-      }
-
-      // --- Source B: Glass panels directly lit by the sun (stained-glass colored beams!) ---
-      if (sunDir.y > 0.06 && sunSourceLum >= minContrast && spawned < maxBeams) {
-        _rayDownVec.copy(sunDir).negate();
-        const curObjs = objectsRef.current;
-        for (let i = 0; i < curObjs.length && spawned < maxBeams; i++) {
-          const g = curObjs[i];
-          if (!g.visible || !isGlassSceneObj(g)) continue;
-          const distToAnchor = Math.hypot(g.position[0] - anchorX, g.position[1] - anchorY, g.position[2] - anchorZ);
-          if (distToAnchor > 44) continue;
-          const gPos = new THREE.Vector3(g.position[0], g.position[1], g.position[2]);
-          const toSunTrace = traceRayWithGlass(gPos, sunDir, 38);
-          if (toSunTrace.blocked) continue; // Glass itself is in deep shadow
-          const probeDark = gPos.clone().addScaledVector(_rayDownVec, 3.0);
-          const localLum = estimateLocalBrightness(probeDark.x, probeDark.y, probeDark.z, 0.65);
-          if (sunSourceLum - localLum < minContrast) continue;
-
-          const gTint = new THREE.Color(g.material.color);
-          const shaftColor = _rayColor.clone().lerp(gTint, 0.85);
-          addShapedVolumetricShaft(
-            gPos,
-            _rayDownVec,
-            20,
-            Math.max(0.8, Math.min(4.2, g.scale[0] * 0.65)),
-            Math.max(0.8, Math.min(4.2, Math.max(g.scale[1], g.scale[2]) * 0.55)),
-            'rect',
-            shaftColor,
-            baseOpacity * 1.35,
-            basePoolOpacity * 1.45,
-            wantDust,
-            i * 31 + 7
-          );
-          spawned += 1;
-        }
-      }
-
-      // --- Source C: Bright placed scene lights shining through openings into darker rooms ---
-      const sceneLights = objectsRef.current.filter(
-        (o) =>
-          o.type === 'light' &&
-          o.visible !== false &&
-          (o.lightIntensity ?? 0) >= minContrast &&
-          Math.hypot(o.position[0] - anchorX, o.position[1] - anchorY, o.position[2] - anchorZ) < 42
-      );
-      const probeDirs = [
-        new THREE.Vector3(1, -0.35, 0).normalize(),
-        new THREE.Vector3(-1, -0.35, 0).normalize(),
-        new THREE.Vector3(0, -0.35, 1).normalize(),
-        new THREE.Vector3(0, -0.35, -1).normalize(),
-        new THREE.Vector3(0.7, -0.45, 0.7).normalize(),
-        new THREE.Vector3(-0.7, -0.45, 0.7).normalize(),
-        new THREE.Vector3(0.7, -0.45, -0.7).normalize(),
-        new THREE.Vector3(-0.7, -0.45, -0.7).normalize(),
-      ];
-      for (const lObj of sceneLights) {
-        if (spawned >= maxBeams) break;
-        const srcLum = lObj.lightIntensity ?? 0;
-        const lPos = new THREE.Vector3(lObj.position[0], lObj.position[1], lObj.position[2]);
-        const range = Math.max(6, Math.min(26, lObj.lightRange || 16));
-        const traces = probeDirs.map((d) => traceRayWithGlass(lPos, d, Math.min(10, range * 0.6)));
-        const blockedTotal = traces.filter((t) => t.blocked).length;
-        if (blockedTotal === 0 || blockedTotal === probeDirs.length) continue;
-        const occFrac = blockedTotal / probeDirs.length;
-        const baseLightCol = new THREE.Color(lObj.material.color);
-
-        for (let i = 0; i < probeDirs.length && spawned < maxBeams; i++) {
-          if (traces[i].blocked) continue;
-          const d = probeDirs[i];
-          const samplePt = lPos.clone().addScaledVector(d, Math.min(6, range * 0.45));
-          const localLum = estimateLocalBrightness(samplePt.x, samplePt.y, samplePt.z, occFrac);
-          if (srcLum - localLum < minContrast) continue;
-
-          const gTint = traces[i].glassTint;
-          const col = gTint ? baseLightCol.clone().multiply(gTint).lerp(gTint, 0.35) : baseLightCol;
-          addShapedVolumetricShaft(
-            lPos.clone().addScaledVector(d, 0.45),
-            d,
-            Math.min(14, range * 0.72),
-            1.1,
-            1.1,
-            'cone',
-            col,
-            baseOpacity * 1.1,
-            basePoolOpacity * 1.15,
-            wantDust,
-            i * 19 + Math.round(Math.abs(lPos.x + lPos.z))
-          );
-          spawned += 1;
-        }
-      }
-
-      lightRaysGroup.visible = spawned > 0;
+      lightRaysGroup.visible = false;
     };
 
     // Procedural environment IBL + dynamic Realistic sky/ground-bounce PMREM & CubeCamera reflections
@@ -1664,94 +1436,196 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
     const _snapTarget = new THREE.Vector3();
     const _worldBounds = new THREE.Box3();
+    const _cachedWorldBounds = new THREE.Box3();
     const _worldCenter = new THREE.Vector3();
     const _worldSize = new THREE.Vector3();
-    // Smooth eye adaptation state (1 = far out in bright sunlight -> 5x deeper shadows, 0 = deep shadow center -> 2.5x brighter exterior)
-    let adaptSunFactor = 1.0;
-    let lastAdaptProbeMs = -999;
-    let adaptTargetSun = 1.0;
-    let darkStaySeconds = 0.0;
+    const _sunDirScratch = new THREE.Vector3();
+    const _sunDirAdaptScratch = new THREE.Vector3();
+    const _tmpHiddenVolRays: THREE.Object3D[] = [];
+    const _tmpShownLightCores: THREE.Object3D[] = [];
+    const _tmpPrevCasterStates: Array<{ obj: THREE.Object3D; cast: boolean }> = [];
+    const _hitNormalMat = new THREE.Matrix3();
+    const _hitNormalVec = new THREE.Vector3();
+    const _climbPush = new THREE.Vector3();
+    const _pushBody = new THREE.Vector3();
+    const _dynPush = new THREE.Vector3();
+    const _stepGroundNormal = new THREE.Vector3(0, 1, 0);
+    const _trussTopMat = new THREE.Matrix3();
+    const _trussTopNorm = new THREE.Vector3();
+    const _trussLocalO = new THREE.Vector3();
+    const _trussLocalP1 = new THREE.Vector3();
+    const _groundSupports: Array<{ y: number; obj: SceneObject; nx: number; ny: number; nz: number }> = [];
+    const _ceilRectLocal: Array<[number, number]> = [
+      [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0],
+    ];
+    const _cornerOffsets: Array<[number, number]> = [
+      [0, 0], [0, 0], [0, 0], [0, 0],
+    ];
+    const _studioForward = new THREE.Vector3();
+    const _studioRight = new THREE.Vector3();
+    const _studioUp = new THREE.Vector3(0, 1, 0);
+    const _studioDelta = new THREE.Vector3();
+    const _sortedNpcTracks = new WeakMap<AnimationClip['keyframes'], Map<string, AnimationClip['keyframes']>>();
+    let cachedResolvedLighting = resolveLightingFromSettings(lightingRef.current);
+    let cachedEffectiveProfile = deriveGraphicsProfile(graphicsLevelRef.current);
+    let lastSkyEnvSig = '';
+    let lastKeyLightTx = NaN;
+    let lastKeyLightTy = NaN;
+    let lastKeyLightTz = NaN;
+    let lastKeyLightSpan = NaN;
+    let lastKeyLightSunX = NaN;
+    let lastKeyLightSunY = NaN;
+    let lastKeyLightSunZ = NaN;
+    // Creator-placed Eye Adaptation Zone state (replaces automatic shadow-ray eye adaptation)
     let scatterBloomSurge = 0.0;
     let scatterBloomTarget = 0.0;
     let scatterBloomHoldTimer = 0.0;
-    let wasCameraInShadow = false;
     let baseCanvasFilter = '';
     let lastAppliedFilter = '';
     const _scatBaseCol = new THREE.Color();
     const _scatSunCol = new THREE.Color();
-    const _adaptSamplePos = new THREE.Vector3();
-    const ADAPT_DIRS: Array<[number, number]> = Array.from({ length: 8 }, (_, i) => [
-      Math.cos((i * Math.PI) / 4),
-      Math.sin((i * Math.PI) / 4),
-    ]);
-    const ADAPT_SUN_RADII = [1.6, 3.4, 6.0, 9.5];
+    const _eaLocalPos = new THREE.Vector3();
+    const _eaLocalVel = new THREE.Vector3();
+    const _eaInvQuat = new THREE.Quaternion();
+    const _eaEuler = new THREE.Euler();
+    const eyeAdaptCooldowns = new Map<string, number>();
+    const eyeAdaptInside = new Map<string, boolean>();
+    const eyeAdaptFiredOnce = new Set<string>();
+    let lastPassedLightSec = -999;
+    let eyeAdaptActive = false;
+    let eyeAdaptElapsed = 0;
+    let eyeAdaptDuration = 2.0;
+    let eyeAdaptBlurMax = 0;
+    let eyeAdaptBloomMax = 0;
+    let eyeAdaptAffectBlur = false;
+    let eyeAdaptAffectBloom = false;
+    let eyeAdaptAffectKeyLight = false;
+    let eyeAdaptEnv = 0;
 
-    const updateKeyLightForTarget = (tx: number, ty: number, tz: number) => {
-      const resolvedNow = resolveLightingFromSettings(lightingRef.current);
-      const sunDirNow = computeSunDirection(resolvedNow.clockTime, resolvedNow.sunAzimuth);
+    const resetEyeAdaptState = () => {
+      eyeAdaptCooldowns.clear();
+      eyeAdaptInside.clear();
+      eyeAdaptFiredOnce.clear();
+      lastPassedLightSec = -999;
+      eyeAdaptActive = false;
+      eyeAdaptElapsed = 0;
+      eyeAdaptEnv = 0;
+      scatterBloomSurge = 0;
+      scatterBloomTarget = 0;
+      scatterBloomHoldTimer = 0;
+      lastAppliedFilter = baseCanvasFilter;
+      renderer.domElement.style.filter = baseCanvasFilter;
+    };
+
+    const updateKeyLightForTarget = (tx: number, ty: number, tz: number): boolean => {
+      const resolvedNow = cachedResolvedLighting;
+      const sunDirNow = computeSunDirection(resolvedNow.clockTime, resolvedNow.sunAzimuth, _sunDirScratch);
       const isMaxGraphics = graphicsLevelRef.current >= 9;
+      const bakeEditFullMap =
+        !isPlayingRef.current && isMaxGraphics && lightingRef.current.bakeStaticLights === true;
 
-      if (isMaxGraphics) {
-        // Max Graphics: calculate crisp shadows across the ENTIRE map so distant objects cast/show shadows!
-        _worldBounds.makeEmpty();
-        const curObjs = objectsRef.current;
-        for (let i = 0; i < curObjs.length; i++) {
-          const o = curObjs[i];
-          if (!o.visible || o.type === 'light') continue;
-          const hx = Math.abs(o.scale[0]) * 0.5 + 1;
-          const hy = Math.abs(o.scale[1]) * 0.5 + 1;
-          const hz = Math.abs(o.scale[2]) * 0.5 + 1;
-          _worldBounds.expandByPoint(_rayProbePos.set(o.position[0] - hx, o.position[1] - hy, o.position[2] - hz));
-          _worldBounds.expandByPoint(_rayProbePos.set(o.position[0] + hx, o.position[1] + hy, o.position[2] + hz));
-        }
-        if (_worldBounds.isEmpty()) {
-          _worldBounds.set(new THREE.Vector3(-24, -2, -24), new THREE.Vector3(24, 16, 24));
+      if (bakeEditFullMap) {
+        // Edit mode static baking at Max Graphics: cover cached map bounds
+        if (_cachedWorldBounds.isEmpty()) {
+          _worldBounds.min.set(-24, -2, -24);
+          _worldBounds.max.set(24, 16, 24);
+        } else {
+          _worldBounds.copy(_cachedWorldBounds);
         }
         _worldBounds.getCenter(_worldCenter);
         _worldBounds.getSize(_worldSize);
-        const span = Math.max(20, Math.min(68, Math.hypot(_worldSize.x, _worldSize.y, _worldSize.z) * 0.55 + 4));
+        const span = Math.max(36, Math.min(92, Math.hypot(_worldSize.x, _worldSize.y, _worldSize.z) * 0.62 + 8));
+        if (
+          lastKeyLightTx === _worldCenter.x &&
+          lastKeyLightTy === _worldCenter.y &&
+          lastKeyLightTz === _worldCenter.z &&
+          lastKeyLightSpan === span &&
+          Math.abs(lastKeyLightSunX - sunDirNow.x) < 1e-4 &&
+          Math.abs(lastKeyLightSunY - sunDirNow.y) < 1e-4 &&
+          Math.abs(lastKeyLightSunZ - sunDirNow.z) < 1e-4
+        ) {
+          return false;
+        }
+        lastKeyLightTx = _worldCenter.x;
+        lastKeyLightTy = _worldCenter.y;
+        lastKeyLightTz = _worldCenter.z;
+        lastKeyLightSpan = span;
+        lastKeyLightSunX = sunDirNow.x;
+        lastKeyLightSunY = sunDirNow.y;
+        lastKeyLightSunZ = sunDirNow.z;
+
         keyLight.shadow.camera.left = -span;
         keyLight.shadow.camera.right = span;
         keyLight.shadow.camera.top = span;
         keyLight.shadow.camera.bottom = -span;
         const maxTexelWorld = (span * 2) / Math.max(256, keyLight.shadow.mapSize.width);
-        keyLight.shadow.normalBias = Math.max(0.028, Math.min(0.095, maxTexelWorld * 2.15));
-        const camDist = Math.max(48, span * 1.65);
+        keyLight.shadow.normalBias = Math.max(0.016, Math.min(0.045, maxTexelWorld * 0.85));
+        const camDist = Math.max(75, span * 1.9);
         keyLight.target.position.copy(_worldCenter);
         if (!keyLight.target.parent) scene.add(keyLight.target);
         keyLight.target.updateMatrixWorld();
         keyLight.position.copy(sunDirNow).multiplyScalar(camDist).add(_worldCenter);
-        keyLight.shadow.camera.near = Math.max(2, camDist - span * 1.6);
-        keyLight.shadow.camera.far = camDist + span * 1.6;
+        keyLight.shadow.camera.near = 1;
+        keyLight.shadow.camera.far = camDist * 2.5;
         keyLight.shadow.camera.updateProjectionMatrix();
-        return;
+        return true;
       }
 
       const focusSharp = focusSharpnessRef.current;
-      const sDist = focusSharp
-        ? Math.max(8, Math.min(12, resolvedNow.shadowDistance * 0.56))
-        : Math.max(11, Math.min(15, resolvedNow.shadowDistance));
+      const profileNow = deriveGraphicsProfile(graphicsLevelRef.current);
+      const maxTexNow = Math.min(4096, renderer.capabilities.maxTextureSize || 2048);
+      const shadowCfg = computePlayerShadowConfig({
+        graphicsLevel: graphicsLevelRef.current,
+        focusSharp,
+        baseShadowDistance: resolvedNow.shadowDistance || 42,
+        resolvedMapResolution: resolvedNow.shadowMapResolution || profileNow.shadowMapSize || 2048,
+        profileMapSize: profileNow.shadowMapSize,
+        maxTextureSize: maxTexNow,
+        bakeOn: lightingRef.current.bakeStaticLights === true,
+        isRealMode: resolvedNow.mode === 'realistic',
+        manualSharpness: playerShadowSharpnessRef.current,
+      });
+      const sDist = shadowCfg.frustumHalfSpan;
+      const texelWorld = (sDist * 2) / Math.max(256, keyLight.shadow.mapSize.width);
+      // Snap light target to shadow-map texel grid to eliminate shadow edge swimming/gaps
+      const snapX = Math.round(tx / texelWorld) * texelWorld;
+      const snapY = Math.round(ty / texelWorld) * texelWorld;
+      const snapZ = Math.round(tz / texelWorld) * texelWorld;
+      if (
+        lastKeyLightTx === snapX &&
+        lastKeyLightTy === snapY &&
+        lastKeyLightTz === snapZ &&
+        lastKeyLightSpan === sDist &&
+        Math.abs(lastKeyLightSunX - sunDirNow.x) < 1e-4 &&
+        Math.abs(lastKeyLightSunY - sunDirNow.y) < 1e-4 &&
+        Math.abs(lastKeyLightSunZ - sunDirNow.z) < 1e-4
+      ) {
+        return false;
+      }
+      lastKeyLightTx = snapX;
+      lastKeyLightTy = snapY;
+      lastKeyLightTz = snapZ;
+      lastKeyLightSpan = sDist;
+      lastKeyLightSunX = sunDirNow.x;
+      lastKeyLightSunY = sunDirNow.y;
+      lastKeyLightSunZ = sunDirNow.z;
+
       keyLight.shadow.camera.left = -sDist;
       keyLight.shadow.camera.right = sDist;
       keyLight.shadow.camera.top = sDist;
       keyLight.shadow.camera.bottom = -sDist;
-      const texelWorld = (sDist * 2) / Math.max(256, keyLight.shadow.mapSize.width);
-      keyLight.shadow.normalBias = Math.max(0.022, Math.min(0.065, texelWorld * 2.15));
-      // Snap light target to shadow-map texel grid to eliminate shadow edge swimming/gaps
-      _snapTarget.set(
-        Math.round(tx / texelWorld) * texelWorld,
-        Math.round(ty / texelWorld) * texelWorld,
-        Math.round(tz / texelWorld) * texelWorld
-      );
+      keyLight.shadow.normalBias = Math.max(0.008, Math.min(0.042, texelWorld * 0.85));
+      _snapTarget.set(snapX, snapY, snapZ);
       keyLight.target.position.copy(_snapTarget);
       if (!keyLight.target.parent) scene.add(keyLight.target);
       keyLight.target.updateMatrixWorld();
-      const camDist = Math.max(28, sDist * 1.45);
+      const camDist = Math.max(68, sDist * 1.85);
       keyLight.position.copy(sunDirNow).multiplyScalar(camDist).add(_snapTarget);
-      // Tighten shadow depth buffer range around target to maximize precision and stop wall bleed
-      keyLight.shadow.camera.near = Math.max(4, camDist - 24);
-      keyLight.shadow.camera.far = camDist + 24;
+      // Keep generous depth range so tall walls and roofs always stay inside the shadow map
+      keyLight.shadow.camera.near = 1;
+      keyLight.shadow.camera.far = camDist * 2.5;
       keyLight.shadow.camera.updateProjectionMatrix();
+      return true;
     };
 
     const rimLight = new THREE.DirectionalLight('#93c5fd', 0.28);
@@ -1967,6 +1841,187 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     scene.add(remoteGroup);
     const remotes = new Map<string, RemoteEntry>();
 
+    // Team Create Studio collaborator 3D camera markers + nameplates + frustum wireframes
+    interface StudioCollabRig {
+      clientId: string;
+      color: string;
+      username: string;
+      fov: number;
+      group: THREE.Group;
+      bodyMat: THREE.MeshBasicMaterial;
+      frustumLine: THREE.LineSegments;
+      frustumMat: THREE.LineBasicMaterial;
+      nameSprite: THREE.Sprite;
+      nameTex: THREE.CanvasTexture;
+      nameMat: THREE.SpriteMaterial;
+      targetPos: THREE.Vector3;
+      currentPos: THREE.Vector3;
+      targetQuat: THREE.Quaternion;
+      currentQuat: THREE.Quaternion;
+      visible: boolean;
+    }
+    const studioCollabGroup = new THREE.Group();
+    studioCollabGroup.name = 'korabox_studio_collabs';
+    scene.add(studioCollabGroup);
+    const studioCollabRigs = new Map<string, StudioCollabRig>();
+    const studioTestingIds = new Set<string>();
+    const _collabEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+    const buildFrustumGeometry = (fovDeg: number, depth = 5.5, aspect = 16 / 9): THREE.BufferGeometry => {
+      const halfH = Math.tan(THREE.MathUtils.degToRad(Math.max(25, Math.min(100, fovDeg)) * 0.5)) * depth;
+      const halfW = halfH * aspect;
+      const z = -depth;
+      const verts = new Float32Array([
+        // 4 rays from camera origin to far corners
+        0, 0, 0, -halfW, halfH, z,
+        0, 0, 0, halfW, halfH, z,
+        0, 0, 0, halfW, -halfH, z,
+        0, 0, 0, -halfW, -halfH, z,
+        // far viewport frame rectangle
+        -halfW, halfH, z, halfW, halfH, z,
+        halfW, halfH, z, halfW, -halfH, z,
+        halfW, -halfH, z, -halfW, -halfH, z,
+        -halfW, -halfH, z, -halfW, halfH, z,
+        // tiny top-center notch showing camera "up" orientation
+        -halfW * 0.18, halfH, z, 0, halfH * 1.18, z,
+        halfW * 0.18, halfH, z, 0, halfH * 1.18, z,
+      ]);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      return geo;
+    };
+
+    const createCollabNameSprite = (username: string, color: string) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, 256, 64);
+        const label = (username || 'Builder').slice(0, 18);
+        ctx.font = 'bold 26px system-ui, -apple-system, sans-serif';
+        const metrics = ctx.measureText(label);
+        const padX = 20;
+        const boxW = Math.min(248, Math.max(96, metrics.width + padX * 2 + 16));
+        const boxH = 44;
+        const x = (256 - boxW) * 0.5;
+        const y = 10;
+        ctx.fillStyle = 'rgba(10, 14, 22, 0.88)';
+        ctx.beginPath();
+        ctx.roundRect(x, y, boxW, boxH, 22);
+        ctx.fill();
+        ctx.strokeStyle = color || '#38bdf8';
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
+        // Color indicator dot
+        ctx.fillStyle = color || '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(x + 20, y + boxH * 0.5, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, x + 34, y + boxH * 0.5 + 1);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.scale.set(3.2, 0.8, 1);
+      sprite.position.set(0, 1.35, 0);
+      sprite.renderOrder = 25;
+      sprite.raycast = () => {};
+      return { sprite, tex, mat };
+    };
+
+    const disposeStudioCollabRig = (entry: StudioCollabRig) => {
+      studioCollabGroup.remove(entry.group);
+      entry.group.traverse((child) => {
+        const mesh = child as THREE.Mesh | THREE.LineSegments;
+        if (mesh.geometry) mesh.geometry.dispose();
+      });
+      entry.bodyMat.dispose();
+      entry.frustumMat.dispose();
+      entry.nameTex.dispose();
+      entry.nameMat.dispose();
+    };
+
+    const clearStudioCollabs = () => {
+      for (const entry of studioCollabRigs.values()) {
+        disposeStudioCollabRig(entry);
+      }
+      studioCollabRigs.clear();
+    };
+
+    const createStudioCollabRig = (c: StudioCollaboratorState): StudioCollabRig => {
+      const group = new THREE.Group();
+      const color = c.color || '#38bdf8';
+      const bodyMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92 });
+      const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.44, 0.72), bodyMat);
+      camBody.raycast = () => {};
+      group.add(camBody);
+
+      const lensGeo = new THREE.ConeGeometry(0.28, 0.42, 4);
+      lensGeo.rotateX(Math.PI * 0.5);
+      lensGeo.rotateZ(Math.PI * 0.25);
+      const lens = new THREE.Mesh(lensGeo, bodyMat);
+      lens.position.set(0, 0, -0.52);
+      lens.raycast = () => {};
+      group.add(lens);
+
+      const fov = c.camera?.fov ?? 60;
+      const frustumMat = new THREE.LineBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+      });
+      const frustumLine = new THREE.LineSegments(buildFrustumGeometry(fov), frustumMat);
+      frustumLine.raycast = () => {};
+      group.add(frustumLine);
+
+      const name = createCollabNameSprite(c.username, color);
+      group.add(name.sprite);
+
+      const initPos = c.camera?.pos
+        ? new THREE.Vector3(c.camera.pos[0], c.camera.pos[1], c.camera.pos[2])
+        : new THREE.Vector3(0, 6, 12);
+      const initQuat = new THREE.Quaternion();
+      if (c.camera) {
+        _collabEuler.set(c.camera.pitch, c.camera.yaw, 0, 'YXZ');
+        initQuat.setFromEuler(_collabEuler);
+      }
+      group.position.copy(initPos);
+      group.quaternion.copy(initQuat);
+      // Keep floating name upright above camera world position
+      name.sprite.position.set(0, 1.35, 0);
+
+      studioCollabGroup.add(group);
+      return {
+        clientId: c.clientId,
+        color,
+        username: c.username,
+        fov,
+        group,
+        bodyMat,
+        frustumLine,
+        frustumMat,
+        nameSprite: name.sprite,
+        nameTex: name.tex,
+        nameMat: name.mat,
+        targetPos: initPos.clone(),
+        currentPos: initPos.clone(),
+        targetQuat: initQuat.clone(),
+        currentQuat: initQuat.clone(),
+        visible: Boolean(c.camera && !c.isTesting),
+      };
+    };
+
     const disposeRemoteEntry = (entry: RemoteEntry) => {
       if (entry.bubble) {
         disposeBubbleBillboard(entry.bubble);
@@ -2047,6 +2102,205 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       });
     };
 
+    const syncStudioCollaborators = () => {
+      const list = studioCollaboratorsRef.current || [];
+      const activeClientIds = new Set<string>();
+      const nextTestingIds = new Set<string>();
+
+      for (const c of list) {
+        activeClientIds.add(c.clientId);
+        let rig = studioCollabRigs.get(c.clientId);
+        if (!rig) {
+          rig = createStudioCollabRig(c);
+          studioCollabRigs.set(c.clientId, rig);
+        } else {
+          if (rig.color !== (c.color || '#38bdf8') || rig.username !== c.username) {
+            rig.color = c.color || '#38bdf8';
+            rig.username = c.username;
+            rig.bodyMat.color.set(rig.color);
+            rig.frustumMat.color.set(rig.color);
+            rig.group.remove(rig.nameSprite);
+            rig.nameTex.dispose();
+            rig.nameMat.dispose();
+            const rebuilt = createCollabNameSprite(rig.username, rig.color);
+            rig.nameSprite = rebuilt.sprite;
+            rig.nameTex = rebuilt.tex;
+            rig.nameMat = rebuilt.mat;
+            rig.group.add(rig.nameSprite);
+          }
+          if (c.camera) {
+            rig.targetPos.set(c.camera.pos[0], c.camera.pos[1], c.camera.pos[2]);
+            _collabEuler.set(c.camera.pitch, c.camera.yaw, 0, 'YXZ');
+            rig.targetQuat.setFromEuler(_collabEuler);
+            const nextFov = c.camera.fov ?? 60;
+            if (Math.abs(nextFov - rig.fov) > 0.75) {
+              rig.fov = nextFov;
+              rig.frustumLine.geometry.dispose();
+              rig.frustumLine.geometry = buildFrustumGeometry(nextFov);
+            }
+          }
+        }
+        rig.visible = Boolean(c.camera && !c.isTesting && !isPlayingRef.current);
+        rig.group.visible = rig.visible;
+
+        // Show teammate's live avatar inside Studio while they are Play Testing
+        if (!isPlayingRef.current && c.isTesting && c.testPose) {
+          const rid = `studio_test_${c.clientId}`;
+          nextTestingIds.add(rid);
+          upsertRemote({
+            id: rid,
+            name: c.username || 'Tester',
+            x: c.testPose.x,
+            y: c.testPose.y,
+            z: c.testPose.z,
+            yaw: c.testPose.yaw,
+            walkPhase: c.testPose.walkPhase,
+            shirtColor: c.color || '#38bdf8',
+            updatedAt: Date.now(),
+          });
+        }
+      }
+
+      for (const [id, rig] of studioCollabRigs.entries()) {
+        if (!activeClientIds.has(id)) {
+          disposeStudioCollabRig(rig);
+          studioCollabRigs.delete(id);
+        }
+      }
+
+      if (!isPlayingRef.current) {
+        for (const oldId of studioTestingIds) {
+          if (!nextTestingIds.has(oldId)) {
+            const entry = remotes.get(oldId);
+            if (entry) {
+              disposeRemoteEntry(entry);
+              remotes.delete(oldId);
+            }
+          }
+        }
+        studioTestingIds.clear();
+        for (const id of nextTestingIds) studioTestingIds.add(id);
+      }
+      requestRender();
+    };
+    syncStudioCollaboratorsRef.current = syncStudioCollaborators;
+
+    const updateStudioCollabRigs = (dt: number): boolean => {
+      studioCollabGroup.visible = !isPlayingRef.current;
+      if (isPlayingRef.current || studioCollabRigs.size === 0) return false;
+      const alpha = 1 - Math.exp(-12 * dt);
+      let anyMoving = false;
+      for (const rig of studioCollabRigs.values()) {
+        if (!rig.visible) {
+          rig.group.visible = false;
+          continue;
+        }
+        rig.group.visible = true;
+        if (rig.currentPos.distanceToSquared(rig.targetPos) > 0.0004) {
+          rig.currentPos.lerp(rig.targetPos, alpha);
+          anyMoving = true;
+        } else {
+          rig.currentPos.copy(rig.targetPos);
+        }
+        if (rig.currentQuat.angleTo(rig.targetQuat) > 0.003) {
+          rig.currentQuat.slerp(rig.targetQuat, alpha);
+          anyMoving = true;
+        } else {
+          rig.currentQuat.copy(rig.targetQuat);
+        }
+        rig.group.position.copy(rig.currentPos);
+        rig.group.quaternion.copy(rig.currentQuat);
+        // Keep name label directly above the camera in world Y even when pitched steep
+        _vec3.set(0, 1.35, 0).applyQuaternion(_quat.copy(rig.currentQuat).invert());
+        rig.nameSprite.position.copy(_vec3);
+      }
+      return anyMoving;
+    };
+
+    const animateRemoteAvatars = (dt: number, elapsedSec: number, nowMs: number, forceVisible: boolean): boolean => {
+      remoteGroup.visible = forceVisible || showOthersRef.current;
+      const showPlates = forceVisible || cameraCfgRef.current?.showNameplates !== false;
+      const maxBubbleDist = bubbleMaxDistRef.current;
+      let anyMoving = false;
+      for (const remote of remotes.values()) {
+        const prevX = remote.currentPos.x;
+        const prevY = remote.currentPos.y;
+        const prevZ = remote.currentPos.z;
+        const distSq = remote.currentPos.distanceToSquared(remote.targetPos);
+        if (distSq > 0.0004) anyMoving = true;
+        remote.currentPos.x = THREE.MathUtils.damp(remote.currentPos.x, remote.targetPos.x, 12, dt);
+        remote.currentPos.y = THREE.MathUtils.damp(remote.currentPos.y, remote.targetPos.y, 12, dt);
+        remote.currentPos.z = THREE.MathUtils.damp(remote.currentPos.z, remote.targetPos.z, 12, dt);
+
+        let yawDiff = remote.targetYaw - remote.currentYaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        if (Math.abs(yawDiff) > 0.004) anyMoving = true;
+        remote.currentYaw += yawDiff * Math.min(1, dt * 12);
+
+        remote.rig.root.position.copy(remote.currentPos);
+        remote.rig.root.rotation.y = remote.currentYaw;
+
+        const moveDist = Math.hypot(remote.currentPos.x - prevX, remote.currentPos.z - prevZ);
+        const vyEst = (remote.currentPos.y - prevY) / Math.max(0.001, dt);
+        let rLA = 0;
+        let rRA = 0;
+        let rLL = 0;
+        let rRL = 0;
+        let rHeadX = 0;
+        let rLAZ = -0.05;
+        let rRAZ = 0.05;
+        if (Math.abs(vyEst) > 2.2 && moveDist < 0.04) {
+          const cw = Math.sin(elapsedSec * 9.5);
+          rLA = 2.28 + cw * 0.55;
+          rRA = 2.28 - cw * 0.55;
+          rLAZ = -0.14;
+          rRAZ = 0.14;
+          rLL = 0.42 - cw * 0.45;
+          rRL = 0.42 + cw * 0.45;
+          rHeadX = vyEst > 0 ? 0.28 : -0.2;
+          anyMoving = true;
+        } else if (Math.abs(vyEst) > 2.6) {
+          const rFallSwing = Math.sin(elapsedSec * 7.2) * 0.22;
+          rLA = vyEst > 0 ? 2.38 : 2.618;
+          rRA = vyEst > 0 ? 2.38 : 2.618;
+          rLAZ = vyEst > 0 ? -0.22 : -0.06;
+          rRAZ = vyEst > 0 ? 0.22 : 0.06;
+          rLL = vyEst > 0 ? 0.56 : rFallSwing;
+          rRL = vyEst > 0 ? -0.42 : -rFallSwing;
+          rHeadX = vyEst > 0 ? 0.12 : -0.1;
+          anyMoving = true;
+        } else if (moveDist > 0.008) {
+          const rSwing = Math.sin(remote.targetWalkPhase) * 0.65;
+          rLL = rSwing;
+          rRL = -rSwing;
+          rLA = -rSwing * 0.85;
+          rRA = rSwing * 0.85;
+          anyMoving = true;
+        }
+        remote.rig.leftLeg.rotation.x = THREE.MathUtils.damp(remote.rig.leftLeg.rotation.x, rLL, 16, dt);
+        remote.rig.rightLeg.rotation.x = THREE.MathUtils.damp(remote.rig.rightLeg.rotation.x, rRL, 16, dt);
+        remote.rig.leftArm.rotation.x = THREE.MathUtils.damp(remote.rig.leftArm.rotation.x, rLA, 16, dt);
+        remote.rig.rightArm.rotation.x = THREE.MathUtils.damp(remote.rig.rightArm.rotation.x, rRA, 16, dt);
+        remote.rig.leftArm.rotation.z = THREE.MathUtils.damp(remote.rig.leftArm.rotation.z, rLAZ, 14, dt);
+        remote.rig.rightArm.rotation.z = THREE.MathUtils.damp(remote.rig.rightArm.rotation.z, rRAZ, 14, dt);
+        remote.rig.headGroup.rotation.x = THREE.MathUtils.damp(remote.rig.headGroup.rotation.x, rHeadX, 12, dt);
+
+        if (remote.bubble) {
+          _vec3.set(remote.currentPos.x, remote.currentPos.y + 3.05, remote.currentPos.z);
+          const alive = updateBubbleBillboardLOD(remote.bubble, camera.position, _vec3, nowMs, maxBubbleDist);
+          if (!alive) {
+            disposeBubbleBillboard(remote.bubble);
+            remote.bubble = null;
+          }
+        }
+
+        const nameDist = camera.position.distanceTo(remote.currentPos);
+        remote.nameplate.sprite.visible = showPlates && nameDist < 65 && !remote.bubble?.group.visible;
+      }
+      return anyMoving;
+    };
+
     upsertRemoteRef.current = upsertRemote;
     setRemotesRef.current = (players: RemotePlayerState[]) => {
       const activeIds = new Set(players.map((p) => p.id));
@@ -2057,6 +2311,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
       }
       players.forEach(upsertRemote);
+      if (!isPlayingRef.current) requestRender();
     };
     removeRemoteRef.current = (playerId: string) => {
       const entry = remotes.get(playerId);
@@ -2064,6 +2319,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         disposeRemoteEntry(entry);
         remotes.delete(playerId);
       }
+      if (!isPlayingRef.current) requestRender();
     };
     showBubbleRef.current = (senderId: string, text: string, isOwn: boolean) => {
       if (!bubbleEnabledRef.current || !text.trim()) return;
@@ -2103,15 +2359,55 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
     // Real directional shadows ground the character; no fake circular blob shadow plane.
 
-    // Build mode OrbitControls (free 360° azimuth, vertical polar clamped just inside [0, pi] so camera never flips)
+    // Studio free-look camera state (first-person fly style locked at camera.position — no fixed orbit pivot).
+    // OrbitControls is kept disabled and only its target vector is maintained 8m ahead of the camera for legacy helpers.
     const orbit = new OrbitControls(camera, renderer.domElement);
-    orbit.enableDamping = !isSoftwareGl;
-    orbit.dampingFactor = 0.08;
-    orbit.minPolarAngle = 0.008;
-    orbit.maxPolarAngle = Math.PI - 0.008;
-    orbit.minDistance = 3;
-    orbit.maxDistance = 120;
+    orbit.enabled = false;
     orbit.target.set(0, 1.5, 0);
+    const _studioLookDir = new THREE.Vector3();
+    const _studioLookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    let studioCamYaw = 0;
+    let studioCamPitch = -0.25;
+    let lastStudioCamEmit = 0;
+    let lastStudioCamSig = '';
+
+    const syncStudioAnglesFromCamera = () => {
+      _studioLookEuler.setFromQuaternion(camera.quaternion, 'YXZ');
+      studioCamYaw = _studioLookEuler.y;
+      studioCamPitch = Math.max(-Math.PI * 0.495, Math.min(Math.PI * 0.495, _studioLookEuler.x));
+      _studioLookDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
+      orbit.target.copy(camera.position).addScaledVector(_studioLookDir, 8);
+    };
+
+    const emitStudioCamera = (force = false) => {
+      if (isPlayingRef.current || !onStudioCameraChangeRef.current) return;
+      const now = performance.now();
+      if (!force && now - lastStudioCamEmit < 80) return;
+      const px = Number(camera.position.x.toFixed(2));
+      const py = Number(camera.position.y.toFixed(2));
+      const pz = Number(camera.position.z.toFixed(2));
+      const yw = Number(studioCamYaw.toFixed(3));
+      const pt = Number(studioCamPitch.toFixed(3));
+      const fv = Math.round(camera.fov);
+      const sig = `${px},${py},${pz},${yw},${pt},${fv}`;
+      if (!force && sig === lastStudioCamSig) return;
+      lastStudioCamSig = sig;
+      lastStudioCamEmit = now;
+      onStudioCameraChangeRef.current({ pos: [px, py, pz], yaw: yw, pitch: pt, fov: fv });
+    };
+
+    const applyStudioCameraRotation = () => {
+      _studioLookEuler.set(studioCamPitch, studioCamYaw, 0, 'YXZ');
+      camera.quaternion.setFromEuler(_studioLookEuler);
+      _studioLookDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
+      orbit.target.copy(camera.position).addScaledVector(_studioLookDir, 8);
+      if (keyLight.castShadow) {
+        updateKeyLightForTarget(orbit.target.x, orbit.target.y, orbit.target.z);
+      }
+      emitStudioCamera(false);
+    };
+
+    syncStudioAnglesFromCamera();
 
     const transformControls = new TransformControls(camera, renderer.domElement);
     transformControls.setSize(1.35);
@@ -2196,16 +2492,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     };
 
     let lastStudioVfxMs = performance.now();
-    const hasActiveStudioEffects = (): boolean => {
-      const list = objectsRef.current;
-      for (let i = 0; i < list.length; i++) {
-        const o = list[i];
-        if (!o.visible) continue;
-        if (isWaterObject(o)) return true;
-        if (o.effects && o.effects.some((ef) => ef.enabled !== false)) return true;
-      }
-      return false;
-    };
+    const hasActiveStudioEffects = (): boolean => cachedHasWater || cachedHasEffects;
 
     const requestRender = () => {
       if (disposed || isPlayingRef.current) return;
@@ -2217,7 +2504,6 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       frameId = window.requestAnimationFrame(() => {
         if (disposed) return;
         renderDirty = false;
-        orbit.update();
         skyDome.mesh.position.copy(camera.position);
         volumetricHazeMesh.position.copy(camera.position);
         const nowPerf = performance.now();
@@ -2225,13 +2511,14 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         lastStudioVfxMs = nowPerf;
         volumetricHazeMat.uniforms.uTime.value = nowPerf * 0.001;
         syncLightRayTime(nowPerf * 0.001);
+        const collabsMoving = updateStudioCollabRigs(studioDt);
+        const remotesMoving = animateRemoteAvatars(studioDt, nowPerf * 0.001, Date.now(), studioTestingIds.size > 0);
         const studioVfxOn = !maxFpsRef.current && !isSoftwareGl && hasActiveStudioEffects();
         if (studioVfxOn) {
-          updateAnimatedWaterInRoot(worldGroup, nowPerf * 0.001);
-          updatePartEffectsInRoot(worldGroup, studioDt, nowPerf * 0.001);
+          if (cachedHasWater) updateAnimatedWaterInRoot(worldGroup, nowPerf * 0.001);
+          if (cachedHasEffects) updatePartEffectsInRoot(worldGroup, studioDt, nowPerf * 0.001);
         }
-        const movedEnv = lastCubeEnvPos.distanceTo(orbit.target);
-        if (cubeEnvDirty || (movedEnv > 10.0 && nowPerf - lastCubeEnvCaptureMs > 2400)) {
+        if (cubeEnvDirty && hasReflectiveWorldParts()) {
           refreshDynamicCubeEnv(orbit.target.x, orbit.target.y + 2, orbit.target.z);
         }
         if (selectionHelper.visible) selectionHelper.update();
@@ -2239,7 +2526,14 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         emitStats(fpsFrames > 0 ? (fpsFrames * 1000) / Math.max(1, fpsAccum) : 60);
         const done = () => {
           renderBusy = false;
-          if (!isPlayingRef.current && (renderDirty || (!maxFpsRef.current && !isSoftwareGl && hasActiveStudioEffects()))) {
+          if (
+            !isPlayingRef.current &&
+            (renderDirty ||
+              collabsMoving ||
+              remotesMoving ||
+              studioTestingIds.size > 0 ||
+              (!maxFpsRef.current && !isSoftwareGl && hasActiveStudioEffects()))
+          ) {
             requestRender();
           }
         };
@@ -2249,11 +2543,42 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     };
     runtimeStateRef.current.requestRender = requestRender;
 
-    const refreshDynamicCubeEnv = (anchorX: number, anchorY: number, anchorZ: number) => {
+    const computeBakedEnvSig = (): string => {
+      const list = objectsRef.current;
+      let visCount = 0;
+      let lightCount = 0;
+      let posHash = 0;
+      for (let i = 0; i < list.length; i++) {
+        const o = list[i];
+        if (!o.visible || o.negate) continue;
+        visCount += 1;
+        if (o.type === 'light') lightCount += 1;
+        posHash = (posHash * 31 + Math.round(o.position[0] * 2) + Math.round(o.position[1] * 2) + Math.round(o.position[2] * 2)) | 0;
+      }
+      return `${lastSkyEnvSig}|b:${bakedLightsCount}|v:${visCount}|l:${lightCount}|p:${posHash}|w:${cachedHasWater ? 1 : 0}|m:${cachedHasMetal ? 1 : 0}|g:${cachedHasGlass ? 1 : 0}`;
+    };
+
+    const refreshDynamicCubeEnv = (anchorX: number, anchorY: number, anchorZ: number, force = false) => {
       if (isSoftwareGl || maxFpsRef.current || !cubeReflectionCam || !cubeReflectionRT) return;
-      const resolved = resolveLightingFromSettings(lightingRef.current);
-      const hasMetal = hasReflectiveMetalParts();
-      if (!(resolved.mode === 'realistic' && resolved.skyReflections) && !hasMetal) return;
+      if (!hasReflectiveWorldParts()) {
+        if (activeEnvTarget && activeEnvTarget !== skyEnvTarget) {
+          activeEnvTarget.dispose();
+          activeEnvTarget = null;
+        }
+        lastBakedEnvSig = '';
+        scene.environment = skyEnvTarget.texture;
+        cubeEnvDirty = false;
+        return;
+      }
+
+      // Reuse already-baked lighting reflection probe whenever static world & lighting match (zero recapture stutter!)
+      const nextBakedSig = computeBakedEnvSig();
+      if (!force && activeEnvTarget && activeEnvTarget !== skyEnvTarget && nextBakedSig === lastBakedEnvSig) {
+        scene.environment = activeEnvTarget.texture;
+        bindBakedReflectionEnv(activeEnvTarget.texture);
+        cubeEnvDirty = false;
+        return;
+      }
 
       // Pick a capture point clear of solid part interiors so metallic reflections see parts & lights crisply
       let capX = anchorX;
@@ -2293,29 +2618,29 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
       // Hide volumetric beams, reveal cubemap-only light cores on placed lights,
       // and strictly exclude local player, remote players, bubbles, tools, and player shadows!
-      const hiddenVolRays: THREE.Object3D[] = [];
-      const shownLightCores: THREE.Object3D[] = [];
+      _tmpHiddenVolRays.length = 0;
+      _tmpShownLightCores.length = 0;
+      _tmpPrevCasterStates.length = 0;
       for (const grp of objectMap.values()) {
         grp.traverse((ch) => {
           if (ch.userData?.isVolumetricRay && ch.visible) {
             ch.visible = false;
-            hiddenVolRays.push(ch);
+            _tmpHiddenVolRays.push(ch);
           } else if (ch.userData?.isReflectionLightCore && !ch.visible) {
             ch.visible = true;
-            shownLightCores.push(ch);
+            _tmpShownLightCores.push(ch);
           }
         });
       }
-      const prevCasterStates: Array<{ obj: THREE.Object3D; cast: boolean }> = [];
       avatar.root.traverse((ch) => {
         if ((ch as THREE.Mesh).isMesh && ch.castShadow) {
-          prevCasterStates.push({ obj: ch, cast: ch.castShadow });
+          _tmpPrevCasterStates.push({ obj: ch, cast: ch.castShadow });
           ch.castShadow = false;
         }
       });
       remoteGroup.traverse((ch) => {
         if ((ch as THREE.Mesh).isMesh && ch.castShadow) {
-          prevCasterStates.push({ obj: ch, cast: ch.castShadow });
+          _tmpPrevCasterStates.push({ obj: ch, cast: ch.castShadow });
           ch.castShadow = false;
         }
       });
@@ -2350,9 +2675,14 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       volumetricHazeMesh.visible = wasHazeVis;
       lightRaysGroup.visible = wasRaysVis;
       skyDome.mesh.position.set(prevSkyPosX, prevSkyPosY, prevSkyPosZ);
-      for (const ch of hiddenVolRays) ch.visible = true;
-      for (const ch of shownLightCores) ch.visible = false;
-      for (const entry of prevCasterStates) entry.obj.castShadow = entry.cast;
+      for (let i = 0; i < _tmpHiddenVolRays.length; i++) _tmpHiddenVolRays[i].visible = true;
+      for (let i = 0; i < _tmpShownLightCores.length; i++) _tmpShownLightCores[i].visible = false;
+      for (let i = 0; i < _tmpPrevCasterStates.length; i++) {
+        _tmpPrevCasterStates[i].obj.castShadow = _tmpPrevCasterStates[i].cast;
+      }
+      _tmpHiddenVolRays.length = 0;
+      _tmpShownLightCores.length = 0;
+      _tmpPrevCasterStates.length = 0;
 
       renderer.shadowMap.autoUpdate = prevShadowAutoUpdate;
 
@@ -2361,7 +2691,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         activeEnvTarget.dispose();
       }
       activeEnvTarget = nextTarget;
+      lastBakedEnvSig = nextBakedSig;
       scene.environment = activeEnvTarget.texture;
+      bindBakedReflectionEnv(activeEnvTarget.texture);
       cubeEnvDirty = false;
       lastCubeEnvPos.set(anchorX, anchorY, anchorZ);
       lastCubeEnvCaptureMs = performance.now();
@@ -2371,7 +2703,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       const l = lightingRef.current;
       const resolved = resolveLightingFromSettings(l);
       const profile = getEffectiveProfile();
-      const sunDir = computeSunDirection(resolved.clockTime, resolved.sunAzimuth);
+      cachedResolvedLighting = resolved;
+      cachedEffectiveProfile = profile;
+      const sunDir = computeSunDirection(resolved.clockTime, resolved.sunAzimuth, _sunDirScratch);
 
       // Keep far plane beyond the sky dome radius so the sky never clips at low graphics presets
       camera.far = Math.max(420, profile.viewDistance);
@@ -2417,33 +2751,44 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       const focusSharp = focusSharpnessRef.current;
 
       // Update live procedural sky + ground-bounce PMREM environment map
-      envSkyMat.uniforms.uTop.value.set(resolved.skyTopColor);
-      envSkyMat.uniforms.uHorizon.value.set(resolved.skyHorizonColor);
-      envSkyMat.uniforms.uBottom.value.set(resolved.skyBottomColor);
-      envSkyMat.uniforms.uSunCol.value.set(resolved.sunColor);
-      envSkyMat.uniforms.uSunDir.value.copy(sunDir);
-      envBounceFloorMat.color
-        .set(resolved.groundBounceColor)
-        .lerp(new THREE.Color(resolved.sunColor), isRealMode ? 0.24 : 0.12);
+      const envSig = `${isRealMode}|${maxFps}|${resolved.skyTopColor}|${resolved.skyHorizonColor}|${resolved.skyBottomColor}|${resolved.sunColor}|${resolved.groundBounceColor}|${sunDir.x.toFixed(2)},${sunDir.y.toFixed(2)},${sunDir.z.toFixed(2)}`;
+      if (envSig !== lastSkyEnvSig) {
+        lastSkyEnvSig = envSig;
+        envSkyMat.uniforms.uTop.value.set(resolved.skyTopColor);
+        envSkyMat.uniforms.uHorizon.value.set(resolved.skyHorizonColor);
+        envSkyMat.uniforms.uBottom.value.set(resolved.skyBottomColor);
+        envSkyMat.uniforms.uSunCol.value.set(resolved.sunColor);
+        envSkyMat.uniforms.uSunDir.value.copy(sunDir);
+        envBounceFloorMat.color
+          .set(resolved.groundBounceColor)
+          .lerp(new THREE.Color(resolved.sunColor), isRealMode ? 0.24 : 0.12);
 
-      const nextSkyTarget = isRealMode && !maxFps
-        ? pmremGenerator.fromScene(envBounceScene, 0.025)
-        : pmremGenerator.fromScene(roomEnvScene, 0.04);
-      skyEnvTarget.dispose();
-      skyEnvTarget = nextSkyTarget;
+        const nextSkyTarget = isRealMode && !maxFps
+          ? pmremGenerator.fromScene(envBounceScene, 0.025)
+          : pmremGenerator.fromScene(roomEnvScene, 0.04);
+        skyEnvTarget.dispose();
+        skyEnvTarget = nextSkyTarget;
+      }
 
-      const wantWorldEnvCapture =
-        !maxFps && !isSoftwareGl && ((isRealMode && resolved.skyReflections) || hasReflectiveMetalParts());
+      const wantWorldEnvCapture = !maxFps && !isSoftwareGl && hasReflectiveWorldParts();
       if (!wantWorldEnvCapture) {
         if (activeEnvTarget) {
           activeEnvTarget.dispose();
           activeEnvTarget = null;
         }
+        lastBakedEnvSig = '';
         scene.environment = skyEnvTarget.texture;
+        cubeEnvDirty = false;
       } else {
-        scene.environment = skyEnvTarget.texture;
-        cubeEnvDirty = true; // trigger fresh world-parts & lights-only reflection capture
-        lastCubeEnvCaptureMs = -9999;
+        const nextBakedSig = computeBakedEnvSig();
+        if (activeEnvTarget && activeEnvTarget !== skyEnvTarget && nextBakedSig === lastBakedEnvSig) {
+          scene.environment = activeEnvTarget.texture;
+          bindBakedReflectionEnv(activeEnvTarget.texture);
+          cubeEnvDirty = false;
+        } else {
+          scene.environment = activeEnvTarget ? activeEnvTarget.texture : skyEnvTarget.texture;
+          cubeEnvDirty = true; // bake once for updated lighting/world
+        }
       }
 
       scene.environmentIntensity = maxFps
@@ -2479,23 +2824,48 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       hemiLight.groundColor.set(resolved.groundBounceColor);
       hemiLight.intensity = isRealMode ? resolved.ambientIntensity * 0.62 : resolved.ambientIntensity * 0.78;
 
-      const sDist = focusSharp
-        ? Math.max(8, Math.min(12, resolved.shadowDistance * 0.56))
-        : Math.max(11, Math.min(15, resolved.shadowDistance));
+      const bakeOn = lightingRef.current.bakeStaticLights === true;
+      const shadowOn = !isSoftwareGl && !maxFps && resolved.shadowEnabled && profile.shadowsEnabled;
+      renderer.shadowMap.enabled = shadowOn;
+      keyLight.castShadow = shadowOn;
+
+      const maxTexSize = Math.min(4096, renderer.capabilities.maxTextureSize || 2048);
+      const shadowCfg = computePlayerShadowConfig({
+        graphicsLevel: graphicsLevelRef.current,
+        focusSharp,
+        baseShadowDistance: resolved.shadowDistance || 42,
+        resolvedMapResolution: resolved.shadowMapResolution || profile.shadowMapSize || 2048,
+        profileMapSize: profile.shadowMapSize,
+        maxTextureSize: maxTexSize,
+        bakeOn,
+        isRealMode,
+        manualSharpness: playerShadowSharpnessRef.current,
+      });
+      const targetMapSize = shadowCfg.mapSize;
+      if (shadowOn && keyLight.shadow.mapSize.width !== targetMapSize) {
+        keyLight.shadow.mapSize.width = targetMapSize;
+        keyLight.shadow.mapSize.height = targetMapSize;
+        keyLight.shadow.map?.dispose();
+        keyLight.shadow.map = null;
+      }
+
+      const sDist = shadowCfg.frustumHalfSpan;
       keyLight.shadow.camera.left = -sDist;
       keyLight.shadow.camera.right = sDist;
       keyLight.shadow.camera.top = sDist;
       keyLight.shadow.camera.bottom = -sDist;
-      keyLight.shadow.camera.near = 0.5;
-      keyLight.shadow.camera.far = Math.max(85, sDist * 4.2);
+      keyLight.shadow.camera.near = 1;
+      keyLight.shadow.camera.far = Math.max(170, sDist * 4.6);
       keyLight.shadow.camera.updateProjectionMatrix();
       keyLight.color.set(resolved.sunColor);
       keyLight.intensity = resolved.brightness;
-      const bakeOn = lightingRef.current.bakeStaticLights === true;
-      keyLight.shadow.radius = bakeOn ? 1.05 : Math.max(1.05, Math.min(1.65, resolved.shadowSoftness));
-      keyLight.shadow.bias = bakeOn ? -0.0004 : Math.max(-0.0009, Math.min(-0.00028, resolved.shadowBias));
-      const baseTexelWorld = (sDist * 2) / Math.max(256, keyLight.shadow.mapSize.width);
-      keyLight.shadow.normalBias = Math.max(0.022, Math.min(0.065, Math.max(resolved.shadowNormalBias, baseTexelWorld * 2.15)));
+      const baseRadius = bakeOn ? 1.05 : Math.max(1.05, Math.min(1.65, resolved.shadowSoftness));
+      keyLight.shadow.radius = Math.max(0.55, baseRadius * shadowCfg.radiusScale);
+      const baseBias = bakeOn ? -0.00035 : Math.max(-0.0006, Math.min(-0.00025, resolved.shadowBias || -0.00045));
+      keyLight.shadow.bias = Math.max(-0.0005, Math.min(-0.00018, baseBias / Math.sqrt(shadowCfg.sharpness)));
+      const baseTexelWorld = (sDist * 2) / Math.max(256, targetMapSize);
+      keyLight.shadow.normalBias = Math.max(0.008, Math.min(0.042, baseTexelWorld * 0.85));
+      keyLight.shadow.needsUpdate = true;
 
       if (!isPlayingRef.current) {
         updateKeyLightForTarget(orbit.target.x, orbit.target.y, orbit.target.z);
@@ -2557,29 +2927,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
       renderer.toneMappingExposure = resolved.exposure * profile.exposureBoost;
 
-      const shadowOn = !isSoftwareGl && !maxFps && resolved.shadowEnabled && profile.shadowsEnabled;
-      renderer.shadowMap.enabled = shadowOn;
-      keyLight.castShadow = shadowOn;
-
-      const maxTexSize = Math.min(2048, renderer.capabilities.maxTextureSize || 2048);
-      const targetMapSize = Math.min(
-        maxTexSize,
-        bakeOn || isRealMode || focusSharp
-          ? Math.max(1024, Math.min(2048, resolved.shadowMapResolution || profile.shadowMapSize || 2048))
-          : Math.max(1024, Math.min(2048, profile.shadowMapSize))
-      );
-      if (shadowOn && keyLight.shadow.mapSize.width !== targetMapSize) {
-        keyLight.shadow.mapSize.width = targetMapSize;
-        keyLight.shadow.mapSize.height = targetMapSize;
-        keyLight.shadow.map?.dispose();
-        keyLight.shadow.map = null;
-      }
       if (!isPlayingRef.current) {
-        darkStaySeconds = 0;
-        scatterBloomSurge = 0;
-        scatterBloomTarget = 0;
-        scatterBloomHoldTimer = 0;
-        wasCameraInShadow = false;
+        resetEyeAdaptState();
       }
 
       // Dynamic sharpness vs Max FPS pixel ratio scaling
@@ -2604,6 +2953,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       if (!isPlayingRef.current || scatterBloomSurge <= 0.01) {
         lastAppliedFilter = baseCanvasFilter;
         renderer.domElement.style.filter = baseCanvasFilter;
+      }
+
+      if (shadowOn) {
+        lastKeyLightSpan = NaN;
+        renderer.shadowMap.needsUpdate = true;
       }
 
       if (bakeOn && bakedLightsCount === 0 && objectsRef.current.length > 0) {
@@ -2759,6 +3113,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       keyLight.shadow.bias = -0.00042;
       keyLight.shadow.normalBias = Math.max(0.024, Math.min(0.065, ((keyLight.shadow.camera.right - keyLight.shadow.camera.left) / Math.max(256, keyLight.shadow.mapSize.width)) * 2.1));
       keyLight.shadow.needsUpdate = true;
+      renderer.shadowMap.needsUpdate = true;
 
       bakedLightsCount = count;
       requestRender();
@@ -2807,8 +3162,29 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       const individual: SceneObject[] = [];
       const cuttersMap = new Map<string, SceneObject[]>();
 
+      sceneObjById = new Map<string, SceneObject>();
+      cachedHasMetal = false;
+      cachedHasWater = false;
+      cachedHasGlass = false;
+      cachedHasEffects = false;
+      _cachedWorldBounds.makeEmpty();
       for (const obj of list) {
-        if (!obj.negate && obj.visible) {
+        sceneObjById.set(obj.id, obj);
+        if (!obj.visible) continue;
+        if (obj.type !== 'light') {
+          const hx = Math.abs(obj.scale[0]) * 0.5 + 1;
+          const hy = Math.abs(obj.scale[1]) * 0.5 + 1;
+          const hz = Math.abs(obj.scale[2]) * 0.5 + 1;
+          _cachedWorldBounds.expandByPoint(_rayProbePos.set(obj.position[0] - hx, obj.position[1] - hy, obj.position[2] - hz));
+          _cachedWorldBounds.expandByPoint(_rayProbePos.set(obj.position[0] + hx, obj.position[1] + hy, obj.position[2] + hz));
+        }
+        if (isWaterObject(obj)) cachedHasWater = true;
+        else if (isGlassSceneObj(obj) && (obj.material.reflectance === undefined || obj.material.reflectance > 0.01)) cachedHasGlass = true;
+        else if (isReflectiveMetalObj(obj)) cachedHasMetal = true;
+        if (!cachedHasEffects && obj.effects && obj.effects.some((ef) => ef.enabled !== false)) {
+          cachedHasEffects = true;
+        }
+        if (!obj.negate) {
           const cutters = getCuttersForTarget(obj, list);
           if (cutters.length > 0) {
             cuttersMap.set(obj.id, cutters);
@@ -2844,7 +3220,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           obj.material.opacity >= 0.99;
 
         if (eligibleForInstancing && obj.instancedGroup) {
-          const bucketKey = `${obj.instancedGroup}:${obj.type}`;
+          const reflKey =
+            obj.material.reflectance !== undefined && obj.material.reflectance <= 0.01
+              ? 'nr'
+              : (obj.material.reflectance ?? 0.5).toFixed(2);
+          const bucketKey = `${obj.instancedGroup}:${obj.type}:${obj.material.metalness.toFixed(2)}:${obj.material.roughness.toFixed(2)}:${reflKey}`;
           const arr = batchBuckets.get(bucketKey) || [];
           arr.push(obj);
           batchBuckets.set(bucketKey, arr);
@@ -2853,17 +3233,23 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
       }
 
-      const resolvedLightingNow = resolveLightingFromSettings(lightingRef.current);
+      const resolvedLightingNow = cachedResolvedLighting;
       const isRealModeNow = resolvedLightingNow.mode === 'realistic';
       for (const [key, groupObjs] of batchBuckets.entries()) {
         if (groupObjs.length >= 3) {
+          const sampleMat = groupObjs[0].material;
+          const noRefl = sampleMat.reflectance !== undefined && sampleMat.reflectance <= 0.01;
           const mat = new THREE.MeshStandardMaterial({
             color: '#ffffff',
-            roughness: groupObjs[0].material.roughness,
-            metalness: groupObjs[0].material.metalness,
-            envMapIntensity: isRealModeNow ? 1.12 * resolvedLightingNow.specularBoost : 1.0,
+            roughness: noRefl ? 1.0 : sampleMat.roughness,
+            metalness: noRefl ? 0.0 : sampleMat.metalness,
+            envMapIntensity: noRefl ? 0.0 : isRealModeNow ? 1.12 * resolvedLightingNow.specularBoost : 1.0,
             shadowSide: THREE.FrontSide,
           });
+          if (noRefl) {
+            mat.envMap = null;
+            mat.userData.noReflection = true;
+          }
           const inst = new THREE.InstancedMesh(sharedGeos.box, mat, groupObjs.length);
           inst.castShadow = true;
           inst.receiveShadow = true;
@@ -2913,6 +3299,49 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         });
         worldGroup.add(group);
         objectMap.set(obj.id, group);
+        // Eye Adaptation Zone visual guide (visible in Studio only, invisible trigger in Play mode)
+        if (obj.eyeAdapt) {
+          if (isPlayingRef.current) {
+            group.visible = false;
+          } else if (obj.eyeAdapt.showGuideInStudio !== false) {
+            const accentHex = obj.eyeAdapt.enabled ? '#00a2ff' : '#64748b';
+            const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+            const edgeMat = new THREE.LineBasicMaterial({ color: accentHex, transparent: true, opacity: 0.9 });
+            const wire = new THREE.LineSegments(edgeGeo, edgeMat);
+            wire.scale.set(
+              Math.max(0.1, obj.scale[0]),
+              Math.max(0.1, obj.scale[1]),
+              Math.max(0.1, obj.scale[2])
+            );
+            wire.raycast = () => {};
+            group.add(wire);
+
+            // Direction arrow showing required entry direction into the zone
+            const dirMap: Record<string, THREE.Vector3> = {
+              front: new THREE.Vector3(0, 0, -1),
+              back: new THREE.Vector3(0, 0, 1),
+              left: new THREE.Vector3(-1, 0, 0),
+              right: new THREE.Vector3(1, 0, 0),
+              top: new THREE.Vector3(0, 1, 0),
+              bottom: new THREE.Vector3(0, -1, 0),
+            };
+            const arrowDir = dirMap[obj.eyeAdapt.direction];
+            if (arrowDir) {
+              const arrow = new THREE.ArrowHelper(
+                arrowDir,
+                new THREE.Vector3(0, 0, 0),
+                Math.max(1.8, Math.min(4.0, Math.max(obj.scale[0], obj.scale[2]) * 0.45)),
+                obj.eyeAdapt.enabled ? 0xff2a3c : 0x94a3b8,
+                0.65,
+                0.42
+              );
+              arrow.traverse((n) => {
+                n.raycast = () => {};
+              });
+              group.add(arrow);
+            }
+          }
+        }
         if (obj.humanoid?.enabled && obj.humanoid.autoIdleAnim && !activeHumanoidAnims.has(obj.id)) {
           activeHumanoidAnims.set(obj.id, {
             clipName: obj.humanoid.autoIdleAnim,
@@ -2984,7 +3413,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
                   if (std) {
                     if (std.map && !std.map.userData.shared) std.map.dispose();
                     std.map = tex;
-                    if (isRealModeNow) {
+                    if (isRealModeNow && !std.userData?.noReflection) {
                       std.envMapIntensity = Math.max(std.envMapIntensity ?? 1, 1.05 * resolvedLightingNow.specularBoost);
                     }
                     std.needsUpdate = true;
@@ -3046,6 +3475,10 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           });
         }
       }
+
+      // Update world matrices immediately so raycasts inside Play Mode never sample stale origin matrices after a rebuild
+      worldGroup.updateMatrixWorld(true);
+      instancedGroup.updateMatrixWorld(true);
 
       // Build solid mesh + shadow-caster raycast lists for CSG collision & hitbox shadow/scattering checks
       solidRaycastTargets = [];
@@ -3129,7 +3562,28 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
       runBakeStaticLights();
       rebuildGlassCaustics();
-      cubeEnvDirty = true;
+      if (!hasReflectiveWorldParts()) {
+        if (activeEnvTarget && activeEnvTarget !== skyEnvTarget) {
+          activeEnvTarget.dispose();
+          activeEnvTarget = null;
+        }
+        lastBakedEnvSig = '';
+        scene.environment = skyEnvTarget.texture;
+        cubeEnvDirty = false;
+      } else {
+        const nextBakedSig = computeBakedEnvSig();
+        if (activeEnvTarget && activeEnvTarget !== skyEnvTarget && nextBakedSig === lastBakedEnvSig) {
+          // Immediately reuse the baked lighting reflection map across newly built water/metal/glass meshes!
+          scene.environment = activeEnvTarget.texture;
+          bindBakedReflectionEnv(activeEnvTarget.texture);
+          cubeEnvDirty = false;
+        } else {
+          bindBakedReflectionEnv(activeEnvTarget ? activeEnvTarget.texture : skyEnvTarget.texture);
+          cubeEnvDirty = true;
+        }
+      }
+      lastKeyLightSpan = NaN;
+      renderer.shadowMap.needsUpdate = true;
       if (isPlayingRef.current) {
         const rtNow = runtimeStateRef.current;
         rebuildLightRays(rtNow.playerPos.x, rtNow.playerPos.y, rtNow.playerPos.z, true);
@@ -3237,13 +3691,18 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     runtimeStateRef.current.focusObject = (id: string) => {
       const target = objectsRef.current.find((o) => o.id === id);
       if (!target) return;
-      orbit.target.set(target.position[0], target.position[1], target.position[2]);
       const dist = Math.max(8, Math.max(target.scale[0], target.scale[1], target.scale[2]) * 2.2);
       camera.position.set(
         target.position[0] + dist * 0.7,
         target.position[1] + dist * 0.55,
         target.position[2] + dist * 0.7
       );
+      camera.lookAt(target.position[0], target.position[1], target.position[2]);
+      syncStudioAnglesFromCamera();
+      if (keyLight.castShadow) {
+        updateKeyLightForTarget(orbit.target.x, orbit.target.y, orbit.target.z);
+      }
+      emitStudioCamera(true);
       requestRender();
     };
 
@@ -3350,7 +3809,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     transformControls.addEventListener('dragging-changed', (ev) => {
       const dragging = Boolean(ev.value);
       isDraggingGizmo = dragging;
-      orbit.enabled = !dragging;
+      orbit.enabled = false;
 
       const attached = transformControls.object;
       if (dragging && attached) {
@@ -3456,8 +3915,9 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const m = transformControls.mode;
         const axis = transformControls.axis;
 
-        if (m === 'translate' && axis !== 'Y') {
-          // Keep dragged object(s) resting cleanly on top of supporting surfaces beneath when center/planar dragging
+        // Only snap onto supporting surfaces when dragging the CENTER free-move handle ('XYZ').
+        // Arrow drags (X/Y/Z), planar drags (XY/XZ/YZ), rotate, and scale move freely and may sink under parts.
+        if (m === 'translate' && axis === 'XYZ') {
           const isBaseplateDrag = draggedIdsSet.has('baseplate_main');
           if (!isBaseplateDrag) {
             const probeTopY = obj.position.y + dragBottomOffset + 1.8;
@@ -3605,16 +4065,34 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
             // Ignore capture errors on synthetic events
           }
         }
-      } else if (ev.pointerType === 'touch' && ev.button === 0 && !isDraggingGizmo) {
-        const downX = ev.clientX;
-        const downY = ev.clientY;
-        longPressTimer = window.setTimeout(() => {
-          longPressTimer = null;
-          if (!isDraggingGizmo && !isPlayingRef.current) {
-            longPressTriggered = true;
-            openContextForClient(downX, downY);
+      } else {
+        if (ev.pointerType === 'touch') {
+          activeTouchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+          if (activeTouchPointers.size === 2) {
+            const pts = Array.from(activeTouchPointers.values());
+            prevPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+            lookPointerId = null;
+            isLookingPlayCam = false;
+            clearLongPress();
+            return;
           }
-        }, 440);
+        }
+        if (!isDraggingGizmo && transformControls.axis === null && lookPointerId === null) {
+          lookPointerId = ev.pointerId;
+          isLookingPlayCam = false; // becomes true once dragged past 4px so clicks still select parts
+          lastLookPos = { x: ev.clientX, y: ev.clientY };
+        }
+        if (ev.pointerType === 'touch' && ev.button === 0 && !isDraggingGizmo) {
+          const downX = ev.clientX;
+          const downY = ev.clientY;
+          longPressTimer = window.setTimeout(() => {
+            longPressTimer = null;
+            if (!isDraggingGizmo && !isPlayingRef.current && !isLookingPlayCam) {
+              longPressTriggered = true;
+              openContextForClient(downX, downY);
+            }
+          }, 440);
+        }
       }
     };
 
@@ -3624,13 +4102,22 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           clearLongPress();
         }
       }
-      if (isPlayingRef.current && ev.pointerType === 'touch' && activeTouchPointers.has(ev.pointerId)) {
+      if (ev.pointerType === 'touch' && activeTouchPointers.has(ev.pointerId)) {
         activeTouchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
         if (activeTouchPointers.size === 2) {
           const pts = Array.from(activeTouchPointers.values());
           const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
           if (prevPinchDist !== null && Math.abs(d - prevPinchDist) > 0.5) {
-            adjustTargetZoom((prevPinchDist - d) * 0.045);
+            if (isPlayingRef.current) {
+              adjustTargetZoom((prevPinchDist - d) * 0.045);
+            } else {
+              _studioLookDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
+              camera.position.addScaledVector(_studioLookDir, (d - prevPinchDist) * 0.08);
+              orbit.target.copy(camera.position).addScaledVector(_studioLookDir, 8);
+              if (keyLight.castShadow) updateKeyLightForTarget(orbit.target.x, orbit.target.y, orbit.target.z);
+              emitStudioCamera(false);
+              requestRender();
+            }
           }
           prevPinchDist = d;
           return;
@@ -3648,6 +4135,35 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const maxPitch = Math.PI * 0.499;
         rt.cameraYaw -= dx * 0.007 * sens;
         rt.cameraPitch = Math.max(minPitch, Math.min(maxPitch, rt.cameraPitch + dy * 0.006 * sens));
+      } else if (!isPlayingRef.current && !isDraggingGizmo && ev.pointerId === lookPointerId) {
+        if (transformControls.axis !== null) {
+          isLookingPlayCam = false;
+          lookPointerId = null;
+          return;
+        }
+        const totalMove = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
+        if (!isLookingPlayCam && totalMove > 4) {
+          isLookingPlayCam = true;
+          clearLongPress();
+          try {
+            renderer.domElement.setPointerCapture(ev.pointerId);
+          } catch {
+            // ignore
+          }
+        }
+        if (isLookingPlayCam) {
+          const dx = ev.clientX - lastLookPos.x;
+          const dy = ev.clientY - lastLookPos.y;
+          lastLookPos = { x: ev.clientX, y: ev.clientY };
+          const sens = Math.max(0.2, Math.min(2.5, cameraSensRef.current));
+          const minPitch = -Math.PI * 0.495;
+          const maxPitch = Math.PI * 0.495;
+          // Free-look rotation directly at camera position (first-person fly style, zero orbit pivot)
+          studioCamYaw -= dx * 0.0062 * sens;
+          studioCamPitch = Math.max(minPitch, Math.min(maxPitch, studioCamPitch - dy * 0.0056 * sens));
+          applyStudioCameraRotation();
+          requestRender();
+        }
       }
     };
 
@@ -3658,6 +4174,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         prevPinchDist = null;
       }
       if (ev.pointerId === lookPointerId) {
+        const wasLookingStudio = !isPlayingRef.current && isLookingPlayCam;
         isLookingPlayCam = false;
         lookPointerId = null;
         try {
@@ -3667,10 +4184,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         } catch {
           // Ignore
         }
+        if (wasLookingStudio) emitStudioCamera(true);
       }
       if (isPlayingRef.current || longPressTriggered || ev.button === 2) return;
       const dist = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
-      if (dist > 5) return; // Was orbiting or gizmo dragging
+      if (dist > 5) return; // Was rotating camera or gizmo dragging
 
       const pickedId = pickObjectIdAtClient(ev.clientX, ev.clientY);
       const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey || multiSelectModeRef.current;
@@ -3699,13 +4217,20 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       if (isPlayingRef.current) return;
       clearLongPress();
       const dist = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
-      if (dist > 8) return; // Ignore right-drag orbit release
+      if (dist > 8) return; // Ignore right-drag look release
       openContextForClient(ev.clientX, ev.clientY);
     };
 
     const onWheel = (ev: WheelEvent) => {
       if (isPlayingRef.current) {
         adjustTargetZoom(ev.deltaY * 0.012);
+      } else {
+        _studioLookDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
+        camera.position.addScaledVector(_studioLookDir, -ev.deltaY * 0.035);
+        orbit.target.copy(camera.position).addScaledVector(_studioLookDir, 8);
+        if (keyLight.castShadow) updateKeyLightForTarget(orbit.target.x, orbit.target.y, orbit.target.z);
+        emitStudioCamera(false);
+        requestRender();
       }
     };
 
@@ -3804,8 +4329,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
 
       // Animate water surface ripples & attached part effects (particles / beams / volumetric cones)
       if (!maxFpsRef.current) {
-        updateAnimatedWaterInRoot(worldGroup, elapsedSec);
-        updatePartEffectsInRoot(worldGroup, dt, elapsedSec);
+        if (cachedHasWater) updateAnimatedWaterInRoot(worldGroup, elapsedSec);
+        if (cachedHasEffects) updatePartEffectsInRoot(worldGroup, dt, elapsedSec);
       }
 
       // Advance keyframe animations for any Humanoid-rigged objects (cull distant when Focus Sharpness active)
@@ -3820,6 +4345,24 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const clip = clips.find((c) => c.name === animState.clipName || c.id === animState.clipName);
         if (!boneMap || !clip || clip.keyframes.length === 0) continue;
 
+        let trackMap = _sortedNpcTracks.get(clip.keyframes);
+        if (!trackMap) {
+          trackMap = new Map();
+          for (let ki = 0; ki < clip.keyframes.length; ki++) {
+            const kf = clip.keyframes[ki];
+            let arr = trackMap.get(kf.boneId);
+            if (!arr) {
+              arr = [];
+              trackMap.set(kf.boneId, arr);
+            }
+            arr.push(kf);
+          }
+          for (const arr of trackMap.values()) {
+            arr.sort((a, b) => a.time - b.time);
+          }
+          _sortedNpcTracks.set(clip.keyframes, trackMap);
+        }
+
         animState.elapsed += dt;
         animState.fadeElapsed = Math.min(animState.fadeDuration, animState.fadeElapsed + dt);
         const rawNpcFade = animState.fadeDuration > 0 ? animState.fadeElapsed / animState.fadeDuration : 1;
@@ -3828,10 +4371,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         const t = clip.loop ? animState.elapsed % dur : Math.min(dur, animState.elapsed);
 
         for (const [boneId, boneObj] of boneMap.entries()) {
-          const kfs = clip.keyframes
-            .filter((k) => k.boneId === boneId)
-            .sort((a, b) => a.time - b.time);
-          if (kfs.length === 0) continue;
+          const kfs = trackMap.get(boneId);
+          if (!kfs || kfs.length === 0) continue;
           let prev = kfs[0];
           let next = kfs[kfs.length - 1];
           for (let i = 0; i < kfs.length; i += 1) {
@@ -4022,8 +4563,6 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         rt.climbCooldown = Math.max(0, rt.climbCooldown - dt);
 
         // Compute world-space normal helper for raycast hits so steep walls are never treated as walkable ground
-        const _hitNormalMat = new THREE.Matrix3();
-        const _hitNormalVec = new THREE.Vector3();
         const getHitWorldNormal = (hit: THREE.Intersection): THREE.Vector3 => {
           if (!hit.face) {
             return _hitNormalVec.set(0, 1, 0);
@@ -4042,7 +4581,6 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         let shadowGroundY = -999;
 
         const climbSpeed = Math.max(6.5, (phys.walkSpeed || 12) * 0.72);
-        const _climbPush = new THREE.Vector3();
         const avatarFwdX = -Math.sin(rt.playerYaw);
         const avatarFwdZ = -Math.cos(rt.playerYaw);
 
@@ -4445,19 +4983,16 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           const subSteps = Math.max(1, Math.min(10, Math.ceil((maxSimSpeed * dt) / maxStepDist)));
           const subDt = dt / subSteps;
 
-          const _pushBody = new THREE.Vector3();
-          const _dynPush = new THREE.Vector3();
-          const ceilRectLocal: ReadonlyArray<[number, number]> = [
-            [0, 0],
-            [headHalfW, headHalfD],
-            [-headHalfW, headHalfD],
-            [headHalfW, -headHalfD],
-            [-headHalfW, -headHalfD],
-            [headHalfW, 0],
-            [-headHalfW, 0],
-            [0, headHalfD],
-            [0, -headHalfD],
-          ];
+          const ceilRectLocal = _ceilRectLocal;
+          ceilRectLocal[0][0] = 0; ceilRectLocal[0][1] = 0;
+          ceilRectLocal[1][0] = headHalfW; ceilRectLocal[1][1] = headHalfD;
+          ceilRectLocal[2][0] = -headHalfW; ceilRectLocal[2][1] = headHalfD;
+          ceilRectLocal[3][0] = headHalfW; ceilRectLocal[3][1] = -headHalfD;
+          ceilRectLocal[4][0] = -headHalfW; ceilRectLocal[4][1] = -headHalfD;
+          ceilRectLocal[5][0] = headHalfW; ceilRectLocal[5][1] = 0;
+          ceilRectLocal[6][0] = -headHalfW; ceilRectLocal[6][1] = 0;
+          ceilRectLocal[7][0] = 0; ceilRectLocal[7][1] = headHalfD;
+          ceilRectLocal[8][0] = 0; ceilRectLocal[8][1] = -headHalfD;
 
           for (let stepIdx = 0; stepIdx < subSteps; stepIdx++) {
             // A) Step dynamic (unanchored & unlocked) rigid bodies and sync their colliders/meshes
@@ -4801,18 +5336,15 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
             // E) Exact vertical downward Raycast against rendered solid CSG meshes (filters out steep walls via world normal)
             let stepGrounded = false;
             let stepGroundObj: SceneObject | null = null;
-            const stepGroundNormal = new THREE.Vector3(0, 1, 0);
+            const stepGroundNormal = _stepGroundNormal.set(0, 1, 0);
             if (
               solidRaycastTargets.length > 0 &&
               (rt.playerVel.y <= 0 || rt.grounded || stepIdx === subSteps - 1)
             ) {
               const rayStartY = Math.max(prevFeet, nextPos.y) + stepUpHeight + 0.24;
-              const groundSupports: Array<{ y: number; obj: SceneObject; nx: number; ny: number; nz: number }> = [];
+              const groundSupports = _groundSupports;
+              groundSupports.length = 0;
 
-              const _trussTopMat = new THREE.Matrix3();
-              const _trussTopNorm = new THREE.Vector3();
-              const _trussLocalO = new THREE.Vector3();
-              const _trussLocalP1 = new THREE.Vector3();
               const castGroundAt = (ox: number, oz: number) => {
                 _vec3b.set(nextPos.x + ox, rayStartY, nextPos.z + oz);
                 physicsRaycaster.set(_vec3b, downDir);
@@ -4887,21 +5419,25 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
                 // Prefer the highest walkable hit within 1/3-leg step-up window when grounded on stairs/ramps/edges
                 let support = groundSupports[Math.floor(groundSupports.length / 2)];
                 if (rt.grounded) {
-                  const upperCandidates = groundSupports.filter(
-                    (g) => g.y <= prevFeet + stepUpHeight + 0.08 && g.y >= prevFeet - slopeStickDown
-                  );
-                  if (upperCandidates.length > 0) {
-                    support = upperCandidates[upperCandidates.length - 1];
+                  const maxSupY = prevFeet + stepUpHeight + 0.08;
+                  const minSupY = prevFeet - slopeStickDown;
+                  for (let gi = groundSupports.length - 1; gi >= 0; gi--) {
+                    const g = groundSupports[gi];
+                    if (g.y <= maxSupY && g.y >= minSupY) {
+                      support = g;
+                      break;
+                    }
                   }
                 }
                 const bestGroundY = support.y;
                 shadowGroundY = bestGroundY;
 
+                const rescueFloorMargin = Math.max(slopeStickDown, 2.8 * scale);
                 const canStickToSlope =
                   standingStillOnSlope ||
                   (rt.playerVel.y <= 0 &&
-                    nextPos.y <= bestGroundY + (rt.grounded ? slopeStickDown : 0.08) &&
-                    prevFeet >= bestGroundY - slopeStickDown);
+                    nextPos.y <= bestGroundY + (rt.grounded ? slopeStickDown : 0.14) &&
+                    prevFeet >= bestGroundY - rescueFloorMargin);
 
                 if (canStickToSlope) {
                   if (!rt.grounded && !wasGrounded && prevVy < -20 && onFallDamageRef.current) {
@@ -5008,11 +5544,6 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         } else if (!isGrounded || currHorizSpeed <= 0.4) {
           rt.lastStepIndex = Math.floor(rt.walkPhase / Math.PI);
         }
-
-        // Real directional shadow frustum follows player snapped to texel grid for crisp, gap-free shadows
-        if (keyLight.castShadow) {
-          updateKeyLightForTarget(rt.playerPos.x, rt.playerPos.y, rt.playerPos.z);
-        }
       }
 
       // Sync avatar transform, squash/stretch spring, and smooth swim / climb / jump / hover / fall / walk animations
@@ -5067,8 +5598,22 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         rt.poseBlend.stateKey.startsWith('proc:climb_') ||
         nextPoseKey.startsWith('proc:climb_');
 
-      if (rt.poseBlend.stateKey !== nextPoseKey) {
-        if (rt.poseBlend.stateKey !== '' && !isClimbTransition) {
+      const prevPoseKey = rt.poseBlend.stateKey;
+      if (prevPoseKey !== nextPoseKey) {
+        if (prevPoseKey !== '' && !isClimbTransition) {
+          const isGroundOrAirPose = (k: string) =>
+            k === 'proc:idle' ||
+            k === 'proc:walk' ||
+            k === 'proc:run' ||
+            k === 'proc:rise' ||
+            k === 'proc:hover' ||
+            k === 'proc:fall' ||
+            k.startsWith('clip:');
+          const isGroundTouchTransition =
+            (rt.grounded && !rt.isSwimming && !rt.isClimbing) ||
+            isGroundOrAirPose(prevPoseKey) ||
+            isGroundOrAirPose(nextPoseKey);
+          rt.poseBlend.fadeDuration = isGroundTouchTransition ? 0.1 : 0.25;
           rt.poseBlend.fromLeftArm = [avatar.leftArm.rotation.x, avatar.leftArm.rotation.y, avatar.leftArm.rotation.z];
           rt.poseBlend.fromRightArm = [avatar.rightArm.rotation.x, avatar.rightArm.rotation.y, avatar.rightArm.rotation.z];
           rt.poseBlend.fromLeftLeg = [avatar.leftLeg.rotation.x, avatar.leftLeg.rotation.y, avatar.leftLeg.rotation.z];
@@ -5079,6 +5624,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           rt.poseBlend.fadeElapsed = 0;
         } else {
           // Climb uses instantaneous zero fade-in/fade-out per Roblox standard
+          rt.poseBlend.fadeDuration = 0.1;
           rt.poseBlend.fadeElapsed = rt.poseBlend.fadeDuration;
         }
         rt.poseBlend.stateKey = nextPoseKey;
@@ -5370,13 +5916,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       if (rt.keys.has('KeyO')) adjustTargetZoom(14 * dt);
       rt.cameraDist = THREE.MathUtils.damp(rt.cameraDist, rt.targetCameraDist, 28, dt);
 
-      if (rt.camLookPos.distanceToSquared(rt.playerPos) > 6.25) {
-        rt.camLookPos.copy(rt.playerPos);
-      } else {
-        rt.camLookPos.x = THREE.MathUtils.damp(rt.camLookPos.x, rt.playerPos.x, 40, dt);
-        rt.camLookPos.y = THREE.MathUtils.damp(rt.camLookPos.y, rt.playerPos.y, 42, dt);
-        rt.camLookPos.z = THREE.MathUtils.damp(rt.camLookPos.z, rt.playerPos.z, 40, dt);
-      }
+      // Lock camera anchor directly to playerPos so walking stays completely solid with zero rubber-band jitter or snap
+      rt.camLookPos.copy(rt.playerPos);
 
       const isFirstPerson =
         Boolean(camCfg?.firstPersonOnly) ||
@@ -5471,84 +6012,13 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       }
 
       // Cross-platform remote multiplayer avatars & bubbles
-      remoteGroup.visible = showOthersRef.current;
-      const showPlates = camCfg?.showNameplates !== false;
-      for (const remote of remotes.values()) {
-        const prevX = remote.currentPos.x;
-        const prevY = remote.currentPos.y;
-        const prevZ = remote.currentPos.z;
-        remote.currentPos.x = THREE.MathUtils.damp(remote.currentPos.x, remote.targetPos.x, 12, dt);
-        remote.currentPos.y = THREE.MathUtils.damp(remote.currentPos.y, remote.targetPos.y, 12, dt);
-        remote.currentPos.z = THREE.MathUtils.damp(remote.currentPos.z, remote.targetPos.z, 12, dt);
-
-        let yawDiff = remote.targetYaw - remote.currentYaw;
-        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-        remote.currentYaw += yawDiff * Math.min(1, dt * 12);
-
-        remote.rig.root.position.copy(remote.currentPos);
-        remote.rig.root.rotation.y = remote.currentYaw;
-
-        const moveDist = Math.hypot(remote.currentPos.x - prevX, remote.currentPos.z - prevZ);
-        const vyEst = (remote.currentPos.y - prevY) / Math.max(0.001, dt);
-        let rLA = 0;
-        let rRA = 0;
-        let rLL = 0;
-        let rRL = 0;
-        let rHeadX = 0;
-        let rLAZ = -0.05;
-        let rRAZ = 0.05;
-        if (Math.abs(vyEst) > 2.2 && moveDist < 0.04) {
-          const cw = Math.sin(elapsedSec * 9.5);
-          rLA = 2.28 + cw * 0.55;
-          rRA = 2.28 - cw * 0.55;
-          rLAZ = -0.14;
-          rRAZ = 0.14;
-          rLL = 0.42 - cw * 0.45;
-          rRL = 0.42 + cw * 0.45;
-          rHeadX = vyEst > 0 ? 0.28 : -0.2;
-        } else if (Math.abs(vyEst) > 2.6) {
-          const rFallSwing = Math.sin(elapsedSec * 7.2) * 0.22;
-          rLA = vyEst > 0 ? 2.38 : 2.618;
-          rRA = vyEst > 0 ? 2.38 : 2.618;
-          rLAZ = vyEst > 0 ? -0.22 : -0.06;
-          rRAZ = vyEst > 0 ? 0.22 : 0.06;
-          rLL = vyEst > 0 ? 0.56 : rFallSwing;
-          rRL = vyEst > 0 ? -0.42 : -rFallSwing;
-          rHeadX = vyEst > 0 ? 0.12 : -0.10;
-        } else if (moveDist > 0.008) {
-          const rSwing = Math.sin(remote.targetWalkPhase) * 0.65;
-          rLL = rSwing;
-          rRL = -rSwing;
-          rLA = -rSwing * 0.85;
-          rRA = rSwing * 0.85;
-        }
-        remote.rig.leftLeg.rotation.x = THREE.MathUtils.damp(remote.rig.leftLeg.rotation.x, rLL, 16, dt);
-        remote.rig.rightLeg.rotation.x = THREE.MathUtils.damp(remote.rig.rightLeg.rotation.x, rRL, 16, dt);
-        remote.rig.leftArm.rotation.x = THREE.MathUtils.damp(remote.rig.leftArm.rotation.x, rLA, 16, dt);
-        remote.rig.rightArm.rotation.x = THREE.MathUtils.damp(remote.rig.rightArm.rotation.x, rRA, 16, dt);
-        remote.rig.leftArm.rotation.z = THREE.MathUtils.damp(remote.rig.leftArm.rotation.z, rLAZ, 14, dt);
-        remote.rig.rightArm.rotation.z = THREE.MathUtils.damp(remote.rig.rightArm.rotation.z, rRAZ, 14, dt);
-        remote.rig.headGroup.rotation.x = THREE.MathUtils.damp(remote.rig.headGroup.rotation.x, rHeadX, 12, dt);
-
-        if (remote.bubble) {
-          _vec3.set(remote.currentPos.x, remote.currentPos.y + 3.05, remote.currentPos.z);
-          const alive = updateBubbleBillboardLOD(remote.bubble, camera.position, _vec3, nowMs, maxBubbleDist);
-          if (!alive) {
-            disposeBubbleBillboard(remote.bubble);
-            remote.bubble = null;
-          }
-        }
-
-        const nameDist = camera.position.distanceTo(remote.currentPos);
-        remote.nameplate.sprite.visible = showPlates && nameDist < 42 && !remote.bubble?.group.visible;
-      }
+      animateRemoteAvatars(dt, elapsedSec, nowMs, false);
     };
 
     const tickPlay = () => {
       if (disposed || !isPlayingRef.current) return;
       const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTickTime) / 1000));
+      const dt = Math.min(0.033, Math.max(0.001, (now - lastTickTime) / 1000));
       lastTickTime = now;
       fpsAccum += dt * 1000;
       fpsFrames += 1;
@@ -5560,168 +6030,156 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       syncLightRayTime(now * 0.001);
       const rtNow = runtimeStateRef.current;
 
-      // Detect whether the player's 3D hitbox is underneath an object that casts a shadow
-      // and drive smooth atmospheric-scattering adaptation + post-dark emergence bloom/blur
-      if (now - lastAdaptProbeMs > 85) {
-        lastAdaptProbeMs = now;
-        const resolvedAdapt = resolveLightingFromSettings(lightingRef.current);
-        const sunDirAdapt = computeSunDirection(resolvedAdapt.clockTime, resolvedAdapt.sunAzimuth);
-        if (!resolvedAdapt.shadowEnabled || shadowCasterRaycastTargets.length === 0) {
-          adaptTargetSun = 1.0;
-          wasCameraInShadow = false;
-        } else if (sunDirAdapt.y <= 0.05) {
-          adaptTargetSun = 0.28;
-          wasCameraInShadow = true;
-        } else {
-          const avScale = cameraCfgRef.current?.avatarScale ?? 1;
-          const hbHalfR = 0.47 * avScale;
-          const hbHeight = 2.50 * avScale;
-          const px = rtNow.playerPos.x;
-          const py = rtNow.playerPos.y;
-          const pz = rtNow.playerPos.z;
-          const midY = py + hbHeight * 0.55;
-          const topY = py + hbHeight * 0.94;
-          const cOff = hbHalfR * 0.8;
-
-          const hitboxCenterBlocked = traceRayWithGlass(
-            _rayProbePos.set(px, midY, pz),
-            sunDirAdapt,
-            52,
-            shadowCasterRaycastTargets
-          ).blocked;
-          let hitboxHits = hitboxCenterBlocked ? 1 : 0;
-          if (!hitboxCenterBlocked) {
-            if (
-              traceRayWithGlass(_rayProbePos.set(px, topY, pz), sunDirAdapt, 52, shadowCasterRaycastTargets).blocked
-            ) {
-              hitboxHits += 1;
-            }
-            const cornerOffsets: Array<[number, number]> = [
-              [cOff, cOff],
-              [-cOff, cOff],
-              [cOff, -cOff],
-              [-cOff, -cOff],
-            ];
-            for (let ci = 0; ci < cornerOffsets.length && hitboxHits < 2; ci++) {
-              const [ox, oz] = cornerOffsets[ci];
-              if (
-                traceRayWithGlass(
-                  _adaptSamplePos.set(px + ox, midY, pz + oz),
-                  sunDirAdapt,
-                  52,
-                  shadowCasterRaycastTargets
-                ).blocked
-              ) {
-                hitboxHits += 1;
-              }
-            }
-          }
-
-          if (hitboxCenterBlocked || hitboxHits >= 2) {
-            // Player hitbox is underneath a shadow-casting object -> enter full dark adaptation state
-            adaptTargetSun = 0.0;
-            wasCameraInShadow = true;
-          } else {
-            // Player hitbox is outside shadow-casting objects in open sunlight
-            let nearestShadow = 9.5;
-            for (let i = 0; i < ADAPT_DIRS.length; i++) {
-              const [dx, dz] = ADAPT_DIRS[i];
-              for (let rIdx = 0; rIdx < ADAPT_SUN_RADII.length; rIdx++) {
-                const rad = ADAPT_SUN_RADII[rIdx];
-                const sProbe = traceRayWithGlass(
-                  _adaptSamplePos.set(px + dx * rad, midY, pz + dz * rad),
-                  sunDirAdapt,
-                  48,
-                  shadowCasterRaycastTargets
-                );
-                if (sProbe.blocked) {
-                  if (rad < nearestShadow) nearestShadow = rad;
-                  break;
-                }
-              }
-            }
-            adaptTargetSun = 0.54 + 0.46 * Math.min(1, nearestShadow / 9.5);
-            // Trigger atmospheric light-scattering bloom + slight optical blur when emerging after staying in darkness
-            if (wasCameraInShadow && darkStaySeconds >= 3.2) {
-              const strength = Math.min(1.0, (darkStaySeconds - 2.6) / 4.8);
-              scatterBloomTarget = Math.max(scatterBloomTarget, 0.35 + strength * 0.65);
-              scatterBloomHoldTimer = Math.max(scatterBloomHoldTimer, 1.8 + strength * 1.6);
-            }
-            wasCameraInShadow = false;
-          }
-        }
-      }
-      // Very slow, smooth eye-adaptation damping going into & out of darkness
-      const adaptDamp = adaptTargetSun > adaptSunFactor ? 0.85 : 0.72;
-      adaptSunFactor = THREE.MathUtils.damp(adaptSunFactor, adaptTargetSun, adaptDamp, dt);
-      if (adaptSunFactor < 0.34) {
-        darkStaySeconds = Math.min(10.0, darkStaySeconds + dt);
-      } else {
-        darkStaySeconds = Math.max(0.0, darkStaySeconds - dt * 0.55);
-      }
-      // Gradual swell up -> brief luminous hold -> very slow graceful fade back to normal
-      if (scatterBloomHoldTimer > 0) {
-        scatterBloomHoldTimer = Math.max(0, scatterBloomHoldTimer - dt);
-        scatterBloomSurge = THREE.MathUtils.damp(scatterBloomSurge, scatterBloomTarget, 1.15, dt);
-      } else {
-        scatterBloomTarget = 0;
-        scatterBloomSurge = THREE.MathUtils.damp(scatterBloomSurge, 0.0, 0.55, dt);
-      }
-
+      // Creator-placed Eye Adaptation Zone triggers (never runs automatically in darkness or at night/lit shade)
       {
-        const resolvedAdapt = resolveLightingFromSettings(lightingRef.current);
-        const profileAdapt = deriveGraphicsProfile(graphicsLevelRef.current);
+        const resolvedAdapt = cachedResolvedLighting;
+        const profileAdapt = cachedEffectiveProfile;
         const isRealAdapt = resolvedAdapt.mode === 'realistic';
         const maxFpsNow = maxFpsRef.current;
-        const baseKey = resolvedAdapt.brightness;
-        const baseHemi = isRealAdapt ? resolvedAdapt.ambientIntensity * 0.62 : resolvedAdapt.ambientIntensity * 0.78;
-        // Keep shadows just as deep and rich inside dark areas (0.22x fill) as in bright light (0.25x fill) — never wash out!
-        const shadowFillScale = THREE.MathUtils.lerp(0.22, 0.25, adaptSunFactor);
-        // Exterior sunlight reads gently brighter from inside shade + smooth scattering bloom after long darkness
-        keyLight.intensity = baseKey * (THREE.MathUtils.lerp(1.65, 1.0, adaptSunFactor) + scatterBloomSurge * 0.65);
-        hemiLight.intensity = baseHemi * shadowFillScale;
+        const sunDirAdapt = computeSunDirection(resolvedAdapt.clockTime, resolvedAdapt.sunAzimuth, _sunDirAdaptScratch);
+        const isNightNow = sunDirAdapt.y <= 0.05;
+        const nowSec = now * 0.001;
+        const avScale = cameraCfgRef.current?.avatarScale ?? 1;
+        const px = rtNow.playerPos.x;
+        const py = rtNow.playerPos.y + 1.2 * avScale;
+        const pz = rtNow.playerPos.z;
+
+        // Check if player is currently standing inside / just walked through any active bright light inside shade
+        const objsNow = objectsRef.current;
+        let playerInPlacedLight = false;
+        for (let i = 0; i < objsNow.length; i++) {
+          const o = objsNow[i];
+          if (o.type !== 'light' || o.visible === false) continue;
+          const li = o.lightIntensity ?? 1.5;
+          if (li <= 0.25) continue;
+          const rng = Math.max(2.5, o.lightRange || 14);
+          const dx = px - o.position[0];
+          const dy = py - o.position[1];
+          const dz = pz - o.position[2];
+          if (dx * dx + dy * dy + dz * dz <= rng * rng) {
+            playerInPlacedLight = true;
+            lastPassedLightSec = nowSec;
+            break;
+          }
+        }
+        const recentlyPassedLight = playerInPlacedLight || nowSec - lastPassedLightSec < 6.0;
+
+        // Evaluate each creator-placed Eye Adaptation Zone volume
+        for (let i = 0; i < objsNow.length; i++) {
+          const zObj = objsNow[i];
+          const cfg = zObj.eyeAdapt;
+          if (!cfg || !cfg.enabled || !zObj.visible) continue;
+          const hx = Math.max(0.25, Math.abs(zObj.scale[0]) * 0.5);
+          const hy = Math.max(0.25, Math.abs(zObj.scale[1]) * 0.5);
+          const hz = Math.max(0.25, Math.abs(zObj.scale[2]) * 0.5);
+
+          _eaEuler.set(zObj.rotation[0], zObj.rotation[1], zObj.rotation[2]);
+          _eaInvQuat.setFromEuler(_eaEuler).invert();
+          _eaLocalPos.set(px - zObj.position[0], py - zObj.position[1], pz - zObj.position[2]).applyQuaternion(_eaInvQuat);
+
+          const isInside =
+            Math.abs(_eaLocalPos.x) <= hx &&
+            Math.abs(_eaLocalPos.y) <= hy &&
+            Math.abs(_eaLocalPos.z) <= hz;
+          const wasInside = Boolean(eyeAdaptInside.get(zObj.id));
+          eyeAdaptInside.set(zObj.id, isInside);
+
+          if (!isInside || wasInside) continue;
+          if (cfg.triggerOnce && eyeAdaptFiredOnce.has(zObj.id)) continue;
+          if (cfg.ignoreAtNight !== false && isNightNow) continue;
+          if (cfg.checkNearbyLight !== false && recentlyPassedLight) continue;
+
+          const lastCd = eyeAdaptCooldowns.get(zObj.id) ?? -999;
+          const cdSec = Math.max(0, cfg.cooldownSec ?? 5);
+          if (nowSec - lastCd < cdSec) continue;
+
+          // Verify entry direction matches zone setting (velocity dot in zone local space)
+          if (cfg.direction && cfg.direction !== 'any') {
+            _eaLocalVel.copy(rtNow.playerVel).applyQuaternion(_eaInvQuat);
+            const minSpeed = 0.08;
+            let okDir = false;
+            if (cfg.direction === 'front') okDir = _eaLocalVel.z < -minSpeed;
+            else if (cfg.direction === 'back') okDir = _eaLocalVel.z > minSpeed;
+            else if (cfg.direction === 'left') okDir = _eaLocalVel.x < -minSpeed;
+            else if (cfg.direction === 'right') okDir = _eaLocalVel.x > minSpeed;
+            else if (cfg.direction === 'top') okDir = _eaLocalVel.y < -minSpeed;
+            else if (cfg.direction === 'bottom') okDir = _eaLocalVel.y > minSpeed;
+            if (!okDir) continue;
+          }
+
+          // Trigger this zone's eye-adaptation envelope
+          eyeAdaptCooldowns.set(zObj.id, nowSec);
+          if (cfg.triggerOnce) eyeAdaptFiredOnce.add(zObj.id);
+          eyeAdaptActive = true;
+          eyeAdaptElapsed = 0;
+          eyeAdaptDuration = Math.max(0.25, Math.min(20, cfg.durationSec ?? 2.2));
+          eyeAdaptBlurMax = Math.max(0, Math.min(12, cfg.blurStrength ?? 2.5));
+          eyeAdaptBloomMax = Math.max(0, Math.min(2.0, cfg.bloomStrength ?? 0.55));
+          eyeAdaptAffectBlur = cfg.affectBlur !== false;
+          eyeAdaptAffectBloom = cfg.affectBloom !== false;
+          eyeAdaptAffectKeyLight = cfg.affectKeyLight !== false;
+        }
+
+        // Advance active zone envelope (smooth 15% ease-in -> 35% hold -> 50% ease-out)
+        if (eyeAdaptActive) {
+          eyeAdaptElapsed += dt;
+          const p = eyeAdaptElapsed / Math.max(0.1, eyeAdaptDuration);
+          if (p >= 1) {
+            eyeAdaptActive = false;
+            eyeAdaptEnv = 0;
+          } else if (p < 0.15) {
+            const t = p / 0.15;
+            eyeAdaptEnv = t * t * (3 - 2 * t);
+          } else if (p < 0.5) {
+            eyeAdaptEnv = 1;
+          } else {
+            const t = 1 - (p - 0.5) / 0.5;
+            eyeAdaptEnv = t * t * (3 - 2 * t);
+          }
+        } else {
+          eyeAdaptEnv = 0;
+        }
+
+        const bloomBoost = eyeAdaptAffectBloom ? eyeAdaptEnv * eyeAdaptBloomMax : 0;
+        const keyBoost = eyeAdaptAffectKeyLight ? eyeAdaptEnv * eyeAdaptBloomMax * 0.55 : 0;
+        const blurPx = eyeAdaptAffectBlur && eyeAdaptEnv > 0.01 ? Number((eyeAdaptEnv * eyeAdaptBlurMax).toFixed(2)) : 0;
+
+        scatterBloomSurge = bloomBoost;
+        keyLight.intensity = resolvedAdapt.brightness * (1 + keyBoost);
+        hemiLight.intensity = (isRealAdapt ? resolvedAdapt.ambientIntensity * 0.62 : resolvedAdapt.ambientIntensity * 0.78) * 0.42;
         if (rimLight.visible) {
-          const baseRim = resolvedAdapt.rimIntensity * profileAdapt.rimMultiplier * (isRealAdapt ? 0.36 : 0.48);
-          rimLight.intensity = baseRim * (shadowFillScale * 0.55 + scatterBloomSurge * 0.4);
+          rimLight.intensity =
+            resolvedAdapt.rimIntensity * profileAdapt.rimMultiplier * (isRealAdapt ? 0.36 : 0.48) * (0.24 + bloomBoost * 0.35);
         }
         if (bounceLight.visible) {
-          const baseBounce = Math.min(0.28, 0.1 + resolvedAdapt.brightness * 0.05);
-          bounceLight.intensity = baseBounce * (shadowFillScale * 0.5 + scatterBloomSurge * 0.45);
+          bounceLight.intensity = Math.min(0.28, 0.1 + resolvedAdapt.brightness * 0.05) * (0.24 + bloomBoost * 0.35);
         }
-        // Same real 3D atmospheric scattering technique handles both shade/sun contrast and post-dark glow
         const baseScatter = Math.min(0.22, 0.08 + resolvedAdapt.ambientIntensity * 0.1);
-        scatterLight.visible = (isRealAdapt && !maxFpsNow) || scatterBloomSurge > 0.02;
+        scatterLight.visible = (isRealAdapt && !maxFpsNow) || bloomBoost > 0.02;
         if (scatterLight.visible) {
-          scatterLight.intensity = baseScatter * (shadowFillScale * 0.45 + scatterBloomSurge * 3.8);
+          scatterLight.intensity = baseScatter * (0.2 + bloomBoost * 3.0);
         }
         if (skyRectLight) {
           const baseRect = 0.28 * Math.max(0.5, resolvedAdapt.specularBoost);
-          skyRectLight.intensity = isRealAdapt
-            ? baseRect * (shadowFillScale * 0.22 + scatterBloomSurge * 0.55)
-            : 0;
+          skyRectLight.intensity = isRealAdapt ? baseRect * (0.1 + bloomBoost * 0.5) : 0;
         }
         if (!maxFpsNow) {
           const baseVol = Math.min(1.5, Math.max(isRealAdapt ? 0.24 : 0, resolvedAdapt.volumetricDensity));
           const wantVol =
             (resolvedAdapt.volumetricFog && resolvedAdapt.volumetricDensity > 0.005) ||
             isRealAdapt ||
-            scatterBloomSurge > 0.02;
+            bloomBoost > 0.02;
           volumetricHazeMesh.visible = wantVol;
           if (wantVol) {
             _scatBaseCol.set(resolvedAdapt.volumetricColor);
             _scatSunCol.set(resolvedAdapt.sunColor);
-            _scatBaseCol.lerp(_scatSunCol, 0.32 + adaptSunFactor * 0.12 + scatterBloomSurge * 0.45);
+            _scatBaseCol.lerp(_scatSunCol, 0.38 + bloomBoost * 0.42);
             volumetricHazeMat.uniforms.uColor.value.copy(_scatBaseCol);
-            const scatterDensityScale = THREE.MathUtils.lerp(0.82, 1.08, adaptSunFactor);
-            volumetricHazeMat.uniforms.uDensity.value = Math.min(
-              2.3,
-              baseVol * scatterDensityScale + scatterBloomSurge * 1.1
-            );
+            volumetricHazeMat.uniforms.uDensity.value = Math.min(2.3, baseVol + bloomBoost * 0.9);
           }
         }
         const baseExp = resolvedAdapt.exposure * profileAdapt.exposureBoost;
-        renderer.toneMappingExposure = baseExp * (THREE.MathUtils.lerp(0.95, 1.0, adaptSunFactor) + scatterBloomSurge * 0.38);
-        const blurPx = scatterBloomSurge > 0.01 ? Number((scatterBloomSurge * 2.2).toFixed(2)) : 0;
+        renderer.toneMappingExposure = baseExp * (1 + bloomBoost * 0.38);
         const nextFilter =
           blurPx > 0
             ? baseCanvasFilter
@@ -5738,7 +6196,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       if (rtNow.dynamicBodies.size > 0 && now - lastGlassDynTickMs > 120) {
         let hasDynGlass = false;
         for (const dynId of rtNow.dynamicBodies.keys()) {
-          const dynObj = objectsRef.current.find((o) => o.id === dynId);
+          const dynObj = sceneObjById.get(dynId);
           if (isGlassSceneObj(dynObj)) {
             hasDynGlass = true;
             break;
@@ -5749,12 +6207,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
           rebuildGlassCaustics();
         }
       }
-      const movedEnv = Math.hypot(
-        rtNow.playerPos.x - lastCubeEnvPos.x,
-        rtNow.playerPos.y + 2.2 - lastCubeEnvPos.y,
-        rtNow.playerPos.z - lastCubeEnvPos.z
-      );
-      if (cubeEnvDirty || (movedEnv >= 9.0 && now - lastCubeEnvCaptureMs > 2400)) {
+      // Bake reflections once per scene/lighting state — NEVER recapture while walking so water/metal/glass stay stutter-free!
+      if (cubeEnvDirty && hasReflectiveWorldParts()) {
         refreshDynamicCubeEnv(rtNow.playerPos.x, rtNow.playerPos.y + 2.2, rtNow.playerPos.z);
       }
       renderer.render(scene, camera);
@@ -5775,16 +6229,11 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
       window.clearTimeout(frameId);
       renderBusy = false;
       renderDirty = false;
-      scatterBloomSurge = 0;
-      scatterBloomTarget = 0;
-      scatterBloomHoldTimer = 0;
-      darkStaySeconds = 0;
-      wasCameraInShadow = false;
-      lastAppliedFilter = baseCanvasFilter;
-      renderer.domElement.style.filter = baseCanvasFilter;
+      resetEyeAdaptState();
 
       if (isPlayingRef.current) {
         orbit.enabled = false;
+        studioCollabGroup.visible = false;
         transformControls.detach();
         tcHelper.visible = false;
         selectionHelper.visible = false;
@@ -5865,7 +6314,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         }
         soundEngine.stopAllCustomAudio();
         avatar.root.visible = false;
-        orbit.enabled = true;
+        orbit.enabled = false;
         tcHelper.visible = true;
         gridHelper.visible = true;
         runtimeStateRef.current.collectedIds.clear();
@@ -5878,29 +6327,34 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         runtimeStateRef.current.isSwimming = false;
         runtimeStateRef.current.swimPhase = 0;
         runtimeStateRef.current.groundNormal.set(0, 1, 0);
+        syncStudioAnglesFromCamera();
+        studioCollabGroup.visible = true;
+        syncStudioCollaborators();
+        emitStudioCamera(true);
         rebuildScene();
         requestRender();
       }
     };
     syncModeRef.current = syncMode;
 
-    // Bind mobile Studio camera movement helper (moves both camera and orbit target along ground plane + Y)
+    // Bind Studio free-fly camera movement helper (flies relative to full camera look direction + vertical Y)
     runtimeStateRef.current.moveStudioCamera = (x: number, z: number, y: number, dt: number) => {
       if (isPlayingRef.current) return;
       const speed = 18;
-      const forward = new THREE.Vector3();
-      camera.getWorldDirection(forward);
-      forward.y = 0;
-      if (forward.lengthSq() < 0.0001) forward.set(0, 0, -1);
-      else forward.normalize();
-      const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-      const delta = new THREE.Vector3()
-        .addScaledVector(right, x * speed * dt)
-        .addScaledVector(forward, -z * speed * dt);
-      delta.y += y * speed * 0.75 * dt;
-      camera.position.add(delta);
-      orbit.target.add(delta);
-      orbit.update();
+      camera.getWorldDirection(_studioForward);
+      if (_studioForward.lengthSq() < 0.0001) _studioForward.set(0, 0, -1);
+      else _studioForward.normalize();
+      _studioRight.crossVectors(_studioForward, _studioUp);
+      if (_studioRight.lengthSq() < 0.0001) _studioRight.set(1, 0, 0);
+      else _studioRight.normalize();
+      _studioDelta
+        .set(0, y * speed * 0.75 * dt, 0)
+        .addScaledVector(_studioRight, x * speed * dt)
+        .addScaledVector(_studioForward, -z * speed * dt);
+      camera.position.add(_studioDelta);
+      orbit.target.copy(camera.position).addScaledVector(_studioForward, 8);
+      if (keyLight.castShadow) updateKeyLightForTarget(orbit.target.x, orbit.target.y, orbit.target.z);
+      emitStudioCamera(false);
       requestRender();
     };
 
@@ -5912,6 +6366,8 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
     }
     renderer.render(scene, camera);
     emitStats(60);
+    syncStudioCollaborators();
+    emitStudioCamera(true);
     if (!sceneReadyFiredRef.current) {
       sceneReadyFiredRef.current = true;
       onSceneReadyRef.current?.();
@@ -5943,6 +6399,7 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
         localBubble = null;
       }
       clearMultiSelectionHelpers();
+      clearStudioCollabs();
       clearAllRemotes();
       clearWorld();
       clearLightRays();
@@ -5987,13 +6444,50 @@ export const EngineViewport = forwardRef<EngineViewportHandle, EngineViewportPro
   }, [selectedId, selectedIds, isPlaying]);
 
   useEffect(() => {
-    syncEnvironmentRef.current();
-    rebuildSceneRef.current();
-  }, [lighting, graphicsLevel, focusSharpnessEnabled, maxFpsMode]);
+    const rebuildSig = `${lighting.mode ?? 'realistic'}|${lighting.bakeStaticLights === true}|${maxFpsMode === true}`;
+    const nonGraphicsSig = `${JSON.stringify(lighting)}|${focusSharpnessEnabled === true}|${maxFpsMode === true}`;
+    const isGraphicsOnlyBurst =
+      prevEnvNonGraphicsSigRef.current !== '' && prevEnvNonGraphicsSigRef.current === nonGraphicsSig;
+    prevEnvNonGraphicsSigRef.current = nonGraphicsSig;
+
+    if (envDebounceRef.current !== null) {
+      window.clearTimeout(envDebounceRef.current);
+      envDebounceRef.current = null;
+    }
+
+    const applyNow = () => {
+      syncEnvironmentRef.current();
+      if (prevRebuildSigRef.current && prevRebuildSigRef.current !== rebuildSig) {
+        rebuildSceneRef.current();
+      }
+      prevRebuildSigRef.current = rebuildSig;
+    };
+
+    // Coalesce rapid graphics-slider sweeps so shadow maps & canvas DPR aren't recreated dozens of times per second
+    if (isGraphicsOnlyBurst) {
+      envDebounceRef.current = window.setTimeout(() => {
+        envDebounceRef.current = null;
+        applyNow();
+      }, 90);
+    } else {
+      applyNow();
+    }
+
+    return () => {
+      if (envDebounceRef.current !== null) {
+        window.clearTimeout(envDebounceRef.current);
+        envDebounceRef.current = null;
+      }
+    };
+  }, [lighting, graphicsLevel, focusSharpnessEnabled, maxFpsMode, playerShadowSharpness]);
 
   useEffect(() => {
     syncModeRef.current();
   }, [isPlaying]);
+
+  useEffect(() => {
+    syncStudioCollaboratorsRef.current();
+  }, [studioCollaborators, isPlaying]);
 
   useEffect(() => {
     syncLocalOutfitRef.current();

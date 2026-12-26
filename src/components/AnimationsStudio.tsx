@@ -94,17 +94,81 @@ const EASING_OPTIONS: Array<{ id: AnimationEasing; label: string }> = [
   { id: 'bezier', label: 'Bezier (โค้งอิสระ)' },
 ];
 
+const _studioSortedTrackCache = new WeakMap<
+  AnimationKeyframe[],
+  { len: number; byBone: Map<string, AnimationKeyframe[]> }
+>();
+const _interpEulerA = new THREE.Euler(0, 0, 0, 'XYZ');
+const _interpEulerB = new THREE.Euler(0, 0, 0, 'XYZ');
+const _interpQuatA = new THREE.Quaternion();
+const _interpQuatB = new THREE.Quaternion();
+const _interpQuatOut = new THREE.Quaternion();
+const _interpEulerOut = new THREE.Euler(0, 0, 0, 'XYZ');
+
+function getCachedBoneTracks(clip: AnimationClip, boneId: string): AnimationKeyframe[] {
+  const kfs = clip.keyframes;
+  let entry = _studioSortedTrackCache.get(kfs);
+  if (!entry || entry.len !== kfs.length) {
+    const byBone = new Map<string, AnimationKeyframe[]>();
+    for (let i = 0; i < kfs.length; i += 1) {
+      const kf = kfs[i];
+      let arr = byBone.get(kf.boneId);
+      if (!arr) {
+        arr = [];
+        byBone.set(kf.boneId, arr);
+      }
+      arr.push(kf);
+    }
+    for (const list of byBone.values()) {
+      list.sort((a, b) => a.time - b.time);
+    }
+    entry = { len: kfs.length, byBone };
+    _studioSortedTrackCache.set(kfs, entry);
+  }
+  return entry.byBone.get(boneId) || [];
+}
+
+function safeNum(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function clampScaleVal(v: number): number {
+  return Math.max(0.2, Math.min(3, safeNum(v, 1)));
+}
+
+function clampPosVal(v: number): number {
+  return Math.max(-12, Math.min(12, safeNum(v, 0)));
+}
+
 function interpolateBonePose(clip: AnimationClip, boneId: string, time: number): PoseSample {
-  const kfs = clip.keyframes
-    .filter((k) => k.boneId === boneId)
-    .sort((a, b) => a.time - b.time);
+  const kfs = getCachedBoneTracks(clip, boneId);
   if (kfs.length === 0) return { rotation: [0, 0, 0], positionOffset: [0, 0, 0], scale: [1, 1, 1] };
+  if (kfs.length === 1 || time <= kfs[0].time) {
+    const f = kfs[0];
+    const fp = f.positionOffset || [0, 0, 0];
+    const fs = f.scale || [1, 1, 1];
+    return {
+      rotation: [safeNum(f.rotation[0], 0), safeNum(f.rotation[1], 0), safeNum(f.rotation[2], 0)],
+      positionOffset: [clampPosVal(fp[0]), clampPosVal(fp[1]), clampPosVal(fp[2])],
+      scale: [clampScaleVal(fs[0]), clampScaleVal(fs[1]), clampScaleVal(fs[2])],
+    };
+  }
+  const last = kfs[kfs.length - 1];
+  if (time >= last.time) {
+    const lp = last.positionOffset || [0, 0, 0];
+    const ls = last.scale || [1, 1, 1];
+    return {
+      rotation: [safeNum(last.rotation[0], 0), safeNum(last.rotation[1], 0), safeNum(last.rotation[2], 0)],
+      positionOffset: [clampPosVal(lp[0]), clampPosVal(lp[1]), clampPosVal(lp[2])],
+      scale: [clampScaleVal(ls[0]), clampScaleVal(ls[1]), clampScaleVal(ls[2])],
+    };
+  }
   let prev = kfs[0];
   let next = kfs[kfs.length - 1];
-  for (let i = 0; i < kfs.length; i += 1) {
-    if (kfs[i].time <= time) prev = kfs[i];
-    if (kfs[i].time >= time) {
-      next = kfs[i];
+  for (let i = 0; i < kfs.length - 1; i += 1) {
+    if (time >= kfs[i].time && time <= kfs[i + 1].time) {
+      prev = kfs[i];
+      next = kfs[i + 1];
       break;
     }
   }
@@ -115,25 +179,41 @@ function interpolateBonePose(clip: AnimationClip, boneId: string, time: number):
     next.easing || prev.easing || 'easeInOut',
     next.bezier || prev.bezier
   );
+  const pRot = prev.rotation;
+  const nRot = next.rotation;
+  let rx = pRot[0];
+  let ry = pRot[1];
+  let rz = pRot[2];
+  if (
+    Math.abs(pRot[0] - nRot[0]) > 1e-5 ||
+    Math.abs(pRot[1] - nRot[1]) > 1e-5 ||
+    Math.abs(pRot[2] - nRot[2]) > 1e-5
+  ) {
+    _interpEulerA.set(safeNum(pRot[0], 0), safeNum(pRot[1], 0), safeNum(pRot[2], 0), 'XYZ');
+    _interpEulerB.set(safeNum(nRot[0], 0), safeNum(nRot[1], 0), safeNum(nRot[2], 0), 'XYZ');
+    _interpQuatA.setFromEuler(_interpEulerA);
+    _interpQuatB.setFromEuler(_interpEulerB);
+    _interpQuatOut.copy(_interpQuatA).slerp(_interpQuatB, alpha);
+    _interpEulerOut.setFromQuaternion(_interpQuatOut, 'XYZ');
+    rx = safeNum(_interpEulerOut.x, pRot[0]);
+    ry = safeNum(_interpEulerOut.y, pRot[1]);
+    rz = safeNum(_interpEulerOut.z, pRot[2]);
+  }
   const pPos = prev.positionOffset || [0, 0, 0];
   const nPos = next.positionOffset || [0, 0, 0];
   const pScl = prev.scale || [1, 1, 1];
   const nScl = next.scale || [1, 1, 1];
   return {
-    rotation: [
-      THREE.MathUtils.lerp(prev.rotation[0], next.rotation[0], alpha),
-      THREE.MathUtils.lerp(prev.rotation[1], next.rotation[1], alpha),
-      THREE.MathUtils.lerp(prev.rotation[2], next.rotation[2], alpha),
-    ],
+    rotation: [rx, ry, rz],
     positionOffset: [
-      THREE.MathUtils.lerp(pPos[0], nPos[0], alpha),
-      THREE.MathUtils.lerp(pPos[1], nPos[1], alpha),
-      THREE.MathUtils.lerp(pPos[2], nPos[2], alpha),
+      clampPosVal(THREE.MathUtils.lerp(pPos[0], nPos[0], alpha)),
+      clampPosVal(THREE.MathUtils.lerp(pPos[1], nPos[1], alpha)),
+      clampPosVal(THREE.MathUtils.lerp(pPos[2], nPos[2], alpha)),
     ],
     scale: [
-      THREE.MathUtils.lerp(pScl[0], nScl[0], alpha),
-      THREE.MathUtils.lerp(pScl[1], nScl[1], alpha),
-      THREE.MathUtils.lerp(pScl[2], nScl[2], alpha),
+      clampScaleVal(THREE.MathUtils.lerp(pScl[0], nScl[0], alpha)),
+      clampScaleVal(THREE.MathUtils.lerp(pScl[1], nScl[1], alpha)),
+      clampScaleVal(THREE.MathUtils.lerp(pScl[2], nScl[2], alpha)),
     ],
   };
 }
@@ -632,6 +712,12 @@ export function AnimationsStudio({
   const orbitRef = useRef<OrbitControls | null>(null);
   const tcRef = useRef<TransformControls | null>(null);
   const draggingGizmoRef = useRef(false);
+  const dragFlushTimerRef = useRef<number | null>(null);
+  const pendingDragCommitRef = useRef<AnimationClip | null>(null);
+  const forcePathRebuildRef = useRef(false);
+  const scrubRafRef = useRef<number | null>(null);
+  const kfDragRafRef = useRef<number | null>(null);
+  const kfDragPendingRef = useRef<{ clipId: string; keyframes: AnimationKeyframe[]; time: number } | null>(null);
   const lastEventTimeRef = useRef(-1);
   const rulerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -653,9 +739,13 @@ export function AnimationsStudio({
   const hiddenBonesRef = useRef(hiddenBones);
   const lockedBonesRef = useRef(lockedBones);
 
-  clipRef.current = activeClip;
-  clipsRef.current = clips;
-  timeRef.current = currentTime;
+  if (!draggingGizmoRef.current && draggingKfIndex === null) {
+    clipRef.current = activeClip;
+    clipsRef.current = clips;
+  }
+  if (!playingRef.current && draggingKfIndex === null && scrubRafRef.current === null) {
+    timeRef.current = currentTime;
+  }
   playingRef.current = playing;
   speedRef.current = playbackSpeed;
   selectedBoneIdRef.current = selectedBoneId;
@@ -715,6 +805,17 @@ export function AnimationsStudio({
     [activeClip, pushHistory]
   );
 
+  const flushPendingDragCommit = useCallback(() => {
+    if (dragFlushTimerRef.current !== null) {
+      window.clearTimeout(dragFlushTimerRef.current);
+      dragFlushTimerRef.current = null;
+    }
+    const pending = pendingDragCommitRef.current;
+    if (!pending) return;
+    pendingDragCommitRef.current = null;
+    setClips((prev) => prev.map((c) => (c.id === pending.id ? pending : c)));
+  }, []);
+
   const commitPoseRef = useRef<
     (boneId: string, rot: Vec3, posOffset: Vec3, scaleVal?: Vec3, force?: boolean) => void
   >(() => {});
@@ -731,20 +832,20 @@ export function AnimationsStudio({
     );
     const nextKfs = [...clip.keyframes];
     const cleanRot: Vec3 = [
-      Number(rot[0].toFixed(3)),
-      Number(rot[1].toFixed(3)),
-      Number(rot[2].toFixed(3)),
+      Number(safeNum(rot[0], 0).toFixed(4)),
+      Number(safeNum(rot[1], 0).toFixed(4)),
+      Number(safeNum(rot[2], 0).toFixed(4)),
     ];
     const cleanPos: Vec3 = [
-      Number(posOffset[0].toFixed(3)),
-      Number(posOffset[1].toFixed(3)),
-      Number(posOffset[2].toFixed(3)),
+      Number(clampPosVal(posOffset[0]).toFixed(3)),
+      Number(clampPosVal(posOffset[1]).toFixed(3)),
+      Number(clampPosVal(posOffset[2]).toFixed(3)),
     ];
     const cleanScl: Vec3 = scaleVal
       ? [
-          Math.max(0.2, Math.min(3, Number(scaleVal[0].toFixed(3)))),
-          Math.max(0.2, Math.min(3, Number(scaleVal[1].toFixed(3)))),
-          Math.max(0.2, Math.min(3, Number(scaleVal[2].toFixed(3)))),
+          Number(clampScaleVal(scaleVal[0]).toFixed(3)),
+          Number(clampScaleVal(scaleVal[1]).toFixed(3)),
+          Number(clampScaleVal(scaleVal[2]).toFixed(3)),
         ]
       : idx >= 0 && nextKfs[idx].scale
       ? nextKfs[idx].scale!
@@ -766,9 +867,30 @@ export function AnimationsStudio({
         easing: 'easeInOut',
       });
     }
-    setClips((prev) =>
-      prev.map((c) => (c.id === clip.id ? { ...c, keyframes: nextKfs } : c))
-    );
+    const updatedClip: AnimationClip = { ...clip, keyframes: nextKfs };
+    // Sync refs immediately so releasing the gizmo never snaps back to a stale pose
+    clipRef.current = updatedClip;
+    clipsRef.current = clipsRef.current.map((c) => (c.id === updatedClip.id ? updatedClip : c));
+
+    if (draggingGizmoRef.current && !force) {
+      pendingDragCommitRef.current = updatedClip;
+      if (dragFlushTimerRef.current === null) {
+        dragFlushTimerRef.current = window.setTimeout(() => {
+          dragFlushTimerRef.current = null;
+          const p = pendingDragCommitRef.current;
+          if (!p) return;
+          pendingDragCommitRef.current = null;
+          setClips((prev) => prev.map((c) => (c.id === p.id ? p : c)));
+        }, 65);
+      }
+    } else {
+      pendingDragCommitRef.current = null;
+      if (dragFlushTimerRef.current !== null) {
+        window.clearTimeout(dragFlushTimerRef.current);
+        dragFlushTimerRef.current = null;
+      }
+      setClips((prev) => prev.map((c) => (c.id === updatedClip.id ? updatedClip : c)));
+    }
   };
 
   const setCameraView = useCallback((view: 'persp' | 'front' | 'side' | 'top' | 'threeQuarter') => {
@@ -964,12 +1086,13 @@ export function AnimationsStudio({
     scene.add(tcHelper);
     tcRef.current = tc;
 
+    const _zeroVec = new THREE.Vector3();
     const _boneWorldPos = new THREE.Vector3();
     const _tipWorldPos = new THREE.Vector3();
     const _dirLocal = new THREE.Vector3();
     const _downVec = new THREE.Vector3(0, -1, 0);
     const _quat = new THREE.Quaternion();
-    const _euler = new THREE.Euler();
+    const _euler = new THREE.Euler(0, 0, 0, 'XYZ');
     const _invParentQuat = new THREE.Quaternion();
 
     const solveLimbIK = (boneId: string, bObj: THREE.Object3D, targetWorldPos: THREE.Vector3) => {
@@ -978,17 +1101,30 @@ export function AnimationsStudio({
       bObj.parent.getWorldQuaternion(_invParentQuat);
       _invParentQuat.invert();
       _dirLocal.copy(targetWorldPos).sub(_boneWorldPos).applyQuaternion(_invParentQuat);
-      if (_dirLocal.lengthSq() < 0.0001) return;
+      const lenSq = _dirLocal.lengthSq();
+      if (!Number.isFinite(lenSq) || lenSq < 0.0004) return;
       _dirLocal.normalize();
-      _quat.setFromUnitVectors(_downVec, _dirLocal);
+      const dot = _downVec.dot(_dirLocal);
+      if (dot < -0.9995) {
+        // Stable 180° flip around local X axis instead of setFromUnitVectors singularity
+        _quat.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+      } else {
+        _quat.setFromUnitVectors(_downVec, _dirLocal);
+      }
       _euler.setFromQuaternion(_quat, 'XYZ');
+      if (!Number.isFinite(_euler.x) || !Number.isFinite(_euler.y) || !Number.isFinite(_euler.z)) return;
+      bObj.rotation.order = 'XYZ';
       bObj.rotation.set(_euler.x, _euler.y, _euler.z);
-      const basePos = (bObj.userData?.basePos as THREE.Vector3 | undefined) || new THREE.Vector3();
+      const basePos = (bObj.userData?.basePos as THREE.Vector3 | undefined) || _zeroVec;
       commitPoseRef.current(
         boneId,
         [_euler.x, _euler.y, _euler.z],
-        [bObj.position.x - basePos.x, bObj.position.y - basePos.y, bObj.position.z - basePos.z],
-        [bObj.scale.x, bObj.scale.y, bObj.scale.z]
+        [
+          clampPosVal(bObj.position.x - basePos.x),
+          clampPosVal(bObj.position.y - basePos.y),
+          clampPosVal(bObj.position.z - basePos.z),
+        ],
+        [clampScaleVal(bObj.scale.x), clampScaleVal(bObj.scale.y), clampScaleVal(bObj.scale.z)]
       );
     };
 
@@ -999,7 +1135,14 @@ export function AnimationsStudio({
       }
       draggingGizmoRef.current = isDragging;
       orbit.enabled = !isDragging;
-      if (isDragging) setPlaying(false);
+      if (isDragging) {
+        playingRef.current = false;
+        setPlaying(false);
+      } else {
+        // Commit final dragged pose synchronously so React & motion path match immediately
+        flushPendingDragCommit();
+        forcePathRebuildRef.current = true;
+      }
     };
 
     const handleObjectChange = () => {
@@ -1012,27 +1155,54 @@ export function AnimationsStudio({
         solveLimbIK(bId, bObj, ikTarget.position);
         return;
       }
-      const basePos = (bObj.userData?.basePos as THREE.Vector3 | undefined) || new THREE.Vector3();
+      const basePos = (bObj.userData?.basePos as THREE.Vector3 | undefined) || _zeroVec;
+      // Live-clamp scale & position offset so fast drags never invert meshes or launch bones
+      const sx = clampScaleVal(bObj.scale.x);
+      const sy = clampScaleVal(bObj.scale.y);
+      const sz = clampScaleVal(bObj.scale.z);
+      if (bObj.scale.x !== sx || bObj.scale.y !== sy || bObj.scale.z !== sz) {
+        bObj.scale.set(sx, sy, sz);
+      }
+      const px = clampPosVal(bObj.position.x - basePos.x);
+      const py = clampPosVal(bObj.position.y - basePos.y);
+      const pz = clampPosVal(bObj.position.z - basePos.z);
+      const tx = basePos.x + px;
+      const ty = basePos.y + py;
+      const tz = basePos.z + pz;
+      if (bObj.position.x !== tx || bObj.position.y !== ty || bObj.position.z !== tz) {
+        bObj.position.set(tx, ty, tz);
+      }
+      if (!Number.isFinite(bObj.rotation.x) || !Number.isFinite(bObj.rotation.y) || !Number.isFinite(bObj.rotation.z)) {
+        return;
+      }
+      bObj.rotation.order = 'XYZ';
       commitPoseRef.current(
         bId,
         [bObj.rotation.x, bObj.rotation.y, bObj.rotation.z],
-        [bObj.position.x - basePos.x, bObj.position.y - basePos.y, bObj.position.z - basePos.z],
-        [bObj.scale.x, bObj.scale.y, bObj.scale.z]
+        [px, py, pz],
+        [sx, sy, sz]
       );
     };
 
     tc.addEventListener('dragging-changed', handleDraggingChanged as never);
     tc.addEventListener('objectChange', handleObjectChange);
 
-    // Click any limb directly in 3D to select
+    // Click any limb directly in 3D to select (ignore while hovering/dragging gizmo handles)
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downPt: { x: number; y: number } | null = null;
     const onPointerDown = (ev: PointerEvent) => {
+      if (draggingGizmoRef.current || tc.axis !== null) {
+        downPt = null;
+        return;
+      }
       downPt = { x: ev.clientX, y: ev.clientY };
     };
     const onPointerUp = (ev: PointerEvent) => {
-      if (!downPt || draggingGizmoRef.current) return;
+      if (!downPt || draggingGizmoRef.current || tc.axis !== null) {
+        downPt = null;
+        return;
+      }
       const dist = Math.hypot(ev.clientX - downPt.x, ev.clientY - downPt.y);
       downPt = null;
       if (dist > 6) return;
@@ -1055,14 +1225,23 @@ export function AnimationsStudio({
     const applyRigPose = (bMap: Map<string, THREE.Object3D>, clip: AnimationClip, t: number) => {
       for (const [bId, bObj] of bMap.entries()) {
         const sample = interpolateBonePose(clip, bId, t);
-        bObj.rotation.set(sample.rotation[0], sample.rotation[1], sample.rotation[2]);
-        bObj.scale.set(sample.scale[0], sample.scale[1], sample.scale[2]);
+        bObj.rotation.order = 'XYZ';
+        bObj.rotation.set(
+          safeNum(sample.rotation[0], 0),
+          safeNum(sample.rotation[1], 0),
+          safeNum(sample.rotation[2], 0)
+        );
+        bObj.scale.set(
+          clampScaleVal(sample.scale[0]),
+          clampScaleVal(sample.scale[1]),
+          clampScaleVal(sample.scale[2])
+        );
         const basePos = bObj.userData?.basePos as THREE.Vector3 | undefined;
         if (basePos) {
           bObj.position.set(
-            basePos.x + sample.positionOffset[0],
-            basePos.y + sample.positionOffset[1],
-            basePos.z + sample.positionOffset[2]
+            basePos.x + clampPosVal(sample.positionOffset[0]),
+            basePos.y + clampPosVal(sample.positionOffset[1]),
+            basePos.z + clampPosVal(sample.positionOffset[2])
           );
         }
       }
@@ -1107,6 +1286,11 @@ export function AnimationsStudio({
 
     let rafId = 0;
     let lastTs = performance.now();
+    let lastTimeHudMs = 0;
+    let lastTcMode: string = '';
+    let lastTcSpace: string = '';
+    let lastTcSnap: boolean | null = null;
+    let lastTcSize = -1;
 
     const animate = () => {
       rafId = window.requestAnimationFrame(animate);
@@ -1145,7 +1329,10 @@ export function AnimationsStudio({
           }
         }
         timeRef.current = t;
-        setCurrentTime(Number(t.toFixed(3)));
+        if (now - lastTimeHudMs >= 33 || !playingRef.current) {
+          lastTimeHudMs = now;
+          setCurrentTime(Number(t.toFixed(3)));
+        }
       } else {
         lastEventTimeRef.current = -1;
       }
@@ -1173,11 +1360,11 @@ export function AnimationsStudio({
         });
       }
 
-      // Motion path arc update
+      // Motion path arc update (skip while actively dragging gizmo to prevent heavy frame stutter)
       const showPath = showMotionPathRef.current && Boolean(clip);
       motionLine.visible = showPath;
       motionDots.visible = showPath;
-      if (showPath && clip) {
+      if (showPath && clip && !draggingGizmoRef.current) {
         const sig = `${clip.id}_${selectedBoneIdRef.current}_${clip.duration}_${clip.keyframes
           .filter((k) => k.boneId === selectedBoneIdRef.current)
           .map(
@@ -1185,72 +1372,98 @@ export function AnimationsStudio({
               `${k.time}:${k.rotation.join(',')}:${k.positionOffset?.join(',') || ''}:${k.easing || ''}:${k.bezier?.join(',') || ''}`
           )
           .join('|')}`;
-        if (sig !== lastPathSig) {
+        if (sig !== lastPathSig || forcePathRebuildRef.current) {
           lastPathSig = sig;
+          forcePathRebuildRef.current = false;
           rebuildMotionPath(clip, selectedBoneIdRef.current);
         }
       }
 
-      // Dual onion skin ghost rigs
+      // Dual onion skin ghost rigs (skip updating while actively dragging gizmo)
       const stepSec = Math.max(0.08, Math.min(0.24, (clip?.duration || 1.0) * 0.14));
       const showOnion = onionSkinRef.current && Boolean(clip) && !playingRef.current;
       if (prevOnionRootRef.current) {
         prevOnionRootRef.current.visible = showOnion;
-        if (showOnion && clip) {
+        if (showOnion && clip && !draggingGizmoRef.current) {
           prevOnionMatsRef.current.forEach((m) => (m.opacity = onionOpacityRef.current));
           applyRigPose(prevOnionBoneMapRef.current, clip, Math.max(0, t - stepSec));
         }
       }
       if (nextOnionRootRef.current) {
         nextOnionRootRef.current.visible = showOnion;
-        if (showOnion && clip) {
+        if (showOnion && clip && !draggingGizmoRef.current) {
           nextOnionMatsRef.current.forEach((m) => (m.opacity = onionOpacityRef.current * 0.85));
           applyRigPose(nextOnionBoneMapRef.current, clip, Math.min(clip.duration, t + stepSec));
         }
       }
 
-      // TransformControls snapping & attachment
-      tc.setRotationSnap(snapRef.current ? THREE.MathUtils.degToRad(15) : null);
-      tc.setTranslationSnap(snapRef.current ? 0.1 : null);
-      tc.setScaleSnap(snapRef.current ? 0.1 : null);
+      // TransformControls snapping & attachment — NEVER mutate mode/space/snap/size while dragging!
+      if (!draggingGizmoRef.current) {
+        const wantSnap = snapRef.current;
+        if (lastTcSnap !== wantSnap) {
+          lastTcSnap = wantSnap;
+          tc.setRotationSnap(wantSnap ? THREE.MathUtils.degToRad(15) : null);
+          tc.setTranslationSnap(wantSnap ? 0.1 : null);
+          tc.setScaleSnap(wantSnap ? 0.1 : null);
+        }
 
-      const bId = selectedBoneIdRef.current;
-      const activeObj = boneMapRef.current.get(bId);
-      const isLocked = lockedBonesRef.current.has(bId);
-      const useIK =
-        kinematicsModeRef.current === 'ik' &&
-        LIMB_BONE_IDS.has(bId) &&
-        Boolean(activeObj) &&
-        !isLocked &&
-        !playingRef.current &&
-        Boolean(clip);
+        const bId = selectedBoneIdRef.current;
+        const activeObj = boneMapRef.current.get(bId);
+        const isLocked = lockedBonesRef.current.has(bId);
+        const useIK =
+          kinematicsModeRef.current === 'ik' &&
+          LIMB_BONE_IDS.has(bId) &&
+          Boolean(activeObj) &&
+          !isLocked &&
+          !playingRef.current &&
+          Boolean(clip);
 
-      if (useIK && activeObj) {
-        ikTarget.visible = true;
-        if (!draggingGizmoRef.current) {
+        if (useIK && activeObj) {
+          ikTarget.visible = true;
           rig.group.updateMatrixWorld(true);
           _tipWorldPos.set(0, -0.58, 0);
           activeObj.localToWorld(_tipWorldPos);
           ikTarget.position.copy(_tipWorldPos);
-        }
-        tc.setMode('translate');
-        tc.setSpace('world');
-        if (tc.object !== ikTarget) tc.attach(ikTarget);
-        tc.setSize(1.0);
-        tcHelper.visible = true;
-      } else {
-        ikTarget.visible = false;
-        if (activeObj && gizmoModeRef.current !== 'none' && !isLocked && !playingRef.current && clip) {
-          tc.setSpace(transformSpaceRef.current);
-          tc.setMode(gizmoModeRef.current);
-          if (tc.object !== activeObj) tc.attach(activeObj);
-          activeObj.getWorldPosition(_boneWorldPos);
-          const camDist = Math.max(1.5, camera.position.distanceTo(_boneWorldPos));
-          tc.setSize(Math.max(0.85, Math.min(1.65, 3.8 / camDist)));
+          if (lastTcMode !== 'translate') {
+            lastTcMode = 'translate';
+            tc.setMode('translate');
+          }
+          if (lastTcSpace !== 'world') {
+            lastTcSpace = 'world';
+            tc.setSpace('world');
+          }
+          if (tc.object !== ikTarget) tc.attach(ikTarget);
+          if (Math.abs(lastTcSize - 1.0) > 0.01) {
+            lastTcSize = 1.0;
+            tc.setSize(1.0);
+          }
           tcHelper.visible = true;
         } else {
-          if (tc.object) tc.detach();
-          tcHelper.visible = false;
+          ikTarget.visible = false;
+          if (activeObj && gizmoModeRef.current !== 'none' && !isLocked && !playingRef.current && clip) {
+            const wantSpace = transformSpaceRef.current;
+            const wantMode = gizmoModeRef.current;
+            if (lastTcSpace !== wantSpace) {
+              lastTcSpace = wantSpace;
+              tc.setSpace(wantSpace);
+            }
+            if (lastTcMode !== wantMode) {
+              lastTcMode = wantMode;
+              tc.setMode(wantMode);
+            }
+            if (tc.object !== activeObj) tc.attach(activeObj);
+            activeObj.getWorldPosition(_boneWorldPos);
+            const camDist = Math.max(1.5, camera.position.distanceTo(_boneWorldPos));
+            const nextSize = Math.max(0.85, Math.min(1.65, 3.8 / camDist));
+            if (Math.abs(lastTcSize - nextSize) > 0.03) {
+              lastTcSize = nextSize;
+              tc.setSize(nextSize);
+            }
+            tcHelper.visible = true;
+          } else {
+            if (tc.object) tc.detach();
+            tcHelper.visible = false;
+          }
         }
       }
 
@@ -1269,6 +1482,18 @@ export function AnimationsStudio({
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      if (dragFlushTimerRef.current !== null) {
+        window.clearTimeout(dragFlushTimerRef.current);
+        dragFlushTimerRef.current = null;
+      }
+      if (scrubRafRef.current !== null) {
+        window.cancelAnimationFrame(scrubRafRef.current);
+        scrubRafRef.current = null;
+      }
+      if (kfDragRafRef.current !== null) {
+        window.cancelAnimationFrame(kfDragRafRef.current);
+        kfDragRafRef.current = null;
+      }
       ro.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
@@ -1410,9 +1635,10 @@ export function AnimationsStudio({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleInsertKeyBone, handleDeleteSelectedKey, setCameraView, handleUndo, handleRedo]);
 
-  // Dragging keyframe diamonds horizontally inside Dope Sheet
+  // Dragging keyframe diamonds horizontally inside Dope Sheet (sync refs + rAF-coalesced UI updates)
   useEffect(() => {
     if (draggingKfIndex === null) return;
+    pushHistory(clipsRef.current);
     const onMove = (ev: PointerEvent) => {
       const el = rulerRef.current;
       const clip = clipRef.current;
@@ -1423,10 +1649,36 @@ export function AnimationsStudio({
       const nextKfs = [...clip.keyframes];
       if (!nextKfs[draggingKfIndex]) return;
       nextKfs[draggingKfIndex] = { ...nextKfs[draggingKfIndex], time: nextTime };
-      setClips((prev) => prev.map((c) => (c.id === clip.id ? { ...c, keyframes: nextKfs } : c)));
-      setCurrentTime(nextTime);
+      const updatedClip: AnimationClip = { ...clip, keyframes: nextKfs };
+      clipRef.current = updatedClip;
+      clipsRef.current = clipsRef.current.map((c) => (c.id === clip.id ? updatedClip : c));
+      timeRef.current = nextTime;
+      kfDragPendingRef.current = { clipId: clip.id, keyframes: nextKfs, time: nextTime };
+      if (kfDragRafRef.current === null) {
+        kfDragRafRef.current = window.requestAnimationFrame(() => {
+          kfDragRafRef.current = null;
+          const pend = kfDragPendingRef.current;
+          if (!pend) return;
+          kfDragPendingRef.current = null;
+          setClips((prev) => prev.map((c) => (c.id === pend.clipId ? { ...c, keyframes: pend.keyframes } : c)));
+          setCurrentTime(pend.time);
+        });
+      }
     };
-    const stop = () => setDraggingKfIndex(null);
+    const stop = () => {
+      if (kfDragRafRef.current !== null) {
+        window.cancelAnimationFrame(kfDragRafRef.current);
+        kfDragRafRef.current = null;
+      }
+      const pend = kfDragPendingRef.current;
+      if (pend) {
+        kfDragPendingRef.current = null;
+        setClips((prev) => prev.map((c) => (c.id === pend.clipId ? { ...c, keyframes: pend.keyframes } : c)));
+        setCurrentTime(pend.time);
+      }
+      forcePathRebuildRef.current = true;
+      setDraggingKfIndex(null);
+    };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', stop);
     window.addEventListener('pointercancel', stop);
@@ -1435,7 +1687,7 @@ export function AnimationsStudio({
       window.removeEventListener('pointerup', stop);
       window.removeEventListener('pointercancel', stop);
     };
-  }, [draggingKfIndex]);
+  }, [draggingKfIndex, pushHistory]);
 
   const setAxisValue = (kind: 'rot' | 'pos' | 'scl', axis: 0 | 1 | 2, value: number) => {
     if (!activeClip || !activeBone || isActiveBoneLocked) return;
@@ -1729,20 +1981,49 @@ export function AnimationsStudio({
   const handleScrubPointer = (ev: React.PointerEvent<HTMLDivElement>) => {
     const el = rulerRef.current;
     if (!el || !activeClip) return;
+    ev.stopPropagation();
+    const targetEl = ev.currentTarget;
+    try {
+      targetEl.setPointerCapture(ev.pointerId);
+    } catch {
+      // ignore pointer capture unsupported
+    }
     const updateAt = (clientX: number) => {
       const rect = el.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      setCurrentTime(Number((ratio * clipDuration).toFixed(2)));
+      const nextT = Number((ratio * clipDuration).toFixed(3));
+      // Update 3D playhead immediately without waiting for React re-render
+      timeRef.current = nextT;
+      if (scrubRafRef.current === null) {
+        scrubRafRef.current = window.requestAnimationFrame(() => {
+          scrubRafRef.current = null;
+          setCurrentTime(timeRef.current);
+        });
+      }
     };
+    playingRef.current = false;
     setPlaying(false);
     updateAt(ev.clientX);
-    const onMove = (me: PointerEvent) => updateAt(me.clientX);
+    const onMove = (me: PointerEvent) => {
+      if (me.cancelable) me.preventDefault();
+      updateAt(me.clientX);
+    };
     const onUp = () => {
+      try {
+        targetEl.releasePointerCapture(ev.pointerId);
+      } catch {}
+      if (scrubRafRef.current !== null) {
+        window.cancelAnimationFrame(scrubRafRef.current);
+        scrubRafRef.current = null;
+      }
+      setCurrentTime(timeRef.current);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointermove', onMove, { passive: false });
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleResizeDock = (ev: React.PointerEvent<HTMLDivElement>) => {
@@ -2801,13 +3082,13 @@ export function AnimationsStudio({
               <div
                 ref={rulerRef}
                 onPointerDown={handleScrubPointer}
-                className="flex-1 relative h-6 cursor-ew-resize overflow-hidden"
+                className="flex-1 relative h-9 sm:h-7 cursor-ew-resize overflow-hidden touch-none select-none"
               >
                 {[0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1].map((r) => (
                   <div
                     key={r}
                     style={{ left: `${r * 100}%` }}
-                    className="absolute top-0 bottom-0 border-l border-[#34363c] pl-1 text-[9px] font-mono text-slate-400 pointer-events-none"
+                    className="absolute top-0 bottom-0 border-l border-[#34363c] pl-1 text-[9px] font-mono text-slate-400 pointer-events-none select-none"
                   >
                     {formatTime(r * clipDuration)}
                   </div>
@@ -2820,34 +3101,48 @@ export function AnimationsStudio({
                     className="absolute bottom-0 w-2 h-2 -translate-x-1/2 bg-amber-400 rotate-45 pointer-events-none"
                   />
                 ))}
-                {/* Playhead marker */}
+                {/* Playhead marker + touch-friendly thumb knob */}
                 <div
                   style={{ left: `${(currentTime / clipDuration) * 100}%` }}
                   className="absolute top-0 bottom-0 w-0.5 bg-[#f43f5e] pointer-events-none"
-                />
+                >
+                  <div className="absolute -top-0.5 left-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#f43f5e] border-2 border-white shadow" />
+                </div>
               </div>
             </div>
 
             {/* Tracks scroll area */}
-            <div className="flex-1 overflow-y-auto divide-y divide-[#2a2c32]">
-              {/* Summary Row */}
-              <div className="flex h-6 bg-[#24262c]">
+            <div className="flex-1 overflow-y-auto divide-y divide-[#2a2c32] touch-pan-y select-none">
+              {/* Summary Row (also scrubbable on touch) */}
+              <div className="flex h-8 sm:h-6 bg-[#24262c]">
                 <div className="w-24 sm:w-40 shrink-0 px-2 sm:px-2.5 flex items-center text-[10px] font-semibold text-amber-200 border-r border-[#34363c] truncate">
                   Summary
                 </div>
-                <div className="flex-1 relative">
+                <div
+                  onPointerDown={handleScrubPointer}
+                  className="flex-1 relative cursor-ew-resize touch-none select-none"
+                >
                   <div
                     style={{ left: `${(currentTime / clipDuration) * 100}%` }}
                     className="absolute top-0 bottom-0 w-px bg-[#f43f5e]/70 pointer-events-none"
                   />
                   {summaryTimes.map((t) => (
-                    <div
+                    <button
                       key={t}
-                      onClick={() => setCurrentTime(t)}
+                      type="button"
+                      onPointerDown={(ev) => {
+                        ev.stopPropagation();
+                        playingRef.current = false;
+                        setPlaying(false);
+                        timeRef.current = t;
+                        setCurrentTime(t);
+                      }}
                       style={{ left: `${(t / clipDuration) * 100}%` }}
-                      className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 bg-amber-300 border border-black cursor-pointer hover:scale-125 transition-transform"
+                      className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center cursor-pointer touch-none"
                       title={`Summary @ ${formatTime(t)}`}
-                    />
+                    >
+                      <span className="w-2.5 h-2.5 rotate-45 bg-amber-300 border border-black block" />
+                    </button>
                   ))}
                 </div>
               </div>
@@ -2862,7 +3157,7 @@ export function AnimationsStudio({
                   <div
                     key={bone.id}
                     onClick={() => setSelectedBoneId(bone.id)}
-                    className={`flex h-6 transition-colors ${
+                    className={`flex h-9 sm:h-6 transition-colors ${
                       isSel ? 'bg-[#e87d0d]/12' : 'hover:bg-[#25272d]'
                     }`}
                   >
@@ -2883,20 +3178,30 @@ export function AnimationsStudio({
                           (isSel && Math.abs(kf.time - currentTime) < 0.03);
                         return (
                           <div
-                            key={`${origIdx}_${kf.time}`}
+                            key={`kf_${origIdx}`}
                             onPointerDown={(ev) => {
                               ev.stopPropagation();
+                              try {
+                                ev.currentTarget.setPointerCapture(ev.pointerId);
+                              } catch {}
+                              playingRef.current = false;
+                              setPlaying(false);
+                              timeRef.current = kf.time;
                               setSelectedBoneId(bone.id);
                               setSelectedKfIndex(origIdx);
                               setCurrentTime(kf.time);
                               setDraggingKfIndex(origIdx);
                             }}
                             style={{ left: `${(kf.time / clipDuration) * 100}%` }}
-                            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 cursor-ew-resize border border-black transition-transform hover:scale-125 ${
-                              isKfSel ? 'bg-[#f59e0b] scale-110' : 'bg-sky-300'
-                            }`}
+                            className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 sm:w-5 sm:h-5 flex items-center justify-center cursor-ew-resize touch-none select-none z-10"
                             title={`${bone.name} @ ${formatTime(kf.time)} (${kf.easing || 'easeInOut'}) — ลากซ้าย/ขวาเพื่อเลื่อนเวลา`}
-                          />
+                          >
+                            <span
+                              className={`w-3 h-3 sm:w-2.5 sm:h-2.5 rotate-45 border border-black transition-transform block ${
+                                isKfSel ? 'bg-[#f59e0b] scale-115 shadow-[0_0_8px_rgba(245,158,11,0.7)]' : 'bg-sky-300'
+                              }`}
+                            />
+                          </div>
                         );
                       })}
                     </div>
@@ -2916,7 +3221,9 @@ export function AnimationsStudio({
               currentTime={currentTime}
               readOnly={false}
               onSeek={(t) => {
+                playingRef.current = false;
                 setPlaying(false);
+                timeRef.current = t;
                 setCurrentTime(t);
               }}
               onUpdateKeyframes={(next) => updateActiveClip({ keyframes: next })}

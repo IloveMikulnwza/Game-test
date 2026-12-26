@@ -5,20 +5,27 @@ import {
   Cone,
   Cylinder,
   Donut,
+  Eye,
   Flag,
   Gem,
   Layers,
   Lightbulb,
   Search,
   Sparkles,
+  Trash2,
   Trees,
   Triangle,
   Waves,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createId } from '../engine/coreKernel.ts';
 import type { SceneObject } from '../engine/types.ts';
 import { useI18n } from '../i18n/I18nContext.tsx';
+import {
+  deleteSpawnableModel,
+  listSpawnableModels,
+  type SpawnableModelRecord,
+} from '../storage/modelingStore.ts';
 
 interface StudioToolboxProps {
   onInsertObjects: (items: SceneObject[]) => void;
@@ -461,6 +468,52 @@ const TOOLBOX_PRESETS: ToolboxPreset[] = [
     ],
   },
   {
+    id: 'gp_eye_adapt',
+    label: 'โซนปรับแสงสายตา (Eye Adapt)',
+    category: 'gameplay',
+    description: 'เดินผ่านเพื่อปรับแสง/เบลอสายตา ตั้งทิศทาง คูลดาวน์ และเปิดปิดระบบได้',
+    icon: Eye,
+    accent: 'text-[#00a2ff]',
+    build: () => [
+      {
+        id: createId('eyeadapt'),
+        name: 'EyeAdaptZone',
+        type: 'trigger',
+        position: [0, 3, 0],
+        rotation: [0, 0, 0],
+        scale: [6, 6, 1.5],
+        material: {
+          color: '#00a2ff',
+          roughness: 0.4,
+          metalness: 0,
+          opacity: 0.22,
+          reflectance: 0,
+        },
+        anchored: true,
+        collidable: false,
+        castShadow: false,
+        visible: true,
+        locked: false,
+        triggerTag: 'eye_adapt',
+        eyeAdapt: {
+          enabled: true,
+          direction: 'front',
+          cooldownSec: 5,
+          blurStrength: 2.5,
+          bloomStrength: 0.55,
+          durationSec: 2.2,
+          affectBlur: true,
+          affectBloom: true,
+          affectKeyLight: true,
+          ignoreAtNight: true,
+          checkNearbyLight: true,
+          triggerOnce: false,
+          showGuideInStudio: true,
+        },
+      },
+    ],
+  },
+  {
     id: 'env_tree',
     label: 'ต้นสนตกแต่ง',
     category: 'environment',
@@ -511,9 +564,18 @@ const TOOLBOX_PRESETS: ToolboxPreset[] = [
 export function StudioToolbox({ onInsertObjects }: StudioToolboxProps) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
-  const [category, setCategory] = useState<'all' | 'parts' | 'gameplay' | 'environment'>('all');
+  const [category, setCategory] = useState<'all' | 'parts' | 'gameplay' | 'environment' | 'advance'>('all');
+  const [spawnModels, setSpawnModels] = useState<SpawnableModelRecord[]>([]);
+
+  useEffect(() => {
+    const load = () => listSpawnableModels().then(setSpawnModels).catch(() => {});
+    load();
+    window.addEventListener('korabox-spawn-models-updated', load);
+    return () => window.removeEventListener('korabox-spawn-models-updated', load);
+  }, []);
 
   const filtered = useMemo(() => {
+    if (category === 'advance') return [];
     const q = query.trim().toLowerCase();
     return TOOLBOX_PRESETS.filter((preset) => {
       if (category !== 'all' && preset.category !== category) return false;
@@ -522,11 +584,38 @@ export function StudioToolbox({ onInsertObjects }: StudioToolboxProps) {
     });
   }, [query, category]);
 
+  const filteredSpawn = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return spawnModels.filter((m) => !q || m.name.toLowerCase().includes(q) || m.category.toLowerCase().includes(q));
+  }, [spawnModels, query]);
+
+  const spawnAdvanceModel = (m: SpawnableModelRecord) => {
+    const obj: SceneObject = {
+      id: createId('adv_model'),
+      name: m.name,
+      type: 'model',
+      position: [0, 0, -4],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      material: { color: '#ffffff', roughness: 0.52, metalness: 0.1, opacity: 1 },
+      anchored: true,
+      collidable: m.collidable,
+      visible: true,
+      locked: false,
+      castShadow: true,
+      customModelAssetId: m.assetId,
+      customModelFormat: 'glb',
+    };
+    onInsertObjects([obj]);
+  };
+
   return (
     <aside className="flex flex-col h-full bg-[#181b22] w-full shrink-0 select-none">
       <div className="px-3.5 py-2.5 border-b border-[#282e3a] flex items-center justify-between">
         <h2 className="text-xs font-semibold text-slate-100">{t('studio.toolbox')}</h2>
-        <span className="text-[11px] text-slate-500 font-mono-num">{filtered.length}</span>
+        <span className="text-[11px] text-slate-500 font-mono-num">
+          {category === 'advance' ? filteredSpawn.length : filtered.length}
+        </span>
       </div>
 
       <div className="p-2.5 space-y-2 border-b border-[#282e3a]">
@@ -540,12 +629,13 @@ export function StudioToolbox({ onInsertObjects }: StudioToolboxProps) {
             className="w-full bg-[#111317] border border-[#282e3a] focus:border-blue-500 rounded pl-8 pr-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 outline-none"
           />
         </div>
-        <div className="grid grid-cols-4 gap-1 text-[10px]">
+        <div className="grid grid-cols-5 gap-1 text-[9px]">
           {[
             { id: 'all' as const, label: 'ทั้งหมด' },
             { id: 'parts' as const, label: 'ชิ้นส่วน' },
-            { id: 'gameplay' as const, label: 'เกมเพลย์' },
+            { id: 'gameplay' as const, label: 'เกม' },
             { id: 'environment' as const, label: 'ฉาก' },
+            { id: 'advance' as const, label: 'Advance' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -553,7 +643,9 @@ export function StudioToolbox({ onInsertObjects }: StudioToolboxProps) {
               onClick={() => setCategory(tab.id)}
               className={`py-1 rounded cursor-pointer transition-colors ${
                 category === tab.id
-                  ? 'bg-blue-600/25 text-blue-300'
+                  ? tab.id === 'advance'
+                    ? 'bg-[#00a2ff]/25 text-[#38bdf8] border border-[#00a2ff]/50'
+                    : 'bg-blue-600/25 text-blue-300'
                   : 'bg-[#14171d] text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -564,6 +656,61 @@ export function StudioToolbox({ onInsertObjects }: StudioToolboxProps) {
       </div>
 
       <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+        {(category === 'all' || category === 'advance') && filteredSpawn.length > 0 && (
+          <div className="space-y-1.5 pb-2 border-b border-[#282e3a]">
+            <div className="flex items-center gap-1 text-[10px] font-bold text-[#00a2ff] px-0.5">
+              <Sparkles className="w-3 h-3" />
+              โมเดล Advance ที่เซฟไว้เสก ({filteredSpawn.length})
+            </div>
+            {filteredSpawn.map((m) => (
+              <div
+                key={m.id}
+                className="flex items-center gap-2 p-1.5 rounded-md bg-[#111722] border border-[#00a2ff]/35 hover:border-[#00a2ff]"
+              >
+                <button
+                  type="button"
+                  onClick={() => spawnAdvanceModel(m)}
+                  className="flex items-center gap-2 flex-1 min-w-0 text-left cursor-pointer"
+                >
+                  {m.thumbnail ? (
+                    <img
+                      src={m.thumbnail}
+                      alt=""
+                      className="w-8 h-8 rounded object-cover shrink-0 border border-white/10"
+                    />
+                  ) : (
+                    <div className="w-8 h-8 rounded bg-[#0c1018] flex items-center justify-center shrink-0">
+                      <Box className="w-4 h-4 text-[#00a2ff]" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-medium text-white truncate">{m.name}</div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      {m.partCount} ชิ้น · {m.boneCount} กระดูก · คลิกเพื่อเสก
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await deleteSpawnableModel(m.id);
+                  }}
+                  className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                  title="ลบออกจากคลังเสก"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {category === 'advance' && filteredSpawn.length === 0 && (
+          <div className="text-[11px] text-slate-400 text-center py-8 px-3 border border-dashed border-[#282e3a] rounded-lg">
+            ยังไม่มีโมเดลในคลังเสก — ไปที่หน้า Advance Modeling แล้วกด &ldquo;บันทึกไว้เสกตอนสร้าง&rdquo; ได้เลย
+          </div>
+        )}
+
         {filtered.map((preset) => {
           const Icon = preset.icon;
           return (

@@ -146,19 +146,18 @@ export function createWaterVolumeMaterial(
     map: causticMap,
     normalMap,
     normalScale: new THREE.Vector2(waveStrength, waveStrength),
-    roughness: isReal ? Math.min(0.09, Math.max(0.02, obj.material.roughness ?? 0.04)) : Math.min(0.18, Math.max(0.04, obj.material.roughness ?? 0.08)),
-    metalness: isReal ? 0.06 : 0.08,
-    clearcoat: 1.0,
-    clearcoatRoughness: isReal ? 0.025 : 0.06,
+    roughness: isReal ? Math.min(0.08, Math.max(0.025, obj.material.roughness ?? 0.045)) : Math.min(0.16, Math.max(0.05, obj.material.roughness ?? 0.09)),
+    metalness: isReal ? 0.14 : 0.12,
+    clearcoat: 0.0,
     reflectivity: 1.0,
     ior: 1.333,
-    specularIntensity: isReal ? 1.35 * specBoost : 1.0,
+    specularIntensity: isReal ? 1.25 * specBoost : 1.0,
     specularColor: new THREE.Color('#ffffff'),
     transparent: true,
     opacity: baseOpacity,
     depthWrite: false,
     side: THREE.DoubleSide,
-    envMapIntensity: isReal ? 2.35 * specBoost : 1.5,
+    envMapIntensity: isReal ? 2.15 * specBoost : 1.45,
   });
 
   if (isReal) {
@@ -177,6 +176,7 @@ export function createWaterVolumeMaterial(
   }
 
   mat.userData.isAnimatedWater = true;
+  mat.userData.usesBakedReflection = true;
   mat.userData.waterWaveSpeed = obj.waterWaveSpeed ?? 1.0;
   mat.userData.waterWaveStrength = waveStrength;
   mat.userData.waterBaseRepeat = [repX, repZ];

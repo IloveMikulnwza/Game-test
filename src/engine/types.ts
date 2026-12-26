@@ -195,6 +195,24 @@ export interface PartSoundConfig {
 
 export type TextureTileMode = 'world' | 'stretch' | 'custom';
 
+export type EyeAdaptDirection = 'any' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+
+export interface EyeAdaptConfig {
+  enabled: boolean;
+  direction: EyeAdaptDirection;
+  cooldownSec: number;
+  blurStrength: number; // px (0..12)
+  bloomStrength: number; // 0..2
+  durationSec: number; // seconds total fade-in + hold + fade-out
+  affectBlur: boolean;
+  affectBloom: boolean;
+  affectKeyLight: boolean;
+  ignoreAtNight: boolean;
+  checkNearbyLight: boolean;
+  triggerOnce?: boolean;
+  showGuideInStudio?: boolean;
+}
+
 export interface SceneObjectMaterial {
   color: string;
   roughness: number;
@@ -260,6 +278,8 @@ export interface SceneObject {
   waterWaveStrength?: number;
   waterWaveSpeed?: number;
   waterDeepColor?: string;
+  // Creator-placed Eye Adaptation Zone config (replaces automatic eye-adaptation raycasting)
+  eyeAdapt?: EyeAdaptConfig;
   // Attached Roblox-Studio-style children (VFX, Decals, Audio, Script/Node links)
   effects?: PartEffectConfig[];
   decals?: PartDecalConfig[];
@@ -650,6 +670,81 @@ export function deriveGraphicsProfile(level: number): GraphicsProfile {
   };
 }
 
+export function resolvePlayerShadowSharpness(
+  graphicsLevel: number,
+  manualMultiplier?: number | null
+): number {
+  if (typeof manualMultiplier === 'number' && Number.isFinite(manualMultiplier) && manualMultiplier > 0) {
+    return Math.max(1, Math.min(3, Math.round(manualMultiplier * 4) / 4));
+  }
+  const lv = Math.max(1, Math.min(10, Math.round(graphicsLevel)));
+  if (lv >= 9) return 3;
+  if (lv >= 8) return 2;
+  if (lv >= 5) return 1.5;
+  return 1;
+}
+
+export function computePlayerShadowConfig(params: {
+  graphicsLevel: number;
+  focusSharp: boolean;
+  baseShadowDistance: number;
+  resolvedMapResolution: number;
+  profileMapSize: 1024 | 2048 | 4096;
+  maxTextureSize: number;
+  bakeOn: boolean;
+  isRealMode: boolean;
+  manualSharpness?: number | null;
+}): {
+  sharpness: number;
+  mapSize: number;
+  frustumHalfSpan: number;
+  radiusScale: number;
+  texelWorld: number;
+} {
+  const {
+    graphicsLevel,
+    focusSharp,
+    baseShadowDistance,
+    resolvedMapResolution,
+    profileMapSize,
+    maxTextureSize,
+    bakeOn,
+    isRealMode,
+    manualSharpness,
+  } = params;
+
+  const sharpness = resolvePlayerShadowSharpness(graphicsLevel, manualSharpness);
+  const safeMaxTex = Math.max(1024, Math.min(4096, maxTextureSize || 2048));
+  const baseSDist = focusSharp
+    ? Math.max(28, Math.min(48, (baseShadowDistance || 42) * 0.85))
+    : Math.max(36, Math.min(72, baseShadowDistance || 48));
+
+  const baseRequested =
+    bakeOn || isRealMode || focusSharp
+      ? Math.max(1024, Math.min(2048, resolvedMapResolution || profileMapSize || 2048))
+      : Math.max(1024, Math.min(2048, profileMapSize));
+
+  // Unlock 4096 shadow maps when sharpness >= 1.75x or high graphics tier so limbs/hair stay razor-crisp
+  const want4k = sharpness >= 1.75 || graphicsLevel >= 8 || profileMapSize >= 4096;
+  const rawMap = want4k ? Math.max(baseRequested, 4096) : baseRequested;
+  const mapSize = Math.min(safeMaxTex, rawMap);
+
+  const mapScale = mapSize / 2048;
+  const frustumHalfSpan = Math.max(14, Math.min(72, baseSDist * (mapScale / sharpness)));
+  const texelWorld = (frustumHalfSpan * 2) / Math.max(256, mapSize);
+  // Gradually tighten PCF radius at higher sharpness (1x -> 1.0, 3x -> 0.5)
+  const t = (sharpness - 1) / 2;
+  const radiusScale = 1 - t * 0.5;
+
+  return {
+    sharpness,
+    mapSize,
+    frustumHalfSpan,
+    radiusScale,
+    texelWorld,
+  };
+}
+
 export interface RenderStats {
   fps: number;
   drawCalls: number;
@@ -893,6 +988,24 @@ export interface PlayerTransformPacket {
   walkPhase: number;
 }
 
+export interface StudioCameraPacket {
+  pos: [number, number, number];
+  yaw: number;
+  pitch: number;
+  fov: number;
+}
+
+export interface StudioCollaboratorState {
+  clientId: string;
+  userId: string;
+  username: string;
+  color: string;
+  selectedId?: string | null;
+  camera?: StudioCameraPacket | null;
+  isTesting?: boolean;
+  testPose?: PlayerTransformPacket | null;
+}
+
 export interface AccountSettings {
   graphicsLevel: number;
   cameraSensitivity: number;
@@ -904,6 +1017,8 @@ export interface AccountSettings {
   equippedOutfit?: AvatarOutfitConfig;
   focusSharpnessEnabled?: boolean;
   maxFpsMode?: boolean;
+  /** 0 or undefined = Auto (3x on max graphics), or manual 1..3 multiplier */
+  playerShadowSharpness?: number;
 }
 
 export interface AuthUser {
@@ -913,7 +1028,7 @@ export interface AuthUser {
   settings: AccountSettings;
 }
 
-export type AppViewMode = 'lobby' | 'playing' | 'editor' | 'animations-studio';
+export type AppViewMode = 'lobby' | 'playing' | 'editor' | 'animations-studio' | 'advance-modeling';
 export type WorkspaceMode = 'scene' | 'nodes' | 'code' | 'gui' | 'ai' | 'systems';
 export type StudioRibbonTab = 'home' | 'model' | 'logic' | 'gui' | 'ai' | 'systems';
 export type GizmoMode = 'translate' | 'rotate' | 'scale';

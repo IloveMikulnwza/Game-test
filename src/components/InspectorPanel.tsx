@@ -3,6 +3,7 @@ import {
   Bone,
   Copy,
   Crosshair,
+  Eye,
   ImagePlus,
   Layers,
   Lightbulb,
@@ -31,6 +32,8 @@ import { getTexturePreviewDataUrl, TEXTURE_LIBRARY } from '../engine/textureLibr
 import type {
   BoneDef,
   DecalFace,
+  EyeAdaptConfig,
+  EyeAdaptDirection,
   HumanoidConfig,
   LightKind,
   PartDecalConfig,
@@ -1851,9 +1854,168 @@ export function InspectorPanel({
               value={selectedObject.instancedGroup || ''}
               placeholder={t('studio.instancingHint')}
               onChange={(e) => onUpdate(selectedObject.id, { instancedGroup: e.target.value.slice(0, 32) })}
-              className="w-full bg-[#111317] border border-[#282e3a] focus:border-blue-500 rounded px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-600 outline-none"
+              className="w-full bg-[#111317] border border-[#282e3a] focus:border-[#00a2ff] rounded px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-600 outline-none"
             />
           </label>
+
+          {/* Creator-Placed Eye Adaptation Zone Controls */}
+          {selectedObject.type !== 'spawn' &&
+            selectedObject.type !== 'water' &&
+            selectedObject.id !== 'baseplate_main' && (() => {
+              const ea: EyeAdaptConfig = selectedObject.eyeAdapt || {
+                enabled: false,
+                direction: 'front',
+                cooldownSec: 5,
+                blurStrength: 2.5,
+                bloomStrength: 0.55,
+                durationSec: 2.2,
+                affectBlur: true,
+                affectBloom: true,
+                affectKeyLight: true,
+                ignoreAtNight: true,
+                checkNearbyLight: true,
+                triggerOnce: false,
+                showGuideInStudio: true,
+              };
+              const patchEa = (patch: Partial<EyeAdaptConfig>) => {
+                onUpdate(selectedObject.id, {
+                  collidable: false,
+                  eyeAdapt: { ...ea, ...patch },
+                });
+              };
+              return (
+                <div className="space-y-2.5 pt-2.5 border-t border-[#202633]">
+                  <label className="flex items-center justify-between text-xs text-[#00a2ff] font-medium cursor-pointer">
+                    <span className="flex items-center gap-1.5">
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>โซนปรับแสงสายตา (Eye Adapt Zone)</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedObject.eyeAdapt?.enabled)}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        onUpdate(selectedObject.id, {
+                          collidable: on ? false : selectedObject.collidable,
+                          castShadow: on ? false : selectedObject.castShadow,
+                          material: on
+                            ? { ...selectedObject.material, opacity: Math.min(selectedObject.material.opacity, 0.25), reflectance: 0 }
+                            : selectedObject.material,
+                          eyeAdapt: { ...ea, enabled: on },
+                        });
+                      }}
+                      className="accent-[#00a2ff]"
+                    />
+                  </label>
+
+                  {selectedObject.eyeAdapt && (
+                    <div className="space-y-2 rounded-lg bg-[#080a0f] border border-[#202633] p-2.5 text-[11px]">
+                      <label className="block space-y-1">
+                        <span className="text-slate-400">ทิศทางที่ต้องก้าวผ่าน</span>
+                        <select
+                          value={ea.direction}
+                          onChange={(e) => patchEa({ direction: e.target.value as EyeAdaptDirection })}
+                          className="w-full bg-[#111317] border border-[#202633] focus:border-[#00a2ff] rounded px-2 py-1 text-xs text-slate-100 outline-none"
+                        >
+                          <option value="any">ทุกทิศทาง (Any)</option>
+                          <option value="front">ด้านหน้า → ด้านหลัง (Front)</option>
+                          <option value="back">ด้านหลัง → ด้านหน้า (Back)</option>
+                          <option value="left">ด้านซ้าย (Left)</option>
+                          <option value="right">ด้านขวา (Right)</option>
+                          <option value="top">จากด้านบนลงล่าง (Top)</option>
+                          <option value="bottom">จากด้านล่างขึ้นบน (Bottom)</option>
+                        </select>
+                      </label>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="text-slate-400">คูลดาวน์ (วิ)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={120}
+                            step={0.5}
+                            value={ea.cooldownSec}
+                            onChange={(e) => patchEa({ cooldownSec: Math.max(0, Number(e.target.value) || 0) })}
+                            className="w-full bg-[#111317] border border-[#202633] rounded px-2 py-1 text-xs text-slate-100 font-mono-num"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-slate-400">ระยะเวลา (วิ)</span>
+                          <input
+                            type="number"
+                            min={0.25}
+                            max={20}
+                            step={0.1}
+                            value={ea.durationSec}
+                            onChange={(e) => patchEa({ durationSec: Math.max(0.25, Number(e.target.value) || 0.25) })}
+                            className="w-full bg-[#111317] border border-[#202633] rounded px-2 py-1 text-xs text-slate-100 font-mono-num"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-slate-400">ความแรงเบลอ (px)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={12}
+                            step={0.25}
+                            value={ea.blurStrength}
+                            onChange={(e) => patchEa({ blurStrength: Math.max(0, Math.min(12, Number(e.target.value) || 0)) })}
+                            className="w-full bg-[#111317] border border-[#202633] rounded px-2 py-1 text-xs text-slate-100 font-mono-num"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-slate-400">ความแรงแสงฟุ้ง</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={2}
+                            step={0.05}
+                            value={ea.bloomStrength}
+                            onChange={(e) => patchEa({ bloomStrength: Math.max(0, Math.min(2, Number(e.target.value) || 0)) })}
+                            className="w-full bg-[#111317] border border-[#202633] rounded px-2 py-1 text-xs text-slate-100 font-mono-num"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="pt-1 border-t border-[#1b2130] space-y-1.5">
+                        <div className="text-[10px] text-slate-400 font-medium">เปิด/ปิดระบบย่อยในบล็อกนี้</div>
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-slate-200">
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={ea.affectBlur} onChange={(e) => patchEa({ affectBlur: e.target.checked })} className="accent-[#00a2ff]" />
+                            <span>เบลอสายตา</span>
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={ea.affectBloom} onChange={(e) => patchEa({ affectBloom: e.target.checked })} className="accent-[#00a2ff]" />
+                            <span>แสงฟุ้ง/สว่าง</span>
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={ea.affectKeyLight} onChange={(e) => patchEa({ affectKeyLight: e.target.checked })} className="accent-[#00a2ff]" />
+                            <span>เร่งแสงแดด</span>
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={ea.ignoreAtNight} onChange={(e) => patchEa({ ignoreAtNight: e.target.checked })} className="accent-[#ff2a3c]" />
+                            <span>ปิดตอนกลางคืน</span>
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer col-span-2">
+                            <input type="checkbox" checked={ea.checkNearbyLight} onChange={(e) => patchEa({ checkNearbyLight: e.target.checked })} className="accent-[#ff2a3c]" />
+                            <span>ไม่ทำงานถ้ามีแสง/ผ่านแสงในที่ร่มแล้ว</span>
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={Boolean(ea.triggerOnce)} onChange={(e) => patchEa({ triggerOnce: e.target.checked })} className="accent-[#00a2ff]" />
+                            <span>ทำงานครั้งเดียว</span>
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer">
+                            <input type="checkbox" checked={ea.showGuideInStudio !== false} onChange={(e) => patchEa({ showGuideInStudio: e.target.checked })} className="accent-[#00a2ff]" />
+                            <span>แสดงลูกศรในสตูดิโอ</span>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
           {(selectedObject.type === 'collectible' || selectedObject.isTool) && (
             <label className="block space-y-1">

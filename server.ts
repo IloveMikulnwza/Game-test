@@ -184,7 +184,13 @@ interface StudioCollaboratorSession {
   code: string;
   userId: string;
   username: string;
+  color: string;
   selectedId?: string | null;
+  camera?: { pos: [number, number, number]; yaw: number; pitch: number; fov: number } | null;
+  isTesting?: boolean;
+  testPose?: { x: number; y: number; z: number; yaw: number; walkPhase: number } | null;
+  lastCamAt?: number;
+  lastPoseAt?: number;
   ws: WebSocket;
 }
 
@@ -209,6 +215,7 @@ interface UserOutOfGameSettings {
   language?: 'th' | 'en' | 'ja' | 'ko' | 'zh' | 'vi' | 'id' | 'es';
   languageMode?: 'auto' | 'manual';
   equippedOutfit?: ServerOutfitConfig;
+  playerShadowSharpness?: number;
 }
 
 interface StoredUserRecord {
@@ -720,15 +727,46 @@ function isUserTeamMemberForGame(gameId: string, userId?: string | null): boolea
   return Boolean(room && (room.leaderId === userId || room.members.some((m) => m.userId === userId)));
 }
 
-function broadcastStudioPresence(code: string) {
-  const clients = studioRooms.get(code);
-  if (!clients) return;
-  const collaborators = Array.from(clients.values()).map((c) => ({
+const STUDIO_COLLAB_COLORS = [
+  '#38bdf8', // sky
+  '#f472b6', // pink
+  '#34d399', // emerald
+  '#fbbf24', // amber
+  '#a78bfa', // violet
+  '#fb7185', // rose
+  '#22d3ee', // cyan
+  '#f97316', // orange
+];
+
+function pickStudioCollaboratorColor(seed: string, existingColors: Set<string>): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  for (let offset = 0; offset < STUDIO_COLLAB_COLORS.length; offset++) {
+    const candidate = STUDIO_COLLAB_COLORS[(hash + offset) % STUDIO_COLLAB_COLORS.length];
+    if (!existingColors.has(candidate)) return candidate;
+  }
+  return STUDIO_COLLAB_COLORS[hash % STUDIO_COLLAB_COLORS.length];
+}
+
+function serializeStudioCollaborator(c: StudioCollaboratorSession) {
+  return {
     clientId: c.clientId,
     userId: c.userId,
     username: c.username,
+    color: c.color,
     selectedId: c.selectedId || null,
-  }));
+    camera: c.camera || null,
+    isTesting: Boolean(c.isTesting),
+    testPose: c.testPose || null,
+  };
+}
+
+function broadcastStudioPresence(code: string) {
+  const clients = studioRooms.get(code);
+  if (!clients) return;
+  const collaborators = Array.from(clients.values()).map(serializeStudioCollaborator);
   const payload = JSON.stringify({ type: 'studio:presence', code, collaborators });
   for (const c of clients.values()) {
     if (c.ws.readyState === WebSocket.OPEN) {
@@ -769,6 +807,13 @@ function sanitizeUserSettings(raw: unknown, base: UserOutOfGameSettings = DEFAUL
     obj.equippedOutfit && typeof obj.equippedOutfit === 'object'
       ? sanitizeOutfitServer(obj.equippedOutfit)
       : base.equippedOutfit;
+  const rawSharp = Number(obj.playerShadowSharpness);
+  const playerShadowSharpness =
+    Number.isFinite(rawSharp) && rawSharp >= 0
+      ? rawSharp === 0
+        ? 0
+        : Math.max(1, Math.min(3, Math.round(rawSharp * 4) / 4))
+      : base.playerShadowSharpness;
   return {
     graphicsLevel: Math.round(clampNum(obj.graphicsLevel, base.graphicsLevel, 1, 10)),
     cameraSensitivity: Number(clampNum(obj.cameraSensitivity, base.cameraSensitivity, 0.2, 2.5).toFixed(2)),
@@ -778,6 +823,7 @@ function sanitizeUserSettings(raw: unknown, base: UserOutOfGameSettings = DEFAUL
     ...(language ? { language } : {}),
     ...(languageMode ? { languageMode } : {}),
     ...(equippedOutfit ? { equippedOutfit } : {}),
+    ...(typeof playerShadowSharpness === 'number' ? { playerShadowSharpness } : {}),
   };
 }
 
@@ -1034,8 +1080,25 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '6mb' }));
 
+  const serverBuildId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size, users: usersDb.length, aiReady: Boolean(studioAiClient) });
+    res.json({ ok: true, rooms: rooms.size, users: usersDb.length, aiReady: Boolean(studioAiClient), buildId: serverBuildId });
+  });
+
+  app.get('/api/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    let pkgVersion = '1.0.0';
+    try {
+      const pkgRaw = fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8');
+      const parsed = JSON.parse(pkgRaw) as { version?: string };
+      if (parsed.version) pkgVersion = parsed.version;
+    } catch {
+      // ignore read errors
+    }
+    res.json({ ok: true, version: pkgVersion, buildId: serverBuildId });
   });
 
   app.get('/api/locale', (req, res) => {
@@ -2986,22 +3049,25 @@ server.listen(PORT, '127.0.0.1', () => {
           roomClients = new Map();
           studioRooms.set(code, roomClients);
         }
+        const existingColors = new Set(Array.from(roomClients.values()).map((c) => c.color));
+        const assignedColor = pickStudioCollaboratorColor(actor.id || actor.username, existingColors);
         studioSession = {
           clientId,
           code,
           userId: actor.id,
           username: actor.username,
+          color: assignedColor,
           selectedId: null,
+          camera: null,
+          isTesting: false,
+          testPose: null,
+          lastCamAt: 0,
+          lastPoseAt: 0,
           ws,
         };
         roomClients.set(clientId, studioSession);
 
-        const collaborators = Array.from(roomClients.values()).map((c) => ({
-          clientId: c.clientId,
-          userId: c.userId,
-          username: c.username,
-          selectedId: c.selectedId || null,
-        }));
+        const collaborators = Array.from(roomClients.values()).map(serializeStudioCollaborator);
 
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(
@@ -3009,6 +3075,7 @@ server.listen(PORT, '127.0.0.1', () => {
               type: 'studio:init',
               code,
               clientId,
+              color: assignedColor,
               team: toSafeTeamMetadata(teamRoom),
               project: teamRoom.snapshotProject || null,
               collaborators,
@@ -3028,6 +3095,83 @@ server.listen(PORT, '127.0.0.1', () => {
         if (!studioSession) return;
         studioSession.selectedId = typeof data.selectedId === 'string' ? data.selectedId.slice(0, 64) : null;
         broadcastStudioPresence(studioSession.code);
+        return;
+      }
+
+      if (eventType === 'studio:camera') {
+        if (!studioSession) return;
+        const nowMs = Date.now();
+        if (nowMs - (studioSession.lastCamAt || 0) < 40) return;
+        studioSession.lastCamAt = nowMs;
+        const camRaw = data.camera && typeof data.camera === 'object' ? (data.camera as Record<string, unknown>) : null;
+        const posRaw = camRaw && Array.isArray(camRaw.pos) ? camRaw.pos : null;
+        if (!camRaw || !posRaw || posRaw.length < 3) return;
+        const cam = {
+          pos: [
+            Number(clampNum(posRaw[0], 0, -2000, 2000).toFixed(2)),
+            Number(clampNum(posRaw[1], 8, -500, 1000).toFixed(2)),
+            Number(clampNum(posRaw[2], 12, -2000, 2000).toFixed(2)),
+          ] as [number, number, number],
+          yaw: Number(clampNum(camRaw.yaw, 0, -100, 100).toFixed(3)),
+          pitch: Number(clampNum(camRaw.pitch, 0, -1.6, 1.6).toFixed(3)),
+          fov: Math.round(clampNum(camRaw.fov, 60, 25, 110)),
+        };
+        studioSession.camera = cam;
+        const clients = studioRooms.get(studioSession.code);
+        if (clients) {
+          const encoded = JSON.stringify({
+            type: 'studio:camera',
+            code: studioSession.code,
+            clientId: studioSession.clientId,
+            color: studioSession.color,
+            username: studioSession.username,
+            camera: cam,
+          });
+          for (const c of clients.values()) {
+            if (c.clientId !== studioSession.clientId && c.ws.readyState === WebSocket.OPEN) {
+              c.ws.send(encoded);
+            }
+          }
+        }
+        return;
+      }
+
+      if (eventType === 'studio:test_pose') {
+        if (!studioSession) return;
+        const isTesting = Boolean(data.isTesting);
+        const nowMs = Date.now();
+        if (isTesting && studioSession.isTesting && nowMs - (studioSession.lastPoseAt || 0) < 40) return;
+        studioSession.lastPoseAt = nowMs;
+        studioSession.isTesting = isTesting;
+        if (isTesting && data.pose && typeof data.pose === 'object') {
+          const p = data.pose as Record<string, unknown>;
+          studioSession.testPose = {
+            x: Number(clampNum(p.x, 0, -2000, 2000).toFixed(2)),
+            y: Number(clampNum(p.y, 2, -500, 1000).toFixed(2)),
+            z: Number(clampNum(p.z, 0, -2000, 2000).toFixed(2)),
+            yaw: Number(clampNum(p.yaw, 0, -100, 100).toFixed(3)),
+            walkPhase: Number(clampNum(p.walkPhase, 0, -100000, 100000).toFixed(2)),
+          };
+        } else if (!isTesting) {
+          studioSession.testPose = null;
+        }
+        const clients = studioRooms.get(studioSession.code);
+        if (clients) {
+          const encoded = JSON.stringify({
+            type: 'studio:test_pose',
+            code: studioSession.code,
+            clientId: studioSession.clientId,
+            color: studioSession.color,
+            username: studioSession.username,
+            isTesting: studioSession.isTesting,
+            testPose: studioSession.testPose || null,
+          });
+          for (const c of clients.values()) {
+            if (c.clientId !== studioSession.clientId && c.ws.readyState === WebSocket.OPEN) {
+              c.ws.send(encoded);
+            }
+          }
+        }
         return;
       }
 

@@ -115,23 +115,67 @@ button,
   background: linear-gradient(90deg, #00a2ff 0%, #00a2ff 50%, #ff2a3c 50%, #ff2a3c 100%);
 }
 
-/* Harmonize core studio slate surfaces with the logo obsidian-black palette */
+.brand-btn-primary {
+  background: linear-gradient(135deg, #00a2ff 0%, #0082d6 65%, #e11d38 100%);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 4px 18px -4px rgba(0, 162, 255, 0.35), 0 4px 18px -6px rgba(255, 42, 60, 0.32);
+}
+
+.brand-btn-primary:hover {
+  filter: brightness(1.08);
+}
+
+/* Harmonize core studio slate surfaces & primary accents with the KS logo obsidian + #00a2ff + #ff2a3c palette */
 .bg-\[\#111317\] {
-  background-color: #07080b;
+  background-color: #050609;
 }
 .bg-\[\#14171d\] {
-  background-color: #0a0c10;
+  background-color: #080a0f;
 }
 .bg-\[\#181b22\] {
-  background-color: #0d0f14;
+  background-color: #0c0f16;
 }
 .bg-\[\#20242d\] {
-  background-color: #141821;
+  background-color: #121620;
 }
 .border-\[\#282e3a\],
 .border-\[\#2c3342\],
 .border-\[\#252b38\] {
-  border-color: #202633;
+  border-color: #1c2230;
+}
+
+/* Remap generic blue/sky CTA fills to logo electric blue (#00a2ff) for consistent branding */
+.bg-sky-600 {
+  background-color: #0091eb;
+}
+.hover\:bg-sky-500:hover {
+  background-color: #00a2ff;
+}
+.bg-blue-600\/25 {
+  background-color: rgba(0, 162, 255, 0.2);
+}
+.bg-blue-600\/20 {
+  background-color: rgba(0, 162, 255, 0.16);
+}
+.bg-blue-600\/15 {
+  background-color: rgba(0, 162, 255, 0.12);
+}
+.border-sky-500\/40,
+.border-blue-500\/40 {
+  border-color: rgba(0, 162, 255, 0.45);
+}
+.text-sky-200,
+.text-blue-200 {
+  color: #bae6fd;
+}
+.text-sky-300,
+.text-blue-300 {
+  color: #38bdf8;
+}
+.focus\:border-blue-500:focus,
+.focus\:border-sky-500:focus {
+  border-color: #00a2ff;
 }
 
 /* Subtle custom scrollbars for studio panels */
@@ -145,7 +189,7 @@ button,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232a3a;
+  background: #1d2434;
   border-radius: 4px;
 }
 
@@ -153,15 +197,16 @@ button,
   background: linear-gradient(180deg, #00a2ff, #ff2a3c);
 }
 
-/* Polished In-Game Play Mode glass surfaces & smooth window animations */
+/* Polished In-Game Play Mode glass surfaces echoing the logo obsidian + split blue/crimson edge */
 .play-hud-glass {
-  background: linear-gradient(180deg, rgba(16, 20, 30, 0.84) 0%, rgba(10, 13, 20, 0.88) 100%);
+  background: linear-gradient(180deg, rgba(12, 15, 22, 0.9) 0%, rgba(5, 6, 9, 0.92) 100%);
   backdrop-filter: blur(16px) saturate(135%);
   -webkit-backdrop-filter: blur(16px) saturate(135%);
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(0, 162, 255, 0.22);
   box-shadow:
-    0 12px 32px -8px rgba(0, 0, 0, 0.58),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    0 12px 32px -8px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 1px rgba(255, 42, 60, 0.08);
 }
 
 .play-hud-btn {

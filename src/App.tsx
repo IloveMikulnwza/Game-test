@@ -5,6 +5,7 @@ import {
   Blend,
   Bot,
   Box,
+  Boxes,
   CheckSquare,
   ChevronDown,
   ChevronUp,
@@ -38,6 +39,7 @@ import {
   PanelRight,
   Play,
   Redo2,
+  RefreshCw,
   RotateCw,
   Save,
   Scissors,
@@ -67,6 +69,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccountSettingsModal } from './components/AccountSettingsModal.tsx';
+import { AdvanceModelingStudio } from './components/AdvanceModelingStudio.tsx';
 import { AnimationsStudio } from './components/AnimationsStudio.tsx';
 import { AssetsPanel } from './components/AssetsPanel.tsx';
 import { ChatDrawer } from './components/ChatDrawer.tsx';
@@ -111,18 +114,21 @@ import {
 } from './engine/templates.ts';
 import {
   deriveGraphicsProfile,
+  resolvePlayerShadowSharpness,
   type AccountSettings,
   type AppLanguage,
   type AppViewMode,
   type AuthUser,
   type AvatarOutfitConfig,
   type ChatMessage,
+  type Custom3DPieceConfig,
   type DecalFace,
   type ExperienceAccess,
   type GizmoMode,
   type GuiElement,
   type InventoryItem,
   type LanguageMode,
+  type OutfitAttachBone,
   type OutputLogEntry,
   type PartDecalConfig,
   type PartEffectType,
@@ -131,6 +137,8 @@ import {
   type RenderStats,
   type SceneObject,
   type SceneObjectType,
+  type StudioCameraPacket,
+  type StudioCollaboratorState,
   type StudioRibbonTab,
   type TeamCreateConfig,
   type WorkspaceMode,
@@ -307,10 +315,14 @@ export default function App() {
       if (path.endsWith('/animations-studio') || params.get('view') === 'animations-studio') {
         return 'animations-studio';
       }
+      if (path.endsWith('/advance-modeling') || params.get('view') === 'advance-modeling') {
+        return 'advance-modeling';
+      }
     }
     return 'lobby';
   });
   const [animReturnTarget, setAnimReturnTarget] = useState<'lobby' | 'editor'>('lobby');
+  const [modelingReturnTarget, setModelingReturnTarget] = useState<'lobby' | 'editor'>('lobby');
   const [playSessionKey, setPlaySessionKey] = useState(0);
   const [localProjects, setLocalProjects] = useState<LocalProjectSummary[]>([]);
 
@@ -427,6 +439,8 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const [renderStats, setRenderStats] = useState<RenderStats>(INITIAL_STATS);
   const [outputLogs, setOutputLogs] = useState<OutputLogEntry[]>([]);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
@@ -494,11 +508,14 @@ export default function App() {
   const [accountSettings, setAccountSettings] = useState<AccountSettings>(() => {
     let savedFocus = true;
     let savedMaxFps = false;
+    let savedPlayerShadowSharpness = 0;
     try {
       const f = localStorage.getItem('korabox_focus_sharpness');
       if (f === '0') savedFocus = false;
       const m = localStorage.getItem('korabox_max_fps');
       if (m === '1') savedMaxFps = true;
+      const ps = Number(localStorage.getItem('korabox_player_shadow_sharpness'));
+      if (Number.isFinite(ps) && ps >= 0 && ps <= 3) savedPlayerShadowSharpness = ps;
     } catch {
       // ignore storage errors
     }
@@ -512,6 +529,7 @@ export default function App() {
       languageMode,
       focusSharpnessEnabled: savedFocus,
       maxFpsMode: savedMaxFps,
+      playerShadowSharpness: savedPlayerShadowSharpness,
     };
   });
   const [playerHealth, setPlayerHealth] = useState<number>(100);
@@ -533,9 +551,8 @@ export default function App() {
     x: number;
     y: number;
   } | null>(null);
-  const [studioCollaborators, setStudioCollaborators] = useState<
-    Array<{ clientId: string; userId: string; username: string; selectedId?: string | null }>
-  >([]);
+  const [studioCollaborators, setStudioCollaborators] = useState<StudioCollaboratorState[]>([]);
+  const [localStudioClientId, setLocalStudioClientId] = useState<string | null>(null);
   const studioWsRef = useRef<WebSocket | null>(null);
   const isApplyingRemotePatchRef = useRef(false);
   const teamPatchTimerRef = useRef<number | null>(null);
@@ -700,6 +717,7 @@ export default function App() {
   const sendPoseRef = useRef<((pose: PlayerTransformPacket) => void) | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const initialBuildIdRef = useRef<string | null>(null);
   const hasEditedInSessionRef = useRef(false);
   const appViewRef = useRef(appView);
   const projectRef = useRef(project);
@@ -824,6 +842,55 @@ export default function App() {
     };
   }, []);
 
+  // Poll live server build version and prompt user to refresh when a newer version is deployed
+  useEffect(() => {
+    let cancelled = false;
+    const checkVersion = async () => {
+      try {
+        const res = await fetch(`/api/version?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { buildId?: string };
+        const serverBuild = typeof data.buildId === 'string' && data.buildId.trim() ? data.buildId.trim() : null;
+        if (!serverBuild || cancelled) return;
+        if (!initialBuildIdRef.current) {
+          initialBuildIdRef.current = serverBuild;
+        } else if (initialBuildIdRef.current !== serverBuild) {
+          setUpdateAvailable(true);
+          setUpdateDismissed(false);
+        }
+      } catch {
+        // Ignore transient offline/network errors
+      }
+    };
+
+    checkVersion();
+    const intervalId = window.setInterval(checkVersion, 45000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkVersion();
+    };
+    const onOnline = () => {
+      checkVersion();
+    };
+    const onPreloadError = () => {
+      if (!cancelled) {
+        setUpdateAvailable(true);
+        setUpdateDismissed(false);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('vite:preloadError', onPreloadError);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('vite:preloadError', onPreloadError);
+    };
+  }, []);
+
   const handleChangeCameraSensitivity = useCallback((value: number) => {
     const saved = saveCameraSensitivity(value);
     setCameraSensitivity(saved);
@@ -916,6 +983,12 @@ export default function App() {
     const savedSens = saveCameraSensitivity(next.cameraSensitivity);
     setCameraSensitivity(savedSens);
     setProject((p) => ({ ...p, graphicsLevel: next.graphicsLevel }));
+    try {
+      localStorage.setItem(
+        'korabox_player_shadow_sharpness',
+        String(next.playerShadowSharpness ?? 0)
+      );
+    } catch {}
     if (next.languageMode) {
       setLanguageMode(next.languageMode);
       try {
@@ -1168,19 +1241,26 @@ export default function App() {
         // non-fatal analytics ping
       }
 
-      try {
-        const cached = await getCachedGame(verified.id, verified.checksum);
-        if (cached) {
-          setCacheStatusKey('play.cacheLoaded');
-          setProject(cached);
-        } else {
-          await cacheGamePayload(verified);
-          setCacheStatusKey('play.cacheSaved');
-        }
-      } catch {
-        setCacheStatusKey('play.preparing');
-      } finally {
+      const isLiveTeamProject = Boolean(verified.teamCreate?.enabled && verified.teamCreate.inviteCode);
+      if (isLiveTeamProject && studioWsRef.current?.readyState === WebSocket.OPEN) {
+        // Keep the live Team Create scene state as source of truth instead of overwriting with stale cache
+        setCacheStatusKey('play.cacheLoaded');
         setLoadingStages((prev) => ({ ...prev, dataVerified: true }));
+      } else {
+        try {
+          const cached = await getCachedGame(verified.id, verified.checksum);
+          if (cached) {
+            setCacheStatusKey('play.cacheLoaded');
+            setProject(cached);
+          } else {
+            await cacheGamePayload(verified);
+            setCacheStatusKey('play.cacheSaved');
+          }
+        } catch {
+          setCacheStatusKey('play.preparing');
+        } finally {
+          setLoadingStages((prev) => ({ ...prev, dataVerified: true }));
+        }
       }
     },
     [authToken, showToast, starterGames]
@@ -1620,16 +1700,18 @@ export default function App() {
     [canEditProject, showToast]
   );
 
-  // Real-time Team Create Studio WebSocket Sync
+  // Real-time Team Create Studio WebSocket Sync (stays connected across BOTH Studio Edit & Play Test)
   const activeTeamInviteCode = project.teamCreate?.enabled ? project.teamCreate.inviteCode : undefined;
   const activeTeamToken =
     authToken ||
     (teamSession && activeTeamInviteCode && teamSession.code === activeTeamInviteCode
       ? teamSession.token
       : null);
+  const isInTeamView = appView === 'editor' || appView === 'playing';
   useEffect(() => {
-    if (appView !== 'editor' || !activeTeamInviteCode || !activeTeamToken) {
+    if (!isInTeamView || !activeTeamInviteCode || !activeTeamToken) {
       setStudioCollaborators([]);
+      setLocalStudioClientId(null);
       return;
     }
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -1644,6 +1726,9 @@ export default function App() {
           code: activeTeamInviteCode,
         })
       );
+      if (appView === 'playing') {
+        ws.send(JSON.stringify({ type: 'studio:test_pose', isTesting: true }));
+      }
     };
 
     ws.onmessage = (event) => {
@@ -1651,20 +1736,22 @@ export default function App() {
         const msg = JSON.parse(String(event.data || '{}')) as {
           type?: string;
           code?: string;
+          clientId?: string;
+          color?: string;
+          username?: string;
           message?: string;
           team?: TeamCreateConfig;
           project?: Partial<ProjectPackage> | null;
           patch?: Partial<ProjectPackage>;
-          collaborators?: Array<{
-            clientId: string;
-            userId: string;
-            username: string;
-            selectedId?: string | null;
-          }>;
+          camera?: StudioCameraPacket;
+          isTesting?: boolean;
+          testPose?: PlayerTransformPacket | null;
+          collaborators?: StudioCollaboratorState[];
         };
         if (msg.type === 'chat:error' && msg.code?.startsWith('STUDIO_')) {
           showToast(msg.message || 'ไม่สามารถเชื่อมต่อห้อง Team Create ได้');
         } else if (msg.type === 'studio:init') {
+          if (msg.clientId) setLocalStudioClientId(msg.clientId);
           setStudioCollaborators(msg.collaborators || []);
           if (msg.project || msg.team) {
             isApplyingRemotePatchRef.current = true;
@@ -1679,6 +1766,53 @@ export default function App() {
           }
         } else if (msg.type === 'studio:presence') {
           setStudioCollaborators(msg.collaborators || []);
+        } else if (msg.type === 'studio:camera' && msg.clientId && msg.camera) {
+          const cid = msg.clientId;
+          const cam = msg.camera;
+          setStudioCollaborators((prev) => {
+            const idx = prev.findIndex((c) => c.clientId === cid);
+            if (idx < 0) return prev;
+            const copy = [...prev];
+            copy[idx] = {
+              ...copy[idx],
+              color: msg.color || copy[idx].color,
+              username: msg.username || copy[idx].username,
+              camera: cam,
+            };
+            return copy;
+          });
+        } else if (msg.type === 'studio:test_pose' && msg.clientId) {
+          const cid = msg.clientId;
+          const isTesting = Boolean(msg.isTesting);
+          const testPose = msg.testPose || null;
+          setStudioCollaborators((prev) => {
+            const idx = prev.findIndex((c) => c.clientId === cid);
+            if (idx < 0) return prev;
+            const copy = [...prev];
+            copy[idx] = {
+              ...copy[idx],
+              color: msg.color || copy[idx].color,
+              username: msg.username || copy[idx].username,
+              isTesting,
+              testPose,
+            };
+            return copy;
+          });
+          if (isTesting && testPose) {
+            viewportRef.current?.upsertRemotePlayer({
+              id: `studio_test_${cid}`,
+              name: msg.username || 'Tester',
+              x: testPose.x,
+              y: testPose.y,
+              z: testPose.z,
+              yaw: testPose.yaw,
+              walkPhase: testPose.walkPhase,
+              shirtColor: msg.color || '#38bdf8',
+              updatedAt: Date.now(),
+            });
+          } else {
+            viewportRef.current?.removeRemotePlayer(`studio_test_${cid}`);
+          }
         } else if (msg.type === 'studio:patch' && msg.patch) {
           isApplyingRemotePatchRef.current = true;
           setProject((prev) => ({
@@ -1715,8 +1849,34 @@ export default function App() {
       ws.close();
       studioWsRef.current = null;
       setStudioCollaborators([]);
+      setLocalStudioClientId(null);
     };
-  }, [appView, activeTeamInviteCode, activeTeamToken, showToast]);
+    // Note: intentionally exclude appView so switching between Studio Edit and Play Test stays in the exact same room!
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isInTeamView, activeTeamInviteCode, activeTeamToken, showToast]);
+
+  // Notify teammates immediately when entering or leaving Play Test
+  useEffect(() => {
+    const ws = studioWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'studio:test_pose',
+        isTesting: appView === 'playing',
+      })
+    );
+  }, [appView]);
+
+  const remoteStudioCollaborators = useMemo(
+    () => studioCollaborators.filter((c) => c.clientId !== localStudioClientId),
+    [studioCollaborators, localStudioClientId]
+  );
+
+  const handleStudioCameraChange = useCallback((camera: StudioCameraPacket) => {
+    const ws = studioWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'studio:camera', camera }));
+  }, []);
 
   useEffect(() => {
     if (appView !== 'editor' || studioWsRef.current?.readyState !== WebSocket.OPEN) return;
@@ -2651,6 +2811,29 @@ export default function App() {
     }
   }, [animReturnTarget]);
 
+  const openAdvanceModeling = useCallback((from: 'lobby' | 'editor') => {
+    setModelingReturnTarget(from);
+    setAppView('advance-modeling');
+    if (typeof window !== 'undefined' && !window.location.pathname.endsWith('/advance-modeling')) {
+      try {
+        window.history.pushState({ view: 'advance-modeling' }, '', '/advance-modeling');
+      } catch {
+        // ignore sandboxed iframe history errors
+      }
+    }
+  }, []);
+
+  const closeAdvanceModeling = useCallback(() => {
+    setAppView(modelingReturnTarget);
+    if (typeof window !== 'undefined' && window.location.pathname.endsWith('/advance-modeling')) {
+      try {
+        window.history.pushState({ view: modelingReturnTarget }, '', '/');
+      } catch {
+        // ignore
+      }
+    }
+  }, [modelingReturnTarget]);
+
   const handlePlayGuiAction = useCallback(
     (el: GuiElement, inputValue?: string) => {
       const action = el.actionType || 'none';
@@ -2835,6 +3018,7 @@ export default function App() {
             onOpenStorage={() => setShowSaveModal(true)}
             onOpenWardrobe={() => setWardrobeOpen(true)}
             onOpenAnimationsStudio={() => openAnimationsStudio('lobby')}
+            onOpenAdvanceModeling={() => openAdvanceModeling('lobby')}
             onOpenAccount={() => openAccountModal('account')}
             onOpenSettings={() => openAccountModal('settings')}
             onOpenLanguage={() => openAccountModal('language')}
@@ -2957,6 +3141,135 @@ export default function App() {
     );
   }
 
+  // ---------- 1.7) STANDALONE ADVANCE MODELING & RIGGING STUDIO ----------
+  if (appView === 'advance-modeling') {
+    return (
+      <>
+        <AdvanceModelingStudio
+          returnTarget={modelingReturnTarget}
+          projectName={modelingReturnTarget === 'editor' ? project.name : undefined}
+          currentProjectId={modelingReturnTarget === 'editor' ? project.id : undefined}
+          onBack={closeAdvanceModeling}
+          onUploadToProject={async (targetProjId, obj) => {
+            const loaded = await loadProjectLocal(targetProjId);
+            if (!loaded) {
+              showToast('ไม่พบโปรเจกต์เป้าหมายที่เลือก');
+              return;
+            }
+            const nextProj: ProjectPackage = {
+              ...loaded,
+              objects: [...loaded.objects, obj],
+              updatedAt: Date.now(),
+            };
+            await saveProjectLocal(nextProj);
+            refreshLocalProjects();
+            enterEditorMode(nextProj, 'build');
+            setSelectedId(obj.id);
+            setSelectedIds([obj.id]);
+            if (typeof window !== 'undefined' && window.location.pathname.endsWith('/advance-modeling')) {
+              try {
+                window.history.pushState({ view: 'editor' }, '', '/');
+              } catch {
+                // ignore
+              }
+            }
+            showToast(`อัปโหลดโมเดล "${obj.name}" เข้าโปรเจกต์ "${nextProj.name}" เรียบร้อย!`);
+          }}
+          onUploadToStudio={(obj) => {
+            if (isOwnedCurrent && modelingReturnTarget === 'editor') {
+              markProjectEdited((p) => ({
+                ...p,
+                objects: [...p.objects, obj],
+                updatedAt: Date.now(),
+              }));
+              setSelectedId(obj.id);
+              setSelectedIds([obj.id]);
+              setAppView('editor');
+              if (typeof window !== 'undefined' && window.location.pathname.endsWith('/advance-modeling')) {
+                try {
+                  window.history.pushState({ view: 'editor' }, '', '/');
+                } catch {
+                  // ignore
+                }
+              }
+              showToast(`อัปโหลดโมเดล "${obj.name}" เข้าสตูดิโอ "${project.name}" แล้ว!`);
+            } else if (canEditCurrent && modelingReturnTarget === 'editor') {
+              markProjectEdited((p) => ({
+                ...p,
+                objects: [...p.objects, obj],
+                updatedAt: Date.now(),
+              }));
+              setSelectedId(obj.id);
+              setSelectedIds([obj.id]);
+              setAppView('editor');
+              if (typeof window !== 'undefined' && window.location.pathname.endsWith('/advance-modeling')) {
+                try {
+                  window.history.pushState({ view: 'editor' }, '', '/');
+                } catch {
+                  // ignore
+                }
+              }
+              showToast(`อัปโหลดโมเดล "${obj.name}" เข้าโปรเจกต์ "${project.name}" แล้ว!`);
+            } else {
+              const effectiveCreator = authUser
+                ? { id: authUser.id, name: authUser.username }
+                : creator;
+              const base = cloneProjectAsOwned(
+                createBlankBaseplateProject(effectiveCreator),
+                effectiveCreator
+              );
+              const nextProj: ProjectPackage = {
+                ...base,
+                name: `${obj.name} Scene`,
+                objects: [...base.objects, obj],
+                updatedAt: Date.now(),
+              };
+              enterEditorMode(nextProj, 'build');
+              setSelectedId(obj.id);
+              setSelectedIds([obj.id]);
+              if (typeof window !== 'undefined' && window.location.pathname.endsWith('/advance-modeling')) {
+                try {
+                  window.history.pushState({ view: 'editor' }, '', '/');
+                } catch {
+                  // ignore
+                }
+              }
+              showToast(`สร้างฉากใหม่พร้อมโมเดล "${obj.name}" ในสตูดิโอแล้ว!`);
+            }
+          }}
+          onEquipWearable={(model, autoEquip, attachTo) => {
+            if (!autoEquip) return;
+            const piece: Custom3DPieceConfig = {
+              id: `adv_piece_${model.id}`,
+              name: model.name,
+              source: 'studio',
+              studioParts: model.parts,
+              attachTo: (attachTo || 'torso') as OutfitAttachBone,
+              position: [0, 0, 0],
+              rotation: [0, 0, 0],
+              scale: [1, 1, 1],
+            };
+            const existing = equippedOutfit.custom3dPieces || [];
+            const nextPieces = [...existing.filter((p) => p.id !== piece.id), piece];
+            handleEquipOutfit(
+              {
+                ...equippedOutfit,
+                custom3dPieces: nextPieces,
+              },
+              model.name
+            );
+          }}
+          onToast={showToast}
+        />
+        {toast && (
+          <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-md bg-[#181b22] border border-[#00a2ff]/60 text-xs text-slate-100 shadow-lg pointer-events-none whitespace-nowrap max-w-[90vw] truncate">
+            {toast.text}
+          </div>
+        )}
+      </>
+    );
+  }
+
   // ---------- 2) FULLSCREEN PLAY VIEW (With Real Staged Loading & 3D Billboard Chat) ----------
   if (appView === 'playing') {
     const healthEnabled = Boolean(project.systems.health?.enabled);
@@ -2985,6 +3298,7 @@ export default function App() {
           playerAnimations={project.systems.playerAnimations}
           focusSharpnessEnabled={accountSettings.focusSharpnessEnabled !== false}
           maxFpsMode={Boolean(accountSettings.maxFpsMode)}
+          playerShadowSharpness={accountSettings.playerShadowSharpness ?? 0}
           equippedTool={equippedSlot !== null ? inventory[equippedSlot] ?? null : null}
           chatBubbleEnabled={bubbleEnabled}
           chatBubbleMaxDist={project.systems.chat.bubbleMaxDist}
@@ -2992,7 +3306,14 @@ export default function App() {
             accountSettings.showOtherPlayers && project.systems.chat.allowCrossPlatform !== false
           }
           onFallDamage={handleFallDamage}
-          onLocalPose={(pose) => sendPoseRef.current?.(pose)}
+          onLocalPose={(pose) => {
+            sendPoseRef.current?.(pose);
+            const sws = studioWsRef.current;
+            if (sws && sws.readyState === WebSocket.OPEN) {
+              sws.send(JSON.stringify({ type: 'studio:test_pose', isTesting: true, pose }));
+            }
+          }}
+          studioCollaborators={remoteStudioCollaborators}
           onSceneReady={handleSceneReady}
           onSelectObject={() => {}}
           onCommitTransform={() => {}}
@@ -3233,11 +3554,63 @@ export default function App() {
                   </div>
                   <div className="rounded-lg bg-black/25 px-2 py-1 border border-white/[0.06]">
                     <div className="text-slate-400">{t('play.lightingShadows')}</div>
-                    <div className="text-slate-100">
-                      {graphicsProfile.shadowsEnabled ? `${graphicsProfile.shadowMapSize}px` : t('play.off')}
+                    <div className="text-slate-100 font-mono-num">
+                      {(() => {
+                        if (!graphicsProfile.shadowsEnabled || accountSettings.maxFpsMode) return t('play.off');
+                        const eff = resolvePlayerShadowSharpness(
+                          graphicsProfile.level,
+                          accountSettings.playerShadowSharpness ?? 0
+                        );
+                        const px =
+                          eff >= 1.75 || graphicsProfile.level >= 8
+                            ? 4096
+                            : Math.min(2048, graphicsProfile.shadowMapSize);
+                        return `${px}px·${eff}x`;
+                      })()}
                     </div>
                   </div>
                 </div>
+                {(() => {
+                  const manualVal = accountSettings.playerShadowSharpness ?? 0;
+                  const isAuto = manualVal <= 0;
+                  const eff = resolvePlayerShadowSharpness(graphicsProfile.level, manualVal);
+                  const updateSharp = (val: number) => {
+                    try {
+                      localStorage.setItem('korabox_player_shadow_sharpness', String(val));
+                    } catch {}
+                    setAccountSettings((prev) => ({ ...prev, playerShadowSharpness: val }));
+                  };
+                  return (
+                    <div className="pt-2 space-y-1.5 border-t border-white/[0.06]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-slate-200">
+                          คมชัดเงาผู้เล่น
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateSharp(isAuto ? 3 : 0)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer transition-colors ${
+                            isAuto
+                              ? 'bg-[#00a2ff]/25 border-[#00a2ff] text-white'
+                              : 'bg-black/30 border-white/15 text-slate-300 hover:border-[#00a2ff]/60'
+                          }`}
+                        >
+                          {isAuto ? `Auto (${eff}x)` : 'ตั้ง Auto'}
+                        </button>
+                      </div>
+                      <NumericSlider
+                        label="ความคมชัดเงา"
+                        value={isAuto ? eff : manualVal}
+                        min={1}
+                        max={3}
+                        step={0.25}
+                        decimals={2}
+                        unit="x"
+                        onChange={(v) => updateSharp(Math.max(1, Math.min(3, Math.round(v * 4) / 4)))}
+                      />
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="pt-2.5 border-t border-white/[0.08] space-y-1.5">
@@ -3361,7 +3734,20 @@ export default function App() {
             onClientIdReady={setLocalClientId}
             onRemotePlayersInit={(players) => {
               setActiveServerPlayers(players);
-              viewportRef.current?.setRemotePlayers(players);
+              const testingTeammates: RemotePlayerState[] = remoteStudioCollaborators
+                .filter((c) => c.isTesting && c.testPose)
+                .map((c) => ({
+                  id: `studio_test_${c.clientId}`,
+                  name: c.username || 'Tester',
+                  x: c.testPose!.x,
+                  y: c.testPose!.y,
+                  z: c.testPose!.z,
+                  yaw: c.testPose!.yaw,
+                  walkPhase: c.testPose!.walkPhase,
+                  shirtColor: c.color || '#38bdf8',
+                  updatedAt: Date.now(),
+                }));
+              viewportRef.current?.setRemotePlayers([...players, ...testingTeammates]);
             }}
             onRemotePlayerPose={(player) => {
               setActiveServerPlayers((prev) => {
@@ -3528,6 +3914,16 @@ export default function App() {
           >
             <Clapperboard className="w-3.5 h-3.5 text-[#f59e0b]" />
             <span>Animations Studio</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openAdvanceModeling('editor')}
+            className="h-full px-3 flex items-center gap-1.5 text-xs font-medium border-b-2 border-transparent text-sky-300 hover:text-white hover:bg-[#00a2ff]/12 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="เปิด Advance Modeling & Rigging Studio แบบเต็มหน้าจอ"
+          >
+            <Boxes className="w-3.5 h-3.5 text-[#00a2ff]" />
+            <span>Advance Modeling</span>
           </button>
 
           <button
@@ -4486,6 +4882,7 @@ export default function App() {
                 playerAnimations={project.systems.playerAnimations}
                 focusSharpnessEnabled={accountSettings.focusSharpnessEnabled !== false}
                 maxFpsMode={Boolean(accountSettings.maxFpsMode)}
+                playerShadowSharpness={accountSettings.playerShadowSharpness ?? 0}
                 onSelectObject={handleSelectSingle}
                 onSelectObjects={handleSelectMany}
                 onObjectContextMenu={({ objectId, clientX, clientY }) => {
@@ -4499,6 +4896,8 @@ export default function App() {
                 onTriggerTouch={handleTriggerTouch}
                 onCollectItem={handleCollectItem}
                 onStatsUpdate={setRenderStats}
+                studioCollaborators={remoteStudioCollaborators}
+                onStudioCameraChange={handleStudioCameraChange}
               />
             </div>
 
@@ -5023,9 +5422,23 @@ export default function App() {
               </div>
 
               {studioCollaborators.length > 0 && (
-                <div className="rounded-lg bg-[#0b0f16] border border-[#1d2534] px-3 py-2 text-[11px] text-slate-300">
-                  <span className="text-sky-300 font-semibold">กำลังออนไลน์ ({studioCollaborators.length}): </span>
-                  {studioCollaborators.map((c) => c.username).join(', ')}
+                <div className="rounded-lg bg-[#0b0f16] border border-[#1d2534] px-3 py-2 text-[11px] text-slate-300 space-y-1">
+                  <div className="text-sky-300 font-semibold">กำลังออนไลน์ ({studioCollaborators.length})</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {studioCollaborators.map((c) => (
+                      <span
+                        key={c.clientId}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#131a26] border border-[#243045] text-[10px]"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: c.color || '#38bdf8' }}
+                        />
+                        <span>{c.username}</span>
+                        {c.isTesting && <span className="text-emerald-400">· ทดสอบ</span>}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -5064,6 +5477,39 @@ export default function App() {
       onSelectAuto={handleEnableAutoLanguage}
     >
       {renderActiveView()}
+      {updateAvailable && !updateDismissed && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[120] w-[calc(100vw-1.5rem)] max-w-md rounded-xl overflow-hidden bg-[#0c0f16]/95 border border-[#00a2ff]/60 shadow-[0_14px_38px_rgba(0,0,0,0.65),0_0_24px_rgba(0,162,255,0.22)] backdrop-blur-md">
+          <div className="h-[2px] w-full brand-split-bar" />
+          <div className="flex items-center gap-3 px-3.5 py-2.5">
+            <div className="w-8 h-8 shrink-0 rounded-lg bg-[#00a2ff]/15 border border-[#00a2ff]/40 flex items-center justify-center text-[#00a2ff]">
+              <RefreshCw className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-white leading-tight">
+                พบเวอร์ชันใหม่ของเว็บ
+              </div>
+              <div className="text-[11px] text-slate-300 leading-tight mt-0.5 truncate">
+                กรุณารีเฟรชหน้าเว็บเพื่อใช้งานการอัปเดตล่าสุด
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="brand-btn-primary shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white cursor-pointer"
+            >
+              รีเฟรช
+            </button>
+            <button
+              type="button"
+              onClick={() => setUpdateDismissed(true)}
+              aria-label="ปิดแจ้งเตือน"
+              className="shrink-0 p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </I18nProvider>
   );
 }

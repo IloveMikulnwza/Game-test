@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   deriveGraphicsProfile,
+  resolvePlayerShadowSharpness,
   type AccountSettings,
   type AppLanguage,
   type AuthUser,
@@ -731,6 +732,88 @@ export function AccountSettingsModal({
                   <span>{profile.viewDistance}m · {Math.round(profile.pixelScale * 100)}%</span>
                 </div>
               </div>
+
+              {(() => {
+                const manualVal = settings.playerShadowSharpness ?? 0;
+                const isAuto = manualVal <= 0;
+                const effectiveSharp = resolvePlayerShadowSharpness(settings.graphicsLevel, manualVal);
+                const approxMap =
+                  !profile.shadowsEnabled
+                    ? 'ปิด'
+                    : effectiveSharp >= 1.75 || settings.graphicsLevel >= 8
+                      ? '4096px'
+                      : `${Math.min(2048, profile.shadowMapSize)}px`;
+                return (
+                  <div className="rounded-lg border border-[#252b38] bg-[#10131a] p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-medium text-slate-200">
+                          ความคมชัดเงาผู้เล่น
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {isAuto
+                            ? `อัตโนมัติ (สูงสุด 3x เมื่อกราฟิก 9-10) · ตอนนี้ ${effectiveSharp}x · ${approxMap}`
+                            : `ปรับเอง ${effectiveSharp}x · ${approxMap}`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          persistSettingPatch({
+                            ...settings,
+                            playerShadowSharpness: isAuto ? 3 : 0,
+                          })
+                        }
+                        className={`px-2.5 py-1 rounded-md text-[10px] font-semibold border cursor-pointer transition-colors shrink-0 ${
+                          isAuto
+                            ? 'bg-[#00a2ff]/20 border-[#00a2ff] text-white'
+                            : 'bg-[#0b0e14] border-[#2c3342] text-slate-300 hover:border-[#00a2ff]/60'
+                        }`}
+                      >
+                        {isAuto ? 'อัตโนมัติ' : 'ตั้งอัตโนมัติ'}
+                      </button>
+                    </div>
+                    <NumericSlider
+                      label="ระดับความคมชัดเงา"
+                      value={isAuto ? effectiveSharp : manualVal}
+                      min={1}
+                      max={3}
+                      step={0.25}
+                      decimals={2}
+                      unit="x"
+                      labelClassName="text-[11px] text-slate-300"
+                      accentClass="accent-[#00a2ff]"
+                      onChange={(v) =>
+                        persistSettingPatch({
+                          ...settings,
+                          playerShadowSharpness: Math.max(1, Math.min(3, Math.round(v * 4) / 4)),
+                        })
+                      }
+                    />
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      {[1, 1.5, 2, 3].map((preset) => {
+                        const active = !isAuto && Math.abs(manualVal - preset) < 0.01;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() =>
+                              persistSettingPatch({ ...settings, playerShadowSharpness: preset })
+                            }
+                            className={`flex-1 py-1 rounded text-[10px] font-semibold border cursor-pointer transition-colors ${
+                              active
+                                ? 'bg-gradient-to-r from-[#00a2ff]/30 to-[#ff2a3c]/20 border-[#00a2ff] text-white'
+                                : 'bg-[#0b0e14] border-[#252b38] text-slate-400 hover:text-white hover:border-[#00a2ff]/50'
+                            }`}
+                          >
+                            {preset === 3 ? '3x สูงสุด' : `${preset}x`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="rounded-lg border border-[#252b38] bg-[#10131a] p-4 space-y-2">
                 <NumericSlider
